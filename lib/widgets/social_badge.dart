@@ -20,6 +20,16 @@ const String _kDiscordSvg = '''
 </svg>
 ''';
 
+const String _kLetterboxdSvg = '''
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+<circle cx="5.4" cy="12" r="4.1" fill="#FF8000"/>
+<circle cx="12" cy="12" r="4.1" fill="#00E054"/>
+<circle cx="18.6" cy="12" r="4.1" fill="#40BCF4"/>
+<path d="M8.7 9.48a4.1 4.1 0 0 1 0 5.04 4.1 4.1 0 0 1 0-5.04z" fill="#FFFFFF" fill-opacity="0.72"/>
+<path d="M15.3 9.48a4.1 4.1 0 0 1 0 5.04 4.1 4.1 0 0 1 0-5.04z" fill="#FFFFFF" fill-opacity="0.72"/>
+</svg>
+''';
+
 // =============================================================================
 // INSTAGRAM
 // =============================================================================
@@ -575,6 +585,413 @@ class DiscordBadge extends StatelessWidget {
                   color: textColor.withValues(alpha: 0.75),
                 ),
               ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+// =============================================================================
+// LETTERBOXD
+// =============================================================================
+
+/// Authentic Letterboxd three-dot brand mark icon on dark slate circle
+class RealLetterboxdIcon extends StatelessWidget {
+  final double size;
+  const RealLetterboxdIcon({super.key, this.size = 18});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: size,
+      height: size,
+      decoration: BoxDecoration(
+        shape: BoxShape.circle,
+        color: const Color(0xFF14181C),
+        border: Border.all(
+          color: Colors.white.withValues(alpha: 0.14),
+          width: 0.6,
+        ),
+      ),
+      child: Center(
+        child: SizedBox(
+          width: size * 0.74,
+          height: size * 0.74,
+          child: SvgPicture.string(
+            _kLetterboxdSvg,
+            fit: BoxFit.contain,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class LetterboxdBadge extends StatelessWidget {
+  const LetterboxdBadge({
+    super.key,
+    required this.handle,
+    this.fontSize = 11.5,
+    this.iconSize = 18,
+    this.compact = false,
+    this.showHandle,
+  });
+
+  final String handle;
+  final double fontSize;
+  final double iconSize;
+  final bool compact;
+  final bool? showHandle;
+
+  static String sanitizeHandle(String raw) {
+    String clean = raw.trim();
+    if (clean.isEmpty) return '';
+
+    // Preserve boxd.it short profile links directly
+    final lower = clean.toLowerCase();
+    if (lower.startsWith('https://boxd.it/') ||
+        lower.startsWith('http://boxd.it/') ||
+        lower.startsWith('boxd.it/')) {
+      clean = clean.replaceFirst(RegExp(r'^https?://', caseSensitive: false), '');
+      return clean.replaceAll(RegExp(r'/+$'), '').trim();
+    }
+
+    if (clean.startsWith('@')) clean = clean.substring(1).trim();
+    clean = clean.replaceFirst(
+      RegExp(r'^https?://(www\.)?letterboxd\.com/', caseSensitive: false),
+      '',
+    );
+    clean = clean.replaceFirst(
+      RegExp(r'^(www\.)?letterboxd\.com/', caseSensitive: false),
+      '',
+    );
+    // Keep only the username segment if extra path/query was pasted
+    clean = clean.split('?').first.split('#').first;
+    final segments = clean.split('/').where((s) => s.trim().isNotEmpty).toList();
+    if (segments.isEmpty) return '';
+    return segments.first.trim();
+  }
+
+  static Future<void> launchLetterboxdProfile(String handle) async {
+    final clean = sanitizeHandle(handle);
+    if (clean.isEmpty) return;
+
+    final Uri uri = clean.toLowerCase().startsWith('boxd.it/')
+        ? Uri.parse('https://$clean')
+        : Uri.parse('https://letterboxd.com/$clean/');
+    try {
+      if (await canLaunchUrl(uri)) {
+        await launchUrl(uri, mode: LaunchMode.externalApplication);
+      } else {
+        await launchUrl(uri);
+      }
+    } catch (e) {
+      debugPrint('Could not open Letterboxd profile for $clean: $e');
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final cleanHandle = sanitizeHandle(handle);
+    if (cleanHandle.isEmpty) return const SizedBox.shrink();
+
+    final bool displayHandle = showHandle ?? !compact;
+
+    if (!displayHandle) {
+      return GestureDetector(
+        onTap: () => launchLetterboxdProfile(cleanHandle),
+        child: RealLetterboxdIcon(size: iconSize),
+      );
+    }
+
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final Color accentColor =
+        isDark ? const Color(0xFF00E054) : const Color(0xFF00A83E);
+    final isShortUrl = cleanHandle.toLowerCase().startsWith('boxd.it/');
+
+    return Material(
+      color: Colors.transparent,
+      borderRadius: BorderRadius.circular(20),
+      child: InkWell(
+        onTap: () => launchLetterboxdProfile(cleanHandle),
+        borderRadius: BorderRadius.circular(20),
+        splashColor: accentColor.withValues(alpha: 0.18),
+        highlightColor: accentColor.withValues(alpha: 0.08),
+        child: Container(
+          padding: EdgeInsets.symmetric(
+            horizontal: displayHandle ? (compact ? 8 : 10) : 5,
+            vertical: displayHandle ? (compact ? 3 : 5) : 4,
+          ),
+          decoration: BoxDecoration(
+            color: accentColor.withValues(alpha: 0.09),
+            borderRadius: BorderRadius.circular(20),
+            border: Border.all(
+              color: accentColor.withValues(alpha: 0.32),
+              width: 0.8,
+            ),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              RealLetterboxdIcon(size: iconSize),
+              if (displayHandle) ...[
+                const SizedBox(width: 5),
+                Text(
+                  isShortUrl ? cleanHandle : '@$cleanHandle',
+                  style: GoogleFonts.outfit(
+                    color: accentColor,
+                    fontSize: fontSize,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                const SizedBox(width: 3),
+                Icon(
+                  Icons.open_in_new_rounded,
+                  size: fontSize * 0.9,
+                  color: accentColor.withValues(alpha: 0.75),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+// =============================================================================
+// PERSONAL WEBSITE
+// =============================================================================
+
+/// Star icon label for personal website links
+class RealWebsiteIcon extends StatelessWidget {
+  final double size;
+  const RealWebsiteIcon({super.key, this.size = 18});
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    return Icon(
+      Icons.star_rounded,
+      size: size,
+      color: cs.primary,
+    );
+  }
+}
+
+/// Minimal, borderless personal website row labeled with a star icon and underlined text
+class WebsiteInlineLink extends StatelessWidget {
+  const WebsiteInlineLink({
+    super.key,
+    required this.url,
+    this.fontSize = 13.5,
+    this.iconSize = 15,
+  });
+
+  final String url;
+  final double fontSize;
+  final double iconSize;
+
+  @override
+  Widget build(BuildContext context) {
+    final cleanUrl = WebsiteBadge.sanitizeUrl(url);
+    if (cleanUrl.isEmpty) return const SizedBox.shrink();
+
+    final cs = Theme.of(context).colorScheme;
+
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: () => WebsiteBadge.launchWebsite(cleanUrl),
+        borderRadius: BorderRadius.circular(8),
+        splashColor: cs.primary.withValues(alpha: 0.12),
+        highlightColor: cs.primary.withValues(alpha: 0.06),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 2),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                Icons.star_rounded,
+                size: iconSize,
+                color: cs.primary,
+              ),
+              const SizedBox(width: 6),
+              Flexible(
+                child: Text(
+                  WebsiteBadge.displayText(cleanUrl),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: GoogleFonts.inter(
+                    color: cs.primary,
+                    fontSize: fontSize,
+                    fontWeight: FontWeight.w500,
+                    letterSpacing: -0.1,
+                    decoration: TextDecoration.underline,
+                    decorationColor: cs.primary.withValues(alpha: 0.65),
+                    decorationThickness: 1.2,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class WebsiteBadge extends StatelessWidget {
+  const WebsiteBadge({
+    super.key,
+    required this.url,
+    this.fontSize = 11.5,
+    this.iconSize = 18,
+    this.compact = false,
+    this.showUrl,
+  });
+
+  final String url;
+  final double fontSize;
+  final double iconSize;
+  final bool compact;
+  final bool? showUrl;
+
+  /// Normalizes and validates an http(s) personal website URL.
+  /// Returns empty string if blank or invalid/unsafe.
+  static String sanitizeUrl(String raw) {
+    String clean = raw.trim();
+    if (clean.isEmpty || clean.contains(RegExp(r'\s'))) return '';
+
+    final hasScheme = RegExp(r'^[a-zA-Z][a-zA-Z0-9+.-]*://').hasMatch(clean);
+    if (hasScheme) {
+      final lower = clean.toLowerCase();
+      if (!lower.startsWith('https://') && !lower.startsWith('http://')) {
+        return '';
+      }
+    } else if (clean.contains(':') && !clean.toLowerCase().startsWith('localhost:')) {
+      // Reject non-http schemes like javascript: or data:
+      return '';
+    } else {
+      clean = 'https://$clean';
+    }
+
+    final uri = Uri.tryParse(clean);
+    if (uri == null || !uri.hasAuthority) return '';
+    final host = uri.host.trim();
+    if (host.isEmpty || host.startsWith('.') || host.endsWith('.') || host.contains('..')) {
+      return '';
+    }
+    final labels = host.split('.');
+    if (host.toLowerCase() != 'localhost' &&
+        (labels.length < 2 || labels.any((l) => l.isEmpty))) {
+      return '';
+    }
+
+    var normalized = uri.toString();
+    if ((uri.path.isEmpty || uri.path == '/') &&
+        !uri.hasQuery &&
+        !uri.hasFragment &&
+        normalized.endsWith('/')) {
+      normalized = normalized.substring(0, normalized.length - 1);
+    }
+    return normalized;
+  }
+
+  /// Formats a sanitized website URL cleanly for UI display (drops scheme and leading www.).
+  static String displayText(String raw) {
+    final clean = sanitizeUrl(raw);
+    if (clean.isEmpty) return '';
+    var label = clean.replaceFirst(RegExp(r'^https?://', caseSensitive: false), '');
+    label = label.replaceFirst(RegExp(r'^www\.', caseSensitive: false), '');
+    if (label.endsWith('/')) {
+      label = label.substring(0, label.length - 1);
+    }
+    return label;
+  }
+
+  static Future<void> launchWebsite(String rawUrl) async {
+    final clean = sanitizeUrl(rawUrl);
+    if (clean.isEmpty) return;
+
+    final uri = Uri.tryParse(clean);
+    if (uri == null) return;
+    try {
+      if (await canLaunchUrl(uri)) {
+        await launchUrl(uri, mode: LaunchMode.externalApplication);
+      } else {
+        await launchUrl(uri);
+      }
+    } catch (e) {
+      debugPrint('Could not open website $clean: $e');
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final cleanUrl = sanitizeUrl(url);
+    if (cleanUrl.isEmpty) return const SizedBox.shrink();
+
+    final bool displayUrl = showUrl ?? !compact;
+
+    if (!displayUrl) {
+      return GestureDetector(
+        onTap: () => launchWebsite(cleanUrl),
+        child: RealWebsiteIcon(size: iconSize),
+      );
+    }
+
+    final cs = Theme.of(context).colorScheme;
+    final Color accentColor = cs.primary;
+
+    return Material(
+      color: Colors.transparent,
+      borderRadius: BorderRadius.circular(20),
+      child: InkWell(
+        onTap: () => launchWebsite(cleanUrl),
+        borderRadius: BorderRadius.circular(20),
+        splashColor: accentColor.withValues(alpha: 0.16),
+        highlightColor: accentColor.withValues(alpha: 0.08),
+        child: Container(
+          padding: EdgeInsets.symmetric(
+            horizontal: compact ? 8 : 10,
+            vertical: compact ? 3 : 5,
+          ),
+          decoration: BoxDecoration(
+            color: accentColor.withValues(alpha: 0.09),
+            borderRadius: BorderRadius.circular(20),
+            border: Border.all(
+              color: accentColor.withValues(alpha: 0.30),
+              width: 0.8,
+            ),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              RealWebsiteIcon(size: iconSize),
+              const SizedBox(width: 5),
+              Flexible(
+                child: Text(
+                  displayText(cleanUrl),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: GoogleFonts.outfit(
+                    color: accentColor,
+                    fontSize: fontSize,
+                    fontWeight: FontWeight.w600,
+                    decoration: TextDecoration.underline,
+                    decorationColor: accentColor.withValues(alpha: 0.65),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 3),
+              Icon(
+                Icons.open_in_new_rounded,
+                size: fontSize * 0.9,
+                color: accentColor.withValues(alpha: 0.75),
+              ),
             ],
           ),
         ),

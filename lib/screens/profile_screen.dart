@@ -14,6 +14,7 @@ import 'package:share_plus/share_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../main.dart';
+import '../services/app_update_service.dart';
 import '../services/cache_service.dart';
 import '../services/email_service.dart';
 import '../services/file_upload_service.dart';
@@ -34,7 +35,6 @@ import 'utopia_section_screen.dart';
 import 'whatsapp_profile_crop_screen.dart';
 import '../theme/m3_expressive_theme.dart';
 import '../widgets/app_motion.dart';
-import '../services/ads/consent_service.dart';
 
 const List<String> kBTechBranches = [
   'Agri Engg',
@@ -54,24 +54,53 @@ const List<String> kBTechBranches = [
   'Petroleum Tech',
 ];
 
+/// Returns a branch-aware placeholder roll number (e.g. `25B11CS000`, `25B11AI000`).
+String rollNumberExampleForBranch(String? branch) {
+  const codes = <String, String>{
+    'Agri Engg': 'AG',
+    'CSE (AI & ML)': 'AI',
+    'CSE (AI & ML - Microsoft)': 'AI',
+    'CSE (AI & ML - Google)': 'AI',
+    'Civil Engg': 'CE',
+    'CSE': 'CS',
+    'CSE (Data Science)': 'DS',
+    'CSE (Data Science - Google)': 'DS',
+    'CSE (Google Cloud)': 'CS',
+    'CSE (SAP)': 'CS',
+    'EEE': 'EE',
+    'ECE': 'EC',
+    'Mechanical Engg': 'ME',
+    'Mining Engg': 'MN',
+    'Petroleum Tech': 'PT',
+  };
+  final code = codes[branch] ?? 'XX';
+  return '25B11${code}000';
+}
+
 /// Simple, clean, Material 3 Expressive Profile Screen
 class ProfileScreen extends StatefulWidget {
-  const ProfileScreen({super.key});
+  const ProfileScreen({super.key, this.showBackButton = false});
+
+  final bool showBackButton;
 
   @override
   State<ProfileScreen> createState() => _ProfileScreenState();
 }
 
 class _ProfileScreenState extends State<ProfileScreen> {
-  bool _isSuperUser = false;
+  AppUserRole _userRole = AppUserRole.user;
   bool _updatingTheme = false;
 
   @override
   void initState() {
     super.initState();
     PeopleInteractionService().syncMyWavesCount();
-    RoleService().isSuperUser().then((v) {
-      if (mounted) setState(() => _isSuperUser = v);
+    RoleService().getCurrentRole().then((role) {
+      if (mounted) {
+        setState(() {
+          _userRole = role;
+        });
+      }
     });
   }
 
@@ -83,8 +112,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove('app_open_count');
     await prefs.remove('last_seen_popup_event_id');
-    U.cachedUniversityId = '';
-    U.cachedUniversityName = '';
+    U.clearCachedUniversity();
     if (PlatformSupport.supportsGoogleSignIn) {
       await GoogleSignIn.instance.initialize(
         serverClientId:
@@ -253,6 +281,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
     required String instagram,
     required String github,
     required String discord,
+    required String letterboxd,
+    required String website,
     required String branch,
     required String rollNumber,
     required String? photoUrl,
@@ -268,6 +298,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
         initialInstagram: instagram,
         initialGithub: github,
         initialDiscord: discord,
+        initialLetterboxd: letterboxd,
+        initialWebsite: website,
         initialBranch: branch,
         initialRollNumber: rollNumber,
         initialPhotoUrl: photoUrl,
@@ -312,6 +344,10 @@ class _ProfileScreenState extends State<ProfileScreen> {
             final instagramId = (userData['instagramId'] ?? '').toString().trim();
             final githubId = (userData['githubId'] ?? userData['githubUsername'] ?? '').toString().trim();
             final discordId = (userData['discordId'] ?? userData['discordUsername'] ?? '').toString().trim();
+            final letterboxdId = (userData['letterboxdId'] ?? userData['letterboxdUsername'] ?? '').toString().trim();
+            final websiteUrl = WebsiteBadge.sanitizeUrl(
+              (userData['website'] ?? userData['websiteUrl'] ?? '').toString(),
+            );
             final rollNumber = (userData['rollNumber'] ?? '').toString().trim();
             final showRollNumber = (userData['showRollNumberOnProfile'] as bool?) ?? true;
             final wavesCount = (userData['wavesReceivedCount'] as num?)?.toInt() ?? 0;
@@ -332,7 +368,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     crossAxisAlignment: CrossAxisAlignment.center,
                     children: [
-                      if (Navigator.canPop(context))
+                      if (widget.showBackButton &&
+                          (ModalRoute.of(context)?.isFirst == false))
                         Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
@@ -400,8 +437,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                             onPressed: () {
                               SharePlus.instance.share(
                                 ShareParams(
-                                  text:
-                                      'Join me on UTOPIA! 🚀 The academic productivity platform.\n\nhttps://inferalis.space/download-utopia',
+                                  text: AppUpdateService.defaultStoreUrl,
                                 ),
                               );
                             },
@@ -468,9 +504,9 @@ class _ProfileScreenState extends State<ProfileScreen> {
                                         overflow: TextOverflow.ellipsis,
                                       ),
                                     ),
-                                    if (_isSuperUser) ...[
+                                    if (_userRole != AppUserRole.user) ...[
                                       const SizedBox(width: 6),
-                                      const SuperUserBadge(size: 16),
+                                      RoleBadge(role: _userRole, size: 16),
                                     ],
                                   ],
                                 ),
@@ -519,10 +555,15 @@ class _ProfileScreenState extends State<ProfileScreen> {
                           overflow: TextOverflow.ellipsis,
                         ),
                       ],
+                      if (websiteUrl.isNotEmpty) ...[
+                        SizedBox(height: bio.isNotEmpty ? 8 : 12),
+                        WebsiteInlineLink(url: websiteUrl),
+                      ],
                       if (branch.isNotEmpty ||
                           instagramId.isNotEmpty ||
                           githubId.isNotEmpty ||
                           discordId.isNotEmpty ||
+                          letterboxdId.isNotEmpty ||
                           wavesCount > 0 ||
                           (rollNumber.isNotEmpty && showRollNumber)) ...[
                         const SizedBox(height: 14),
@@ -549,11 +590,17 @@ class _ProfileScreenState extends State<ProfileScreen> {
                               GithubBadge(handle: githubId),
                             if (discordId.isNotEmpty)
                               DiscordBadge(handle: discordId),
+                            if (letterboxdId.isNotEmpty)
+                              LetterboxdBadge(handle: letterboxdId),
                             WaveCountBadge(count: wavesCount),
                           ],
                         ),
                       ],
-                      const SizedBox(height: 16),
+                      const SizedBox(height: 12),
+                      // ── Joined date ──
+                      if (user?.metadata.creationTime != null)
+                        _JoinedDateRow(joinedDate: user!.metadata.creationTime!),
+                      const SizedBox(height: 12),
                       SizedBox(
                         width: double.infinity,
                         child: FilledButton.tonalIcon(
@@ -563,6 +610,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
                             instagram: instagramId,
                             github: githubId,
                             discord: discordId,
+                            letterboxd: letterboxdId,
+                            website: websiteUrl,
                             branch: branch,
                             rollNumber: rollNumber,
                             photoUrl: displayPhotoUrl,
@@ -587,14 +636,20 @@ class _ProfileScreenState extends State<ProfileScreen> {
                           ),
                         ),
                       ),
+                      if (user != null) ...[
+                        const SizedBox(height: 16),
+                        Divider(
+                          height: 1,
+                          thickness: 1,
+                          color: cs.outlineVariant.withValues(alpha: 0.22),
+                        ),
+                        const SizedBox(height: 12),
+                        _UserProjectsProfileSection(userId: user.uid),
+                      ],
                     ],
                   ),
                 ),
                 const SizedBox(height: 24),
-
-                // ── Projects Showcase Section ──
-                _UserProjectsProfileSection(userId: user?.uid ?? ''),
-                const SizedBox(height: 20),
 
                 // ── Section 1: Appearance (exact Interceptor Chrome M3 Settings layout) ──
                 const _ProfileSectionHeader('Appearance'),
@@ -661,20 +716,37 @@ class _ProfileScreenState extends State<ProfileScreen> {
                         color: cs.onSurfaceVariant,
                       ),
                       title: 'University Campus',
-                      subtitle: U.cachedUniversityName.isNotEmpty
-                          ? U.cachedUniversityName
-                          : 'Choose campus',
+                      subtitle: () {
+                        final userUniName = (userData['universityName'] ??
+                                userData['university'] ??
+                                '')
+                            .toString()
+                            .trim();
+                        final userUniId =
+                            (userData['selectedUniversityId'] ?? '')
+                                .toString()
+                                .trim();
+                        if (userUniName.isNotEmpty) return userUniName;
+                        if (U.cachedUniversityName.isNotEmpty) {
+                          return U.cachedUniversityName;
+                        }
+                        if (userUniId.isNotEmpty) return userUniId;
+                        return 'Not selected';
+                      }(),
                       trailing: Icon(
                         Icons.chevron_right_rounded,
                         size: 20,
                         color: cs.onSurfaceVariant.withValues(alpha: 0.6),
                       ),
-                      onTap: () => Navigator.push(
-                        context,
-                        MaterialPageRoute(
-                          builder: (_) => const UniversitySelectionScreen(),
-                        ),
-                      ),
+                      onTap: () async {
+                        await Navigator.push(
+                          context,
+                          MaterialPageRoute(
+                            builder: (_) => const UniversitySelectionScreen(),
+                          ),
+                        );
+                        if (mounted) setState(() {});
+                      },
                     ),
                     _ProfileSettingsTile(
                       leading: Icon(
@@ -693,7 +765,9 @@ class _ProfileScreenState extends State<ProfileScreen> {
                         context,
                         MaterialPageRoute(
                           builder: (_) => UtopiaSectionScreen(
-                            initialIsSuperUser: _isSuperUser,
+                            initialIsSuperUser:
+                                _userRole == AppUserRole.superuser,
+                            initialRole: _userRole,
                           ),
                         ),
                       ),
@@ -713,76 +787,44 @@ class _ProfileScreenState extends State<ProfileScreen> {
                       ),
                       onTap: _openRaiseIssue,
                     ),
-                    ValueListenableBuilder<bool>(
-                      valueListenable:
-                          ConsentService.instance.privacyOptionsRequired,
-                      builder: (context, isRequired, _) {
-                        if (!isRequired) return const SizedBox.shrink();
-                        return Column(
-                          children: [
-                            Divider(
-                              height: 1,
-                              thickness: 1,
-                              indent: 68,
-                              endIndent: 16,
-                              color: cs.outlineVariant.withValues(alpha: 0.22),
-                            ),
-                            _ProfileSettingsTile(
-                              leading: Icon(
-                                Icons.privacy_tip_outlined,
-                                size: 22,
-                                color: cs.onSurfaceVariant,
-                              ),
-                              title: 'Privacy Settings',
-                              subtitle: 'Ad consent',
-                              trailing: Icon(
-                                Icons.chevron_right_rounded,
-                                size: 20,
-                                color: cs.onSurfaceVariant.withValues(alpha: 0.6),
-                              ),
-                              onTap: () async {
-                                final ok = await ConsentService.instance
-                                    .showPrivacyOptionsForm();
-                                if (!ok && context.mounted) {
-                                  U.showSnackBar(
-                                    context,
-                                    'Privacy settings are not available at this time.',
-                                    icon: Icons.info_outline_rounded,
-                                    iconColor: U.sub,
-                                  );
-                                }
-                              },
-                            ),
-                          ],
-                        );
-                      },
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 24),
-
-                // ── Section 3: Account ──
-                const _ProfileSectionHeader('Account'),
-                _ProfileSettingsGroup(
-                  children: [
-                    _ProfileSettingsTile(
-                      leading: Icon(
-                        Icons.logout_rounded,
-                        size: 22,
-                        color: cs.error,
-                      ),
-                      title: 'Sign out',
-                      titleColor: cs.error,
-                      trailing: Icon(
-                        Icons.chevron_right_rounded,
-                        size: 20,
-                        color: cs.error.withValues(alpha: 0.65),
-                      ),
-                      onTap: _showSignOutDialog,
-                    ),
                   ],
                 ),
                 const SizedBox(height: 28),
+
+                // ── Sign Out ──
+                Center(
+                  child: FilledButton.tonalIcon(
+                    onPressed: _showSignOutDialog,
+                    icon: Icon(
+                      Icons.logout_rounded,
+                      size: 18,
+                      color: cs.error,
+                    ),
+                    label: Text(
+                      'Sign out',
+                      style: GoogleFonts.inter(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w600,
+                        letterSpacing: -0.2,
+                        color: cs.error,
+                      ),
+                    ),
+                    style: FilledButton.styleFrom(
+                      backgroundColor: cs.error.withValues(alpha: 0.1),
+                      foregroundColor: cs.error,
+                      elevation: 0,
+                      minimumSize: const Size(0, 44),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 22,
+                        vertical: 11,
+                      ),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: M3Shapes.fullRadius,
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 24),
 
                 Center(
                   child: Text(
@@ -802,6 +844,43 @@ class _ProfileScreenState extends State<ProfileScreen> {
           },
         ),
       ),
+    );
+  }
+}
+
+class _JoinedDateRow extends StatelessWidget {
+  const _JoinedDateRow({required this.joinedDate});
+  final DateTime joinedDate;
+
+  String _format(DateTime dt) {
+    const months = [
+      'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+      'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+    ];
+    return 'Joined ${months[dt.month - 1]} ${dt.year}';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Icon(
+          Icons.calendar_today_outlined,
+          size: 12.5,
+          color: cs.onSurfaceVariant.withValues(alpha: 0.6),
+        ),
+        const SizedBox(width: 5),
+        Text(
+          _format(joinedDate),
+          style: GoogleFonts.inter(
+            color: cs.onSurfaceVariant.withValues(alpha: 0.6),
+            fontSize: 12,
+            fontWeight: FontWeight.w500,
+          ),
+        ),
+      ],
     );
   }
 }
@@ -863,7 +942,6 @@ class _ProfileSettingsGroup extends StatelessWidget {
 class _ProfileSettingsTile extends StatelessWidget {
   final Widget leading;
   final String title;
-  final Color? titleColor;
   final String? subtitle;
   final Widget? trailing;
   final VoidCallback? onTap;
@@ -871,7 +949,6 @@ class _ProfileSettingsTile extends StatelessWidget {
   const _ProfileSettingsTile({
     required this.leading,
     required this.title,
-    this.titleColor,
     this.subtitle,
     this.trailing,
     this.onTap,
@@ -904,7 +981,7 @@ class _ProfileSettingsTile extends StatelessWidget {
                         fontSize: 15.5,
                         fontWeight: FontWeight.w500,
                         letterSpacing: -0.2,
-                        color: titleColor ?? cs.onSurface,
+                        color: cs.onSurface,
                       ),
                     ),
                     if (subtitle != null) ...[
@@ -982,6 +1059,8 @@ class _EditProfileSheet extends StatefulWidget {
     required this.initialInstagram,
     required this.initialGithub,
     required this.initialDiscord,
+    required this.initialLetterboxd,
+    required this.initialWebsite,
     required this.initialBranch,
     required this.initialRollNumber,
     required this.initialPhotoUrl,
@@ -992,6 +1071,8 @@ class _EditProfileSheet extends StatefulWidget {
   final String initialInstagram;
   final String initialGithub;
   final String initialDiscord;
+  final String initialLetterboxd;
+  final String initialWebsite;
   final String initialBranch;
   final String initialRollNumber;
   final String? initialPhotoUrl;
@@ -1006,6 +1087,8 @@ class _EditProfileSheetState extends State<_EditProfileSheet> {
   late final TextEditingController _instagramController;
   late final TextEditingController _githubController;
   late final TextEditingController _discordController;
+  late final TextEditingController _letterboxdController;
+  late final TextEditingController _websiteController;
   late final TextEditingController _rollController;
   String? _selectedBranch;
   String? _photoUrl;
@@ -1021,6 +1104,8 @@ class _EditProfileSheetState extends State<_EditProfileSheet> {
     _instagramController = TextEditingController(text: widget.initialInstagram);
     _githubController = TextEditingController(text: widget.initialGithub);
     _discordController = TextEditingController(text: widget.initialDiscord);
+    _letterboxdController = TextEditingController(text: widget.initialLetterboxd);
+    _websiteController = TextEditingController(text: widget.initialWebsite);
     _rollController = TextEditingController(text: widget.initialRollNumber);
     _photoUrl = widget.initialPhotoUrl;
     _selectedBranch = widget.initialBranch.isNotEmpty && kBTechBranches.contains(widget.initialBranch)
@@ -1050,6 +1135,8 @@ class _EditProfileSheetState extends State<_EditProfileSheet> {
     _instagramController.dispose();
     _githubController.dispose();
     _discordController.dispose();
+    _letterboxdController.dispose();
+    _websiteController.dispose();
     _rollController.dispose();
     super.dispose();
   }
@@ -1148,6 +1235,9 @@ class _EditProfileSheetState extends State<_EditProfileSheet> {
     final nextInstagram = _instagramController.text.trim().replaceAll('@', '');
     final nextGithub = GithubBadge.sanitizeHandle(_githubController.text);
     final nextDiscord = DiscordBadge.sanitizeHandle(_discordController.text);
+    final nextLetterboxd = LetterboxdBadge.sanitizeHandle(_letterboxdController.text);
+    final rawWebsite = _websiteController.text.trim();
+    final nextWebsite = WebsiteBadge.sanitizeUrl(rawWebsite);
     final nextRollNumber = _rollController.text.trim().toUpperCase();
 
     if (nextName.isEmpty) {
@@ -1155,6 +1245,19 @@ class _EditProfileSheetState extends State<_EditProfileSheet> {
         SnackBar(
           backgroundColor: U.red,
           content: Text('Name cannot be empty', style: GoogleFonts.robotoFlex(color: Colors.white, fontSize: 13)),
+        ),
+      );
+      return;
+    }
+
+    if (rawWebsite.isNotEmpty && nextWebsite.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          backgroundColor: U.red,
+          content: Text(
+            'Please enter a valid website URL (e.g. yoursite.com)',
+            style: GoogleFonts.robotoFlex(color: Colors.white, fontSize: 13),
+          ),
         ),
       );
       return;
@@ -1172,6 +1275,8 @@ class _EditProfileSheetState extends State<_EditProfileSheet> {
             'instagramId': nextInstagram,
             'githubId': nextGithub,
             'discordId': nextDiscord,
+            'letterboxdId': nextLetterboxd,
+            'website': nextWebsite,
             'branch': _selectedBranch ?? '',
             'showRollNumberOnProfile': _showRollNumberOnProfile,
             'rollNumber': nextRollNumber,
@@ -1483,6 +1588,48 @@ class _EditProfileSheetState extends State<_EditProfileSheet> {
                         ),
                         const SizedBox(height: 16),
 
+                        // Letterboxd
+                        _fieldLabel('LETTERBOXD LINK OR USERNAME'),
+                        const SizedBox(height: 6),
+                        TextFormField(
+                          controller: _letterboxdController,
+                          maxLength: 80,
+                          textInputAction: TextInputAction.next,
+                          scrollPadding: const EdgeInsets.only(bottom: 80, top: 20),
+                          style: GoogleFonts.robotoFlex(color: U.text, fontSize: 14.5),
+                          cursorColor: theme.primary,
+                          decoration: _inputDec(
+                            hint: 'letterboxd.com/username or username',
+                            icon: const Padding(
+                              padding: EdgeInsets.all(12),
+                              child: RealLetterboxdIcon(size: 18),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 16),
+
+                        // Personal Website
+                        _fieldLabel('PERSONAL WEBSITE'),
+                        const SizedBox(height: 6),
+                        TextFormField(
+                          controller: _websiteController,
+                          maxLength: 120,
+                          keyboardType: TextInputType.url,
+                          autocorrect: false,
+                          textInputAction: TextInputAction.next,
+                          scrollPadding: const EdgeInsets.only(bottom: 80, top: 20),
+                          style: GoogleFonts.robotoFlex(color: U.text, fontSize: 14.5),
+                          cursorColor: theme.primary,
+                          decoration: _inputDec(
+                            hint: 'https://yoursite.com',
+                            icon: const Padding(
+                              padding: EdgeInsets.all(12),
+                              child: RealWebsiteIcon(size: 18),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 16),
+
                         // Branch Dropdown
                         _fieldLabel('BRANCH / SPECIALIZATION'),
                         const SizedBox(height: 6),
@@ -1522,7 +1669,7 @@ class _EditProfileSheetState extends State<_EditProfileSheet> {
                           style: GoogleFonts.robotoFlex(color: U.text, fontSize: 14.5, letterSpacing: 0.5),
                           cursorColor: theme.primary,
                           decoration: _inputDec(
-                            hint: 'e.g. 21A91A0501',
+                            hint: 'e.g. ${rollNumberExampleForBranch(_selectedBranch)}',
                             icon: Icon(Icons.badge_outlined, size: 20, color: theme.primary),
                           ),
                         ),
@@ -1642,7 +1789,7 @@ class _EditProfileSheetState extends State<_EditProfileSheet> {
   }
 }
 
-// ── Interceptor-style Theme Selector Sheet (Dark/Light + 5 Accent Swatches) ──
+// ── Chrome-style Theme Selector Sheet (Dark/Light + 15 Tri-Tone Swatches + Custom) ──
 class _ThemeStyleSheet extends StatefulWidget {
   const _ThemeStyleSheet({required this.currentKey});
 
@@ -1653,6 +1800,25 @@ class _ThemeStyleSheet extends StatefulWidget {
 }
 
 class _ThemeStyleSheetState extends State<_ThemeStyleSheet> {
+  Future<void> _openCustomColorPicker(AppTheme activeTheme) async {
+    final isDark = activeTheme.isDark;
+    final initialColor =
+        U.parseCustomThemeColor(activeTheme.key) ?? activeTheme.primary;
+    final picked = await showModalBottomSheet<Color>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (_) => _CustomColorPickerSheet(
+        initialColor: initialColor,
+        isDark: isDark,
+      ),
+    );
+    if (picked != null && mounted) {
+      HapticFeedback.selectionClick();
+      U.applyTheme(U.customThemeKey(picked, isDark));
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return ValueListenableBuilder<AppTheme>(
@@ -1661,6 +1827,7 @@ class _ThemeStyleSheetState extends State<_ThemeStyleSheet> {
         final cs = activeTheme.colorScheme;
         final isDark = activeTheme.isDark;
         final accents = U.themesForBrightness(isDark);
+        final isCustomActive = U.isCustomThemeKey(activeTheme.key);
 
         return Container(
           decoration: BoxDecoration(
@@ -1669,8 +1836,8 @@ class _ThemeStyleSheetState extends State<_ThemeStyleSheet> {
           ),
           child: SafeArea(
             top: false,
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(20, 12, 20, 28),
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.fromLTRB(20, 12, 20, 24),
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -1685,17 +1852,33 @@ class _ThemeStyleSheetState extends State<_ThemeStyleSheet> {
                       ),
                     ),
                   ),
-                  const SizedBox(height: 18),
+                  const SizedBox(height: 16),
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      Text(
-                        'Theme accent',
-                        style: GoogleFonts.inter(
-                          fontSize: 20,
-                          fontWeight: FontWeight.w700,
-                          color: cs.onSurface,
-                        ),
+                      Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Theme color',
+                            style: GoogleFonts.inter(
+                              fontSize: 20,
+                              fontWeight: FontWeight.w700,
+                              color: cs.onSurface,
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            isCustomActive
+                                ? '${activeTheme.label} · ${activeTheme.description}'
+                                : activeTheme.label,
+                            style: GoogleFonts.inter(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w500,
+                              color: cs.primary,
+                            ),
+                          ),
+                        ],
                       ),
                       IconButton(
                         icon: Icon(
@@ -1708,9 +1891,9 @@ class _ThemeStyleSheetState extends State<_ThemeStyleSheet> {
                       ),
                     ],
                   ),
-                  const SizedBox(height: 12),
+                  const SizedBox(height: 14),
 
-                  // Dark Theme Toggle (exact Interceptor Settings style)
+                  // Dark Theme Toggle
                   InkWell(
                     onTap: () {
                       HapticFeedback.selectionClick();
@@ -1724,7 +1907,7 @@ class _ThemeStyleSheetState extends State<_ThemeStyleSheet> {
                     child: Container(
                       padding: const EdgeInsets.symmetric(
                         horizontal: 16,
-                        vertical: 12,
+                        vertical: 11,
                       ),
                       decoration: BoxDecoration(
                         color: cs.surfaceContainerHigh,
@@ -1778,68 +1961,61 @@ class _ThemeStyleSheetState extends State<_ThemeStyleSheet> {
                       ),
                     ),
                   ),
-                  const SizedBox(height: 22),
+                  const SizedBox(height: 16),
 
-                  // 5 Interceptor Circular Accent Swatches
-                  Wrap(
-                    spacing: 18,
-                    runSpacing: 16,
-                    children: accents.map((t) {
+                  // Chrome-style 4x4 Tri-Tone Color Grid + Custom Eyedropper
+                  GridView.builder(
+                    shrinkWrap: true,
+                    physics: const NeverScrollableScrollPhysics(),
+                    gridDelegate:
+                        const SliverGridDelegateWithFixedCrossAxisCount(
+                          crossAxisCount: 4,
+                          crossAxisSpacing: 10,
+                          mainAxisSpacing: 10,
+                          childAspectRatio: 1.0,
+                        ),
+                    itemCount: accents.length + 1,
+                    itemBuilder: (context, index) {
+                      if (index == accents.length) {
+                        return _ChromeColorTile(
+                          tileColor: cs.surfaceContainerHigh,
+                          isSelected: isCustomActive,
+                          checkBgColor: cs.primary,
+                          checkFgColor: cs.onPrimary,
+                          tooltip: 'Custom color',
+                          onTap: () => _openCustomColorPicker(activeTheme),
+                          child: Container(
+                            decoration: BoxDecoration(
+                              color: cs.primaryContainer,
+                              shape: BoxShape.circle,
+                            ),
+                            child: Center(
+                              child: Icon(
+                                Icons.colorize_rounded,
+                                size: 22,
+                                color: cs.onPrimaryContainer,
+                              ),
+                            ),
+                          ),
+                        );
+                      }
+
+                      final t = accents[index];
                       final isSelected = t.key == activeTheme.key;
-                      final accentColor = t.primary;
-                      final iconColor =
-                          ThemeData.estimateBrightnessForColor(accentColor) ==
-                                  Brightness.dark
-                              ? Colors.white
-                              : Colors.black;
 
-                      return GestureDetector(
+                      return _ChromeColorTile(
+                        tileColor: cs.surfaceContainerHigh,
+                        isSelected: isSelected,
+                        checkBgColor: cs.primary,
+                        checkFgColor: cs.onPrimary,
+                        tooltip: t.label,
                         onTap: () {
                           HapticFeedback.selectionClick();
                           U.applyTheme(t.key);
-                          Navigator.pop(context, t.key);
                         },
-                        child: SizedBox(
-                          width: 58,
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Container(
-                                width: 48,
-                                height: 48,
-                                decoration: BoxDecoration(
-                                  color: accentColor,
-                                  shape: BoxShape.circle,
-                                ),
-                                child: isSelected
-                                    ? Icon(
-                                        Icons.check_rounded,
-                                        size: 24,
-                                        color: iconColor,
-                                      )
-                                    : null,
-                              ),
-                              const SizedBox(height: 6),
-                              Text(
-                                t.label.split(' ').first,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                textAlign: TextAlign.center,
-                                style: GoogleFonts.inter(
-                                  fontSize: 11.5,
-                                  fontWeight: isSelected
-                                      ? FontWeight.w600
-                                      : FontWeight.w400,
-                                  color: isSelected
-                                      ? cs.onSurface
-                                      : cs.onSurfaceVariant,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
+                        child: _ChromeTriToneSwatch(theme: t),
                       );
-                    }).toList(),
+                    },
                   ),
                 ],
               ),
@@ -1847,6 +2023,471 @@ class _ThemeStyleSheetState extends State<_ThemeStyleSheet> {
           ),
         );
       },
+    );
+  }
+}
+
+class _ChromeColorTile extends StatelessWidget {
+  const _ChromeColorTile({
+    required this.tileColor,
+    required this.isSelected,
+    required this.checkBgColor,
+    required this.checkFgColor,
+    required this.tooltip,
+    required this.onTap,
+    required this.child,
+  });
+
+  final Color tileColor;
+  final bool isSelected;
+  final Color checkBgColor;
+  final Color checkFgColor;
+  final String tooltip;
+  final VoidCallback onTap;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    return Tooltip(
+      message: tooltip,
+      child: Material(
+        color: tileColor,
+        borderRadius: BorderRadius.circular(16),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(16),
+          child: Padding(
+            padding: const EdgeInsets.all(11),
+            child: Stack(
+              clipBehavior: Clip.none,
+              children: [
+                Positioned.fill(child: child),
+                if (isSelected)
+                  Positioned(
+                    top: -2,
+                    right: -2,
+                    child: Container(
+                      width: 21,
+                      height: 21,
+                      decoration: BoxDecoration(
+                        color: checkBgColor,
+                        shape: BoxShape.circle,
+                        border: Border.all(
+                          color: tileColor,
+                          width: 2,
+                        ),
+                      ),
+                      child: Icon(
+                        Icons.check_rounded,
+                        size: 13,
+                        color: checkFgColor,
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ChromeTriToneSwatch extends StatelessWidget {
+  const _ChromeTriToneSwatch({required this.theme});
+
+  final AppTheme theme;
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = theme.colorScheme;
+    final isDark = theme.isDark;
+    final topColor = isDark ? cs.primaryContainer : cs.primary;
+    final bottomLeftColor = isDark ? cs.primary : cs.primaryContainer;
+    final bottomRightColor = Color.lerp(
+      cs.secondaryContainer,
+      cs.outline,
+      isDark ? 0.42 : 0.25,
+    )!;
+
+    return ClipOval(
+      child: Column(
+        children: [
+          Expanded(
+            child: Container(color: topColor),
+          ),
+          Expanded(
+            child: Row(
+              children: [
+                Expanded(child: Container(color: bottomLeftColor)),
+                Expanded(child: Container(color: bottomRightColor)),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _CustomColorPickerSheet extends StatefulWidget {
+  const _CustomColorPickerSheet({
+    required this.initialColor,
+    required this.isDark,
+  });
+
+  final Color initialColor;
+  final bool isDark;
+
+  @override
+  State<_CustomColorPickerSheet> createState() =>
+      _CustomColorPickerSheetState();
+}
+
+class _CustomColorPickerSheetState extends State<_CustomColorPickerSheet> {
+  late HSVColor _hsv;
+  late final TextEditingController _hexController;
+  bool _editingHex = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _hsv = HSVColor.fromColor(widget.initialColor);
+    _hexController = TextEditingController(text: _formatHex(_hsv.toColor()));
+  }
+
+  @override
+  void dispose() {
+    _hexController.dispose();
+    super.dispose();
+  }
+
+  String _formatHex(Color color) {
+    final rgb = color.toARGB32() & 0x00FFFFFF;
+    return rgb.toRadixString(16).padLeft(6, '0').toUpperCase();
+  }
+
+  void _updateHsv(HSVColor next) {
+    setState(() {
+      _hsv = next;
+      if (!_editingHex) {
+        _hexController.text = _formatHex(next.toColor());
+      }
+    });
+  }
+
+  void _onHexChanged(String value) {
+    final clean = value.replaceAll('#', '').trim();
+    if (clean.length == 6) {
+      final parsed = int.tryParse(clean, radix: 16);
+      if (parsed != null) {
+        setState(() {
+          _hsv = HSVColor.fromColor(Color(0xFF000000 | parsed));
+        });
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final pickedColor = _hsv.toColor();
+    final previewTheme = AppTheme.fromSeed(
+      key: 'preview',
+      accentId: 'custom',
+      label: 'Custom',
+      description: '#${_formatHex(pickedColor)}',
+      seedColor: pickedColor,
+      brightness: widget.isDark ? Brightness.dark : Brightness.light,
+    );
+    final cs = previewTheme.colorScheme;
+
+    return Padding(
+      padding: EdgeInsets.only(
+        bottom: MediaQuery.viewInsetsOf(context).bottom,
+      ),
+      child: Container(
+        decoration: BoxDecoration(
+          color: cs.surfaceContainer,
+          borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
+        ),
+        child: SafeArea(
+          top: false,
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(20, 12, 20, 24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Center(
+                  child: Container(
+                    width: 36,
+                    height: 4,
+                    decoration: BoxDecoration(
+                      color: cs.onSurfaceVariant.withValues(alpha: 0.4),
+                      borderRadius: BorderRadius.circular(2),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 16),
+                Row(
+                  children: [
+                    SizedBox(
+                      width: 42,
+                      height: 42,
+                      child: _ChromeTriToneSwatch(theme: previewTheme),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Custom color',
+                            style: GoogleFonts.inter(
+                              fontSize: 18,
+                              fontWeight: FontWeight.w700,
+                              color: cs.onSurface,
+                            ),
+                          ),
+                          Text(
+                            '#${_formatHex(pickedColor)}',
+                            style: GoogleFonts.inter(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w500,
+                              color: cs.onSurfaceVariant,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    IconButton(
+                      icon: Icon(
+                        Icons.close_rounded,
+                        color: cs.onSurfaceVariant,
+                        size: 20,
+                      ),
+                      onPressed: () => Navigator.pop(context),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 16),
+
+                // 2D Saturation / Value Picker
+                LayoutBuilder(
+                  builder: (context, constraints) {
+                    final width = constraints.maxWidth;
+                    const height = 176.0;
+                    void updateFromLocal(Offset pos) {
+                      final s = (pos.dx / width).clamp(0.0, 1.0);
+                      final v = 1.0 - (pos.dy / height).clamp(0.0, 1.0);
+                      _editingHex = false;
+                      _updateHsv(_hsv.withSaturation(s).withValue(v));
+                    }
+
+                    return GestureDetector(
+                      onPanDown: (d) => updateFromLocal(d.localPosition),
+                      onPanUpdate: (d) => updateFromLocal(d.localPosition),
+                      child: SizedBox(
+                        width: width,
+                        height: height,
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(16),
+                          child: Stack(
+                            children: [
+                              Container(
+                                color: HSVColor.fromAHSV(1, _hsv.hue, 1, 1)
+                                    .toColor(),
+                              ),
+                              Container(
+                                decoration: const BoxDecoration(
+                                  gradient: LinearGradient(
+                                    colors: [Colors.white, Color(0x00FFFFFF)],
+                                  ),
+                                ),
+                              ),
+                              Container(
+                                decoration: const BoxDecoration(
+                                  gradient: LinearGradient(
+                                    begin: Alignment.topCenter,
+                                    end: Alignment.bottomCenter,
+                                    colors: [Color(0x00000000), Colors.black],
+                                  ),
+                                ),
+                              ),
+                              Positioned(
+                                left: (_hsv.saturation * width - 11).clamp(
+                                  0.0,
+                                  width - 22,
+                                ),
+                                top: ((1.0 - _hsv.value) * height - 11).clamp(
+                                  0.0,
+                                  height - 22,
+                                ),
+                                child: Container(
+                                  width: 22,
+                                  height: 22,
+                                  decoration: BoxDecoration(
+                                    color: pickedColor,
+                                    shape: BoxShape.circle,
+                                    border: Border.all(
+                                      color: Colors.white,
+                                      width: 2.5,
+                                    ),
+                                    boxShadow: const [
+                                      BoxShadow(
+                                        color: Colors.black38,
+                                        blurRadius: 4,
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    );
+                  },
+                ),
+                const SizedBox(height: 14),
+
+                // Rainbow Hue Bar
+                LayoutBuilder(
+                  builder: (context, constraints) {
+                    final width = constraints.maxWidth;
+                    const height = 28.0;
+                    void updateHue(Offset pos) {
+                      final hue = ((pos.dx / width).clamp(0.0, 1.0)) * 360.0;
+                      _editingHex = false;
+                      _updateHsv(_hsv.withHue(hue));
+                    }
+
+                    return GestureDetector(
+                      onPanDown: (d) => updateHue(d.localPosition),
+                      onPanUpdate: (d) => updateHue(d.localPosition),
+                      child: SizedBox(
+                        width: width,
+                        height: height,
+                        child: Stack(
+                          alignment: Alignment.centerLeft,
+                          children: [
+                            Container(
+                              height: 18,
+                              decoration: BoxDecoration(
+                                borderRadius: BorderRadius.circular(9),
+                                gradient: const LinearGradient(
+                                  colors: [
+                                    Color(0xFFFF0000),
+                                    Color(0xFFFFFF00),
+                                    Color(0xFF00FF00),
+                                    Color(0xFF00FFFF),
+                                    Color(0xFF0000FF),
+                                    Color(0xFFFF00FF),
+                                    Color(0xFFFF0000),
+                                  ],
+                                ),
+                              ),
+                            ),
+                            Positioned(
+                              left: ((_hsv.hue / 360.0) * width - 12).clamp(
+                                0.0,
+                                width - 24,
+                              ),
+                              child: Container(
+                                width: 24,
+                                height: 24,
+                                decoration: BoxDecoration(
+                                  color: HSVColor.fromAHSV(1, _hsv.hue, 1, 1)
+                                      .toColor(),
+                                  shape: BoxShape.circle,
+                                  border: Border.all(
+                                    color: Colors.white,
+                                    width: 2.5,
+                                  ),
+                                  boxShadow: const [
+                                    BoxShadow(
+                                      color: Colors.black38,
+                                      blurRadius: 4,
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    );
+                  },
+                ),
+                const SizedBox(height: 14),
+
+                // Hex input & Apply row
+                Row(
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        controller: _hexController,
+                        onTap: () => _editingHex = true,
+                        onChanged: _onHexChanged,
+                        maxLength: 6,
+                        inputFormatters: [
+                          FilteringTextInputFormatter.allow(
+                            RegExp(r'[0-9a-fA-F]'),
+                          ),
+                        ],
+                        style: GoogleFonts.inter(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w600,
+                          color: cs.onSurface,
+                        ),
+                        decoration: InputDecoration(
+                          counterText: '',
+                          prefixText: '# ',
+                          prefixStyle: GoogleFonts.inter(
+                            fontSize: 14,
+                            fontWeight: FontWeight.w600,
+                            color: cs.onSurfaceVariant,
+                          ),
+                          filled: true,
+                          fillColor: cs.surfaceContainerHigh,
+                          contentPadding: const EdgeInsets.symmetric(
+                            horizontal: 14,
+                            vertical: 12,
+                          ),
+                          border: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(14),
+                            borderSide: BorderSide.none,
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    FilledButton(
+                      style: FilledButton.styleFrom(
+                        backgroundColor: cs.primary,
+                        foregroundColor: cs.onPrimary,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 24,
+                          vertical: 14,
+                        ),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                      ),
+                      onPressed: () => Navigator.pop(context, pickedColor),
+                      child: Text(
+                        'Apply',
+                        style: GoogleFonts.inter(fontWeight: FontWeight.w600),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
     );
   }
 }
@@ -2145,213 +2786,228 @@ class _UserProjectsProfileSectionState extends State<_UserProjectsProfileSection
   Widget build(BuildContext context) {
     if (widget.userId.isEmpty) return const SizedBox.shrink();
 
-    final theme = appThemeNotifier.value;
-    final isDark = theme.isDark;
+    final cs = Theme.of(context).colorScheme;
 
     return StreamBuilder<List<ProjectModel>>(
       stream: ProjectService().getUserProjectsStream(widget.userId),
       builder: (context, snapshot) {
         final projects = snapshot.data ?? [];
 
-        return AnimatedContainer(
-          duration: const Duration(milliseconds: 200),
-          decoration: BoxDecoration(
-            color: U.surfaceContainer,
-            borderRadius: BorderRadius.circular(24),
-            border: Border.all(
-              color: U.outlineVariant.withValues(alpha: isDark ? 0.35 : 0.5),
-              width: 0.8,
-            ),
-          ),
-          padding: const EdgeInsets.all(18),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              // Header (Tappable to Expand / Collapse)
-              InkWell(
-                onTap: () {
-                  setState(() {
-                    _isExpanded = !_isExpanded;
-                  });
-                },
-                borderRadius: BorderRadius.circular(12),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 2),
-                  child: Row(
-                    children: [
-                      Container(
-                        width: 30,
-                        height: 30,
-                        decoration: BoxDecoration(
-                          color: U.primary.withValues(alpha: 0.12),
-                          borderRadius: BorderRadius.circular(10),
-                        ),
-                        child: Icon(Icons.rocket_launch_rounded, color: U.primary, size: 16),
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Flexible(
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            // Header (Tappable to Expand / Collapse)
+            InkWell(
+              onTap: () {
+                setState(() {
+                  _isExpanded = !_isExpanded;
+                });
+              },
+              borderRadius: BorderRadius.circular(10),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 4),
+                child: Row(
+                  children: [
+                    Icon(
+                      Icons.rocket_launch_outlined,
+                      color: cs.primary,
+                      size: 19,
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Flexible(
+                            child: Text(
+                              'Projects',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: GoogleFonts.inter(
+                                fontSize: 14,
+                                fontWeight: FontWeight.w600,
+                                letterSpacing: -0.2,
+                                color: cs.onSurface,
+                              ),
+                            ),
+                          ),
+                          if (projects.isNotEmpty) ...[
+                            const SizedBox(width: 6),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 7,
+                                vertical: 1.5,
+                              ),
+                              decoration: BoxDecoration(
+                                color: cs.surfaceContainerHigh,
+                                borderRadius: M3Shapes.fullRadius,
+                              ),
                               child: Text(
-                                'PROJECTS',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: GoogleFonts.robotoFlex(
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.w800,
-                                  letterSpacing: 1.1,
-                                  color: U.primary,
+                                '${projects.length}',
+                                style: GoogleFonts.inter(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w600,
+                                  color: cs.onSurfaceVariant,
                                 ),
                               ),
                             ),
-
-                            if (projects.isNotEmpty) ...[
-                              const SizedBox(width: 6),
-                              Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
-                                decoration: BoxDecoration(
-                                  color: U.primary.withValues(alpha: 0.14),
-                                  borderRadius: M3Shapes.fullRadius,
-                                ),
-                                child: Text(
-                                  '${projects.length}',
-                                  style: GoogleFonts.robotoFlex(
-                                    fontSize: 10.5,
-                                    fontWeight: FontWeight.w800,
-                                    color: U.primary,
-                                  ),
-                                ),
-                              ),
-                            ],
                           ],
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 4),
+                    TextButton.icon(
+                      onPressed: () {
+                        Navigator.of(context).push(
+                          MaterialPageRoute(
+                            builder: (_) => const CreateProjectScreen(),
+                          ),
+                        );
+                      },
+                      icon: const Icon(Icons.add_rounded, size: 16),
+                      label: const Text('Add'),
+                      style: TextButton.styleFrom(
+                        foregroundColor: cs.primary,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 4,
+                        ),
+                        minimumSize: Size.zero,
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        textStyle: GoogleFonts.inter(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w600,
                         ),
                       ),
-                      const SizedBox(width: 4),
-                      // Post / Showcase Button
-                      TextButton.icon(
-                        onPressed: () {
-                          Navigator.of(context).push(
-                            MaterialPageRoute(builder: (_) => const CreateProjectScreen()),
-                          );
-                        },
-                        icon: const Icon(Icons.add_rounded, size: 15),
-                        label: const Text('Add'),
-                        style: TextButton.styleFrom(
-                          foregroundColor: U.primary,
-                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                          minimumSize: Size.zero,
-                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                          textStyle: GoogleFonts.robotoFlex(fontSize: 12, fontWeight: FontWeight.w700),
-                        ),
-                      ),
-                      const SizedBox(width: 4),
-                      // Expand/Collapse Chevron Icon
+                    ),
+                    const SizedBox(width: 4),
+                    Icon(
+                      _isExpanded
+                          ? Icons.keyboard_arrow_up_rounded
+                          : Icons.keyboard_arrow_down_rounded,
+                      color: cs.onSurfaceVariant,
+                      size: 20,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+
+            if (_isExpanded) ...[
+              const SizedBox(height: 12),
+
+              if (projects.isEmpty)
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(16),
+                  decoration: BoxDecoration(
+                    color: cs.surfaceContainerHigh.withValues(alpha: 0.45),
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                  child: Column(
+                    children: [
                       Icon(
-                        _isExpanded ? Icons.keyboard_arrow_up_rounded : Icons.keyboard_arrow_down_rounded,
-                        color: U.primary,
-                        size: 22,
+                        Icons.lightbulb_outline_rounded,
+                        size: 24,
+                        color: cs.onSurfaceVariant,
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        'No projects showcased yet',
+                        style: GoogleFonts.inter(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w600,
+                          color: cs.onSurface,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        'Publish your academic projects, hackathons, or apps to get recognized.',
+                        style: GoogleFonts.inter(
+                          fontSize: 12,
+                          color: cs.onSurfaceVariant,
+                        ),
+                        textAlign: TextAlign.center,
                       ),
                     ],
                   ),
-                ),
-              ),
-
-              if (_isExpanded) ...[
-                const SizedBox(height: 14),
-
-                if (projects.isEmpty)
-                  Container(
-                    width: double.infinity,
-                    padding: const EdgeInsets.all(16),
-                    decoration: BoxDecoration(
-                      color: U.surfaceContainerLow,
-                      borderRadius: BorderRadius.circular(16),
-                      border: Border.all(
-                        color: U.outlineVariant.withValues(alpha: 0.25),
-                        width: 0.8,
-                      ),
-                    ),
-                    child: Column(
-                      children: [
-                        Icon(Icons.lightbulb_outline_rounded, size: 28, color: U.sub),
-                        const SizedBox(height: 6),
-                        Text(
-                          'No projects showcased yet',
-                          style: GoogleFonts.robotoFlex(
-                            fontSize: 13.5,
-                            fontWeight: FontWeight.w700,
-                            color: U.text,
-                          ),
-                        ),
-                        const SizedBox(height: 2),
-                        Text(
-                          'Publish your academic projects, hackathons, or apps to get recognized.',
-                          style: GoogleFonts.robotoFlex(fontSize: 12, color: U.sub),
-                          textAlign: TextAlign.center,
-                        ),
-                      ],
-                    ),
-                  )
-                else
-                  ListView.separated(
-                    shrinkWrap: true,
-                    physics: const NeverScrollableScrollPhysics(),
-                    itemCount: projects.length,
-                    separatorBuilder: (context, index) => const SizedBox(height: 10),
-                    itemBuilder: (context, index) {
-                      final p = projects[index];
-                      final isOwner = p.ownerId == widget.userId;
-                      final role = isOwner
-                          ? 'Owner & Lead'
-                          : (p.contributors.firstWhere(
+                )
+              else
+                ListView.separated(
+                  shrinkWrap: true,
+                  physics: const NeverScrollableScrollPhysics(),
+                  itemCount: projects.length,
+                  separatorBuilder: (context, index) =>
+                      const SizedBox(height: 8),
+                  itemBuilder: (context, index) {
+                    final p = projects[index];
+                    final isOwner = p.ownerId == widget.userId;
+                    final role = isOwner
+                        ? 'Owner & Lead'
+                        : (p.contributors.firstWhere(
                               (c) => c.userId == widget.userId,
-                              orElse: () => ProjectContributor(userId: widget.userId, name: '', role: 'Contributor'),
-                            ).role ?? 'Contributor');
+                              orElse: () => ProjectContributor(
+                                userId: widget.userId,
+                                name: '',
+                                role: 'Contributor',
+                              ),
+                            ).role ??
+                            'Contributor');
 
-                      return InkWell(
+                    return Material(
+                      color: Colors.transparent,
+                      child: InkWell(
                         onTap: () {
                           Navigator.of(context).push(
                             MaterialPageRoute(
-                              builder: (_) => ProjectDetailScreen(projectId: p.id, initialProject: p),
+                              builder: (_) => ProjectDetailScreen(
+                                projectId: p.id,
+                                initialProject: p,
+                              ),
                             ),
                           );
                         },
-                        borderRadius: BorderRadius.circular(16),
+                        borderRadius: BorderRadius.circular(14),
                         child: Container(
                           padding: const EdgeInsets.all(10),
                           decoration: BoxDecoration(
-                            color: U.surfaceContainerLow,
-                            borderRadius: BorderRadius.circular(16),
-                            border: Border.all(
-                              color: U.outlineVariant.withValues(alpha: 0.35),
-                              width: 0.8,
-                            ),
+                            color: cs.surfaceContainerLow,
+                            borderRadius: BorderRadius.circular(14),
                           ),
                           child: Row(
                             children: [
-                              // Thumbnail
                               ClipRRect(
                                 borderRadius: BorderRadius.circular(10),
                                 child: Container(
-                                  width: 56,
-                                  height: 56,
-                                  color: U.surfaceContainerHighest,
+                                  width: 48,
+                                  height: 48,
+                                  color: cs.surfaceContainerHighest,
                                   child: p.coverImage.isNotEmpty
                                       ? CachedNetworkImage(
                                           imageUrl: p.coverImage,
                                           fit: BoxFit.cover,
                                           placeholder: (context, url) => Center(
                                             child: SizedBox(
-                                              width: 16,
-                                              height: 16,
-                                              child: CircularProgressIndicator(strokeWidth: 2, color: U.primary),
+                                              width: 15,
+                                              height: 15,
+                                              child: CircularProgressIndicator(
+                                                strokeWidth: 2,
+                                                color: cs.primary,
+                                              ),
                                             ),
                                           ),
-                                          errorWidget: (context, url, error) => Icon(Icons.code_rounded, color: U.sub, size: 24),
+                                          errorWidget:
+                                              (context, url, error) => Icon(
+                                            Icons.code_rounded,
+                                            color: cs.onSurfaceVariant,
+                                            size: 20,
+                                          ),
                                         )
-                                      : Icon(Icons.palette_outlined, color: U.sub, size: 24),
+                                      : Icon(
+                                          Icons.palette_outlined,
+                                          color: cs.onSurfaceVariant,
+                                          size: 20,
+                                        ),
                                 ),
                               ),
                               const SizedBox(width: 12),
@@ -2363,72 +3019,68 @@ class _UserProjectsProfileSectionState extends State<_UserProjectsProfileSection
                                       p.title,
                                       maxLines: 1,
                                       overflow: TextOverflow.ellipsis,
-                                      style: GoogleFonts.robotoFlex(
-                                        fontSize: 14,
-                                        fontWeight: FontWeight.w700,
-                                        color: U.text,
+                                      style: GoogleFonts.inter(
+                                        fontSize: 13.5,
+                                        fontWeight: FontWeight.w600,
+                                        color: cs.onSurface,
                                       ),
                                     ),
-                                    const SizedBox(height: 4),
-                                    Wrap(
-                                      spacing: 6,
-                                      runSpacing: 4,
-                                      crossAxisAlignment: WrapCrossAlignment.center,
+                                    const SizedBox(height: 3),
+                                    Row(
                                       children: [
-                                        Container(
-                                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                                          decoration: BoxDecoration(
-                                            color: isOwner
-                                                ? U.primary.withValues(alpha: 0.12)
-                                                : U.peach.withValues(alpha: 0.12),
-                                            borderRadius: M3Shapes.fullRadius,
-                                          ),
+                                        Flexible(
                                           child: Text(
-                                            role,
-                                            style: GoogleFonts.robotoFlex(
-                                              fontSize: 10.5,
-                                              fontWeight: FontWeight.w700,
-                                              color: isOwner ? U.primary : U.peach,
+                                            '$role · ${p.relativeTime}',
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: GoogleFonts.inter(
+                                              fontSize: 11.5,
+                                              color: cs.onSurfaceVariant,
                                             ),
                                           ),
                                         ),
-                                        Row(
-                                          mainAxisSize: MainAxisSize.min,
-                                          children: [
-                                            Icon(Icons.schedule_rounded, size: 11, color: U.sub),
-                                            const SizedBox(width: 3),
-                                            Text(
-                                              p.relativeTime,
-                                              style: GoogleFonts.robotoFlex(fontSize: 10.5, color: U.sub, fontWeight: FontWeight.w500),
+                                        if (p.likesCount > 0) ...[
+                                          Text(
+                                            ' · ',
+                                            style: GoogleFonts.inter(
+                                              fontSize: 11.5,
+                                              color: cs.onSurfaceVariant,
                                             ),
-                                          ],
-                                        ),
-                                        Row(
-                                          mainAxisSize: MainAxisSize.min,
-                                          children: [
-                                            Icon(Icons.favorite_rounded, size: 12, color: U.red),
-                                            const SizedBox(width: 3),
-                                            Text(
-                                              '${p.likesCount}',
-                                              style: GoogleFonts.robotoFlex(fontSize: 11, color: U.sub, fontWeight: FontWeight.w600),
+                                          ),
+                                          Icon(
+                                            Icons.favorite_rounded,
+                                            size: 11,
+                                            color: cs.error,
+                                          ),
+                                          const SizedBox(width: 3),
+                                          Text(
+                                            '${p.likesCount}',
+                                            style: GoogleFonts.inter(
+                                              fontSize: 11.5,
+                                              color: cs.onSurfaceVariant,
+                                              fontWeight: FontWeight.w500,
                                             ),
-                                          ],
-                                        ),
+                                          ),
+                                        ],
                                       ],
                                     ),
                                   ],
                                 ),
                               ),
-                              Icon(Icons.arrow_forward_ios_rounded, size: 12, color: U.dim),
+                              Icon(
+                                Icons.chevron_right_rounded,
+                                size: 18,
+                                color: cs.onSurfaceVariant.withValues(alpha: 0.6),
+                              ),
                             ],
                           ),
                         ),
-                      );
-                    },
-                  ),
-              ],
+                      ),
+                    );
+                  },
+                ),
             ],
-          ),
+          ],
         );
       },
     );

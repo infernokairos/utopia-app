@@ -1,3 +1,4 @@
+import 'package:flutter/cupertino.dart' show CupertinoPageTransitionsBuilder;
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 
@@ -274,6 +275,25 @@ class M3ThemeFactory {
     );
   }
 
+  /// Builds directional and predictive-back page transitions for every platform.
+  static PageTransitionsTheme createPageTransitionsTheme(ColorScheme cs) {
+    final desktopTransition = FadeForwardsPageTransitionsBuilder(
+      backgroundColor: cs.surfaceContainerLowest,
+    );
+    return PageTransitionsTheme(
+      builders: {
+        TargetPlatform.android: PredictiveBackPageTransitionsBuilder(
+          fallbackColor: cs.surfaceContainerLowest,
+        ),
+        TargetPlatform.iOS: const CupertinoPageTransitionsBuilder(),
+        TargetPlatform.macOS: const CupertinoPageTransitionsBuilder(),
+        TargetPlatform.windows: desktopTransition,
+        TargetPlatform.linux: desktopTransition,
+        TargetPlatform.fuchsia: desktopTransition,
+      },
+    );
+  }
+
   /// Builds a complete Material 3 ThemeData matching the exact Interceptor style.
   static ThemeData createThemeData({
     required ColorScheme colorScheme,
@@ -307,6 +327,7 @@ class M3ThemeFactory {
       brightness: cs.brightness,
       colorScheme: cs,
       scaffoldBackgroundColor: cs.surfaceContainerLowest,
+      pageTransitionsTheme: createPageTransitionsTheme(cs),
       textTheme: textTheme,
       appBarTheme: AppBarTheme(
         backgroundColor: Colors.transparent,

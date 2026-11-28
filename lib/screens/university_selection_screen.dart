@@ -6,10 +6,11 @@ import 'package:firebase_auth/firebase_auth.dart';
 import '../main.dart';
 import '../models/university_model.dart';
 import '../services/university_service.dart';
-import '../services/cache_service.dart';
 
 class UniversitySelectionScreen extends StatefulWidget {
-  const UniversitySelectionScreen({super.key});
+  const UniversitySelectionScreen({super.key, this.reasonMessage});
+
+  final String? reasonMessage;
 
   @override
   State<UniversitySelectionScreen> createState() => _UniversitySelectionScreenState();
@@ -84,27 +85,32 @@ class _UniversitySelectionScreenState extends State<UniversitySelectionScreen> {
 
     try {
       showAppLoading();
+      final cleanId = uni.id.trim().toLowerCase();
       await _universityService.setUserSelectedUniversity(
         user.uid,
-        uni.id,
+        cleanId,
         universityName: uni.name,
       );
-      
-      // Cache the selected university locally
-      await CacheService().saveAppSetting('cached_university_id', uni.id);
-      await CacheService().saveAppSetting('cached_university_name', uni.name);
-      U.cachedUniversityId = uni.id;
-      U.cachedUniversityName = uni.name;
-      
+
       if (mounted) {
-        // Force full app restart by navigating to root and letting AuthGate rebuild
-        Navigator.of(context).pushAndRemoveUntil(
-          MaterialPageRoute(builder: (_) => const AuthGate()),
-          (route) => false,
-        );
+        if (Navigator.canPop(context)) {
+          Navigator.of(context).pop(uni);
+        } else {
+          Navigator.of(context).pushAndRemoveUntil(
+            MaterialPageRoute(builder: (_) => const AuthGate()),
+            (route) => false,
+          );
+        }
       }
     } catch (e) {
-      // Handle error
+      if (mounted) {
+        U.showSnackBar(
+          context,
+          'Could not save university selection. Please try again.',
+          icon: Icons.error_outline_rounded,
+          iconColor: U.red,
+        );
+      }
     } finally {
       hideAppLoading();
     }
@@ -112,7 +118,7 @@ class _UniversitySelectionScreenState extends State<UniversitySelectionScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final canPop = Navigator.canPop(context) && U.cachedUniversityId.isNotEmpty;
+    final canPop = Navigator.canPop(context);
 
     return PopScope(
       canPop: canPop,
@@ -146,6 +152,22 @@ class _UniversitySelectionScreenState extends State<UniversitySelectionScreen> {
         ),
         body: Column(
           children: [
+            if (widget.reasonMessage != null &&
+                widget.reasonMessage!.trim().isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(24, 0, 24, 8),
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: Text(
+                    widget.reasonMessage!.trim(),
+                    style: GoogleFonts.outfit(
+                      color: U.sub,
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w400,
+                    ),
+                  ),
+                ),
+              ),
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 8),
               child: TextField(
@@ -265,7 +287,8 @@ class _UniversitySelectionScreenState extends State<UniversitySelectionScreen> {
                                   itemCount: _filteredUniversities.length,
                                   itemBuilder: (context, index) {
                                     final uni = _filteredUniversities[index];
-                                    final isSelected = uni.id == U.cachedUniversityId;
+                                    final isSelected = U.cachedUniversityId.trim().isNotEmpty &&
+                                        uni.id.trim().toLowerCase() == U.cachedUniversityId.trim().toLowerCase();
 
                                     return Padding(
                                       padding: const EdgeInsets.only(bottom: 16),

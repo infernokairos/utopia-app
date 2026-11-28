@@ -494,7 +494,9 @@ class AppUpdateService {
                         style: FilledButton.styleFrom(
                           backgroundColor:
                               info.isForced ? U.red : U.primary,
-                          foregroundColor: U.colorScheme.onPrimary,
+                          foregroundColor: info.isForced
+                              ? U.colorScheme.onError
+                              : U.colorScheme.onPrimary,
                           padding: const EdgeInsets.symmetric(
                               horizontal: 18, vertical: 10),
                           shape: RoundedRectangleBorder(

@@ -1,0 +1,279 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Utopia Attendance • Interactive Rive UI System</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700;800&family=Fira+Code:wght@400;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <!-- Top Navigation -->
+  <header class="top-nav">
+    <div class="brand">
+      <div class="brand-icon">U</div>
+      <div>
+        <div style="display: flex; align-items: center; gap: 8px;">
+          <span class="brand-title">Utopia Attendance</span>
+          <span class="brand-badge">Rive State Machine</span>
+        </div>
+      </div>
+    </div>
+    <div class="nav-actions">
+      <button class="btn-pill" id="themeToggle">🌙 Theme: Dark</button>
+      <button class="btn-pill" id="btnFlutterCode">⚡ Flutter Code</button>
+    </div>
+  </header>
+
+  <!-- Main Showcase Container -->
+  <main class="layout-container">
+    <!-- Left Stage Area -->
+    <section class="stage-section">
+      <!-- Artboard Switcher Tabs -->
+      <div class="artboard-tabs">
+        <button class="artboard-tab active" data-artboard="hero">💧 Hero Liquid Vessel</button>
+        <button class="artboard-tab" data-artboard="whatif">🎛️ What-If Scrubbing Dial</button>
+        <button class="artboard-tab" data-artboard="subject">📇 Subject Bento Tile</button>
+        <button class="artboard-tab" data-artboard="dock">🧭 Liquid Dock Nav</button>
+        <button class="artboard-tab" data-artboard="full">📱 Full Mobile Experience</button>
+      </div>
+
+      <!-- Interactive Canvas Viewport -->
+      <div class="canvas-viewport" id="viewportContainer">
+        <canvas id="riveCanvas"></canvas>
+        <div class="viewport-overlay-hint">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2v20M2 12h20M5 5l14 14M19 5L5 19"/></svg>
+          Drag horizontally to tilt & slosh fluid • Tap to ripple
+        </div>
+      </div>
+
+      <!-- Quick Interactive Presets -->
+      <div class="presets-strip">
+        <span class="strip-label">Interactive Student Presets</span>
+        <div class="preset-buttons">
+          <button class="preset-btn" id="presetSafe">
+            <span style="color: #10B981;">●</span> Honor Roll (88.5%)
+          </button>
+          <button class="preset-btn" id="presetWarning">
+            <span style="color: #F59E0B;">●</span> On The Edge (74.8%)
+          </button>
+          <button class="preset-btn" id="presetDanger">
+            <span style="color: #EF4444;">●</span> Danger Zone (58.4%)
+          </button>
+          <button class="preset-btn" id="presetSyncing">
+            <span style="color: #6366F1;">●</span> Live Portal Sync
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Right Controls Sidebar -->
+    <aside class="controls-sidebar">
+      <!-- State Machine Input Controls -->
+      <div class="card-panel">
+        <div class="panel-header">
+          <h2 class="panel-title">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#6366F1" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+            State Machine Inputs
+          </h2>
+        </div>
+
+        <!-- Attendance % Slider -->
+        <div class="control-group">
+          <div class="control-label">
+            <span>AttendancePct (Number)</span>
+            <span class="control-val" id="pctValue">78.4%</span>
+          </div>
+          <input type="range" id="pctSlider" min="0" max="100" step="0.5" value="78.4">
+        </div>
+
+        <!-- Target Threshold Toggle -->
+        <div class="control-group">
+          <div class="control-label">
+            <span>TargetPct (Threshold)</span>
+          </div>
+          <div class="segmented-control">
+            <button class="segment-btn active" id="target75">75% Standard</button>
+            <button class="segment-btn" id="target65">65% Relaxed</button>
+          </div>
+        </div>
+
+        <!-- What-If Simulator Inputs -->
+        <div class="control-group">
+          <div class="control-label">
+            <span>Simulated Bunks (Number)</span>
+            <span class="control-val" id="bunkValue">0</span>
+          </div>
+          <input type="range" id="bunkSlider" min="0" max="20" step="1" value="0">
+        </div>
+
+        <div class="control-group">
+          <div class="control-label">
+            <span>Simulated Attends (Number)</span>
+            <span class="control-val" id="attendValue">0</span>
+          </div>
+          <input type="range" id="attendSlider" min="0" max="20" step="1" value="0">
+        </div>
+
+        <!-- Syncing & Offline Toggles -->
+        <div class="toggle-row">
+          <span style="font-size: 13px; font-weight: 600; color: var(--text-muted);">IsSyncing (Boolean)</span>
+          <label class="toggle-switch">
+            <input type="checkbox" id="syncToggle">
+            <span class="toggle-slider"></span>
+          </label>
+        </div>
+
+        <div class="toggle-row">
+          <span style="font-size: 13px; font-weight: 600; color: var(--text-muted);">PortalDown (Boolean)</span>
+          <label class="toggle-switch">
+            <input type="checkbox" id="offlineToggle">
+            <span class="toggle-slider"></span>
+          </label>
+        </div>
+      </div>
+
+      <!-- State Machine Live Inspector -->
+      <div class="card-panel">
+        <div class="panel-header">
+          <h2 class="panel-title">
+            <span class="status-indicator status-active" id="inspStatus"></span>
+            Rive State Inspector
+          </h2>
+        </div>
+        <table class="inspector-table">
+          <tbody>
+            <tr>
+              <td>Active State</td>
+              <td class="var-name" id="inspState">Safe_Flow</td>
+            </tr>
+            <tr>
+              <td>AttendancePct</td>
+              <td class="var-val" id="inspPct">78.4%</td>
+            </tr>
+            <tr>
+              <td>TargetPct</td>
+              <td class="var-val" id="inspTarget">75%</td>
+            </tr>
+            <tr>
+              <td>TiltX (Inertia)</td>
+              <td class="var-val" id="inspTilt">0.00</td>
+            </tr>
+            <tr>
+              <td>IsSyncing</td>
+              <td class="var-val" id="inspSync">false</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </aside>
+  </main>
+
+  <!-- Flutter Code Integration Modal -->
+  <div class="modal-backdrop" id="flutterModal">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h3 style="font-size: 17px; font-weight: 700;">Flutter Integration Code (Utopia Compatible)</h3>
+        <button class="btn-pill" id="closeModalBtn">✕ Close</button>
+      </div>
+      <div class="modal-body">
+        <p style="color: var(--text-muted); margin-bottom: 8px;">
+          This production-ready widget connects directly to Utopia's existing <code>rive: ^0.13.20</code> dependency and binds state machine inputs without touching legacy code.
+        </p>
+        <pre><code id="flutterCodeBlock">import 'package:flutter/material.dart';
+import 'package:rive/rive.dart';
+
+class RiveAttendanceHeroCard extends StatefulWidget {
+  const RiveAttendanceHeroCard({
+    super.key,
+    required this.attendancePct,
+    this.targetPct = 75.0,
+    this.isSyncing = false,
+    this.portalDown = false,
+    this.onTap,
+  });
+
+  final double attendancePct;
+  final double targetPct;
+  final bool isSyncing;
+  final bool portalDown;
+  final VoidCallback? onTap;
+
+  @override
+  State&lt;RiveAttendanceHeroCard&gt; createState() =&gt; _RiveAttendanceHeroCardState();
+}
+
+class _RiveAttendanceHeroCardState extends State&lt;RiveAttendanceHeroCard&gt; {
+  StateMachineController? _controller;
+  SMINumber? _attendancePctInput;
+  SMINumber? _targetPctInput;
+  SMIBool? _isSyncingInput;
+  SMIBool? _portalDownInput;
+  SMITrigger? _tapTrigger;
+
+  void _onRiveInit(Artboard artboard) {
+    final controller = StateMachineController.fromArtboard(
+      artboard,
+      'SM_AttendanceHero',
+    );
+    if (controller != null) {
+      artboard.addController(controller);
+      _controller = controller;
+      _attendancePctInput = controller.findInput&lt;double&gt;('AttendancePct') as SMINumber?;
+      _targetPctInput = controller.findInput&lt;double&gt;('TargetPct') as SMINumber?;
+      _isSyncingInput = controller.findInput&lt;bool&gt;('IsSyncing') as SMIBool?;
+      _portalDownInput = controller.findInput&lt;bool&gt;('PortalDown') as SMIBool?;
+      _tapTrigger = controller.findInput&lt;bool&gt;('TriggerTap') as SMITrigger?;
+
+      _updateInputs();
+    }
+  }
+
+  void _updateInputs() {
+    _attendancePctInput?.value = widget.attendancePct;
+    _targetPctInput?.value = widget.targetPct;
+    _isSyncingInput?.value = widget.isSyncing;
+    _portalDownInput?.value = widget.portalDown;
+  }
+
+  @override
+  void didUpdateWidget(covariant RiveAttendanceHeroCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _updateInputs();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      onTap: () {
+        _tapTrigger?.fire();
+        widget.onTap?.call();
+      },
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(28),
+        child: SizedBox(
+          height: 260,
+          child: RiveAnimation.asset(
+            'assets/rive/attendance_hero.riv',
+            artboard: 'AttendanceHeroVessel',
+            onInit: _onRiveInit,
+            fit: BoxFit.cover,
+          ),
+        ),
+      ),
+    );
+  }
+}</code></pre>
+        <button class="btn-pill" id="copyCodeBtn" style="background: var(--accent); color: white; width: 100%; justify-content: center; margin-top: 10px;">
+          📋 Copy Flutter Widget
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <script src="rive_engine.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

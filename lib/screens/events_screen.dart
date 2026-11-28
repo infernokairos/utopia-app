@@ -6,10 +6,8 @@ import 'package:cached_network_image/cached_network_image.dart';
 import '../main.dart';
 import '../models/event_model.dart';
 import '../services/event_service.dart';
-import '../services/role_service.dart';
 import 'event_details_screen.dart';
 import 'event_notifications_screen.dart';
-import 'admin_events_panel.dart';
 import 'organizer_dashboard_screen.dart';
 import 'event_certificates_screen.dart';
 import 'saved_events_screen.dart';
@@ -42,19 +40,12 @@ class _EventsScreenState extends State<EventsScreen> {
   List<EventModel> _endingSoonEvents = [];
   List<EventModel> _filteredEvents = [];
   bool _isLoading = true;
-  bool _isSuperUser = false;
 
   @override
   void initState() {
     super.initState();
     _loadEvents();
-    _checkRole();
     _checkForNewCertificates();
-  }
-
-  Future<void> _checkRole() async {
-    final isSuper = await RoleService().isSuperUser();
-    if (mounted) setState(() => _isSuperUser = isSuper);
   }
 
   Future<void> _checkForNewCertificates() async {
@@ -303,8 +294,6 @@ class _EventsScreenState extends State<EventsScreen> {
       onSelected: (value) {
         if (value == 'organizer') {
           Navigator.push(context, MaterialPageRoute(builder: (_) => const OrganizerDashboardScreen()));
-        } else if (value == 'admin') {
-          Navigator.push(context, MaterialPageRoute(builder: (_) => const AdminEventsPanel()));
         } else if (value == 'certificates') {
           Navigator.push(context, MaterialPageRoute(builder: (_) => const EventCertificatesScreen()));
         } else if (value == 'saved') {
@@ -322,17 +311,6 @@ class _EventsScreenState extends State<EventsScreen> {
             ],
           ),
         ),
-        if (_isSuperUser)
-          PopupMenuItem(
-            value: 'admin',
-            child: Row(
-              children: [
-                Icon(Icons.admin_panel_settings_outlined, color: U.text, size: 20),
-                const SizedBox(width: 12),
-                Text('Admin Panel', style: GoogleFonts.outfit(color: U.text)),
-              ],
-            ),
-          ),
         const PopupMenuDivider(),
         PopupMenuItem(
           value: 'saved',

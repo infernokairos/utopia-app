@@ -1,7 +1,7 @@
 name: utopia_app
 description: UTOPIA student notes app.
 publish_to: 'none'
-version: 4.5.0+47
+version: 5.0.0+48
 
 environment:
   sdk: ^3.11.3
@@ -59,7 +59,6 @@ dependencies:
   appflowy_editor: ^6.2.0
   in_app_update: ^5.0.0
   sensors_plus: ^7.1.0
-  google_mobile_ads: ^9.1.0
 
 dev_dependencies:
   flutter_test:

@@ -1,14 +1,18 @@
+import 'dart:async';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_animate/flutter_animate.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:google_fonts/google_fonts.dart';
 
 import '../main.dart';
 import '../services/app_update_service.dart';
 import '../theme/m3_expressive_theme.dart';
+import '../widgets/app_motion.dart';
 import 'focus_screen.dart';
 import 'people_screen.dart';
 import 'profile_screen.dart';
@@ -54,6 +58,7 @@ class _AppShellState extends State<AppShell> {
   void initState() {
     super.initState();
     _pageController = PageController(initialPage: _index);
+    _syncCreatedAt(); // backfill join date for existing logged-in users
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       if (mounted) {
         await AppUpdateService.checkForUpdate(context);
@@ -62,6 +67,23 @@ class _AppShellState extends State<AppShell> {
         _checkPopupEvent();
       }
     });
+  }
+
+  /// Writes the real Firebase Auth account-creation date to Firestore once,
+  /// so other users can see this user's true join date on their public profile.
+  /// Runs on every app open — always uses Auth metadata (ground truth), so it
+  /// also self-corrects anyone who previously got a wrong timestamp.
+  Future<void> _syncCreatedAt() async {
+    try {
+      final user = FirebaseAuth.instance.currentUser;
+      if (user == null) return;
+      final joinDate = user.metadata.creationTime;
+      if (joinDate == null) return;
+      await FirebaseFirestore.instance.collection('users').doc(user.uid).set(
+        {'createdAt': Timestamp.fromDate(joinDate)},
+        SetOptions(merge: true),
+      );
+    } catch (_) {}
   }
 
   Future<void> _checkPopupEvent() async {
@@ -91,126 +113,8 @@ class _AppShellState extends State<AppShell> {
           if (mounted) {
             await showDialog(
               context: context,
-              barrierDismissible: false,
-              builder: (context) => Dialog(
-                backgroundColor: Colors.transparent,
-                elevation: 0,
-                child: Container(
-                  decoration: BoxDecoration(
-                    color: U.surfaceContainerHigh,
-                    borderRadius: M3Shapes.extraLargeRadius,
-                    border: Border.all(
-                      color: U.outlineVariant.withValues(alpha: 0.5),
-                      width: 1.0,
-                    ),
-                    boxShadow: [
-                      BoxShadow(
-                        color: Colors.black.withValues(
-                          alpha: appThemeNotifier.value.isDark ? 0.4 : 0.12,
-                        ),
-                        blurRadius: 32,
-                        offset: const Offset(0, 12),
-                        spreadRadius: 2,
-                      ),
-                    ],
-                  ),
-                  padding: const EdgeInsets.all(28),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Container(
-                        padding: const EdgeInsets.all(16),
-                        decoration: BoxDecoration(
-                          color: U.primaryContainer.withValues(alpha: 0.7),
-                          shape: BoxShape.circle,
-                        ),
-                        child: Icon(
-                          Icons.auto_awesome_rounded,
-                          color: U.primary,
-                          size: 32,
-                        ),
-                      ),
-                      const SizedBox(height: 20),
-                      Text(
-                        'Share UTOPIA',
-                        style: GoogleFonts.inter(
-                          color: U.text,
-                          fontSize: 22,
-                          fontWeight: FontWeight.w700,
-                          letterSpacing: -0.3,
-                        ),
-                        textAlign: TextAlign.center,
-                      ),
-                      const SizedBox(height: 10),
-                      Text(
-                        'Love using UTOPIA? Help your friends elevate their university experience by inviting them to the app!',
-                        style: GoogleFonts.inter(
-                          color: U.sub,
-                          fontSize: 14,
-                          height: 1.45,
-                        ),
-                        textAlign: TextAlign.center,
-                      ),
-                      const SizedBox(height: 28),
-                      Row(
-                        children: [
-                          Expanded(
-                            child: OutlinedButton(
-                              style: OutlinedButton.styleFrom(
-                                foregroundColor: U.text,
-                                side: BorderSide(color: U.outlineVariant),
-                                padding: const EdgeInsets.symmetric(
-                                  vertical: 14,
-                                ),
-                                shape: RoundedRectangleBorder(
-                                  borderRadius: BorderRadius.circular(12),
-                                ),
-                              ),
-                              onPressed: () => Navigator.pop(context),
-                              child: Text(
-                                'Later',
-                                style: GoogleFonts.inter(
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                            ),
-                          ),
-                          const SizedBox(width: 12),
-                          Expanded(
-                            child: FilledButton(
-                              style: FilledButton.styleFrom(
-                                backgroundColor: U.primary,
-                                foregroundColor: U.colorScheme.onPrimary,
-                                padding: const EdgeInsets.symmetric(
-                                  vertical: 14,
-                                ),
-                                shape: RoundedRectangleBorder(
-                                  borderRadius: BorderRadius.circular(12),
-                                ),
-                              ),
-                              onPressed: () {
-                                SharePlus.instance.share(
-                                  ShareParams(
-                                    text:
-                                        'Join me on UTOPIA! 🚀 The productivity platform.\n\nhttps://inferalis.space/download-utopia',
-                                  ),
-                                );
-                                Navigator.pop(context);
-                              },
-                              child: Text(
-                                'Share App',
-                                style: GoogleFonts.inter(
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ],
-                  ),
-                ),
-              ),
+              barrierDismissible: true,
+              builder: (_) => const _ShareUtopiaDialog(),
             );
             await prefs.setString('last_seen_popup_event_id', eventId);
           }
@@ -228,10 +132,10 @@ class _AppShellState extends State<AppShell> {
   }
 
   void _setIndex(int nextIndex) {
+    HapticFeedback.lightImpact();
     if (nextIndex == _index) {
       return;
     }
-    HapticFeedback.selectionClick();
     setState(() => _index = nextIndex);
     if (_pageController.hasClients) {
       _pageController.jumpToPage(nextIndex);
@@ -272,28 +176,37 @@ class _AppShellState extends State<AppShell> {
           );
         }
 
-        return AnnotatedRegion<SystemUiOverlayStyle>(
-          value: systemUiStyle,
-          child: Scaffold(
-            backgroundColor: cs.surfaceContainerLowest,
-            extendBody: false,
-            body: PageView(
-              controller: _pageController,
-              onPageChanged: (index) {
-                if (_index != index) {
-                  setState(() => _index = index);
-                }
-              },
-              physics: const ClampingScrollPhysics(),
-              children: [
-                wrapPage(_getScreen(0)),
-                wrapPage(_getScreen(1)),
-                wrapPage(_getScreen(2)),
-              ],
-            ),
-            bottomNavigationBar: _SharpBottomNavBar(
-              currentIndex: _index,
-              onTap: _setIndex,
+        return PopScope(
+          canPop: _index == 0,
+          onPopInvokedWithResult: (didPop, _) {
+            if (!didPop && _index != 0) {
+              FocusManager.instance.primaryFocus?.unfocus();
+              _setIndex(0);
+            }
+          },
+          child: AnnotatedRegion<SystemUiOverlayStyle>(
+            value: systemUiStyle,
+            child: Scaffold(
+              backgroundColor: cs.surfaceContainerLowest,
+              extendBody: false,
+              body: PageView(
+                controller: _pageController,
+                onPageChanged: (index) {
+                  if (_index != index) {
+                    setState(() => _index = index);
+                  }
+                },
+                physics: const ClampingScrollPhysics(),
+                children: [
+                  wrapPage(_getScreen(0)),
+                  wrapPage(_getScreen(1)),
+                  wrapPage(_getScreen(2)),
+                ],
+              ),
+              bottomNavigationBar: _SharpBottomNavBar(
+                currentIndex: _index,
+                onTap: _setIndex,
+              ),
             ),
           ),
         );
@@ -354,14 +267,10 @@ class _SharpBottomNavBar extends StatelessWidget {
               final isActive = i == currentIndex;
 
               return Expanded(
-                child: Material(
-                  color: Colors.transparent,
-                  child: InkWell(
-                    onTap: () => onTap(i),
-                    borderRadius: BorderRadius.zero,
-                    splashColor: cs.primary.withValues(alpha: 0.08),
-                    highlightColor: cs.primary.withValues(alpha: 0.04),
-                    child: Column(
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: () => onTap(i),
+                  child: Column(
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: [
                         AnimatedContainer(
@@ -402,7 +311,6 @@ class _SharpBottomNavBar extends StatelessWidget {
                       ],
                     ),
                   ),
-                ),
               );
             }),
           ),
@@ -429,5 +337,262 @@ class _KeepAliveWrapperState extends State<_KeepAliveWrapper>
   Widget build(BuildContext context) {
     super.build(context);
     return widget.child;
+  }
+}
+
+/// Interceptor-style tonal Share UTOPIA dialog with one-tap link copy and native share.
+class _ShareUtopiaDialog extends StatefulWidget {
+  const _ShareUtopiaDialog();
+
+  @override
+  State<_ShareUtopiaDialog> createState() => _ShareUtopiaDialogState();
+}
+
+class _ShareUtopiaDialogState extends State<_ShareUtopiaDialog> {
+  bool _copied = false;
+  Timer? _resetTimer;
+
+  @override
+  void dispose() {
+    _resetTimer?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _copyLink() async {
+    HapticFeedback.lightImpact();
+    await Clipboard.setData(
+      const ClipboardData(text: AppUpdateService.defaultStoreUrl),
+    );
+    if (!mounted) return;
+    setState(() => _copied = true);
+    _resetTimer?.cancel();
+    _resetTimer = Timer(const Duration(seconds: 2), () {
+      if (mounted) {
+        setState(() => _copied = false);
+      }
+    });
+  }
+
+  void _shareApp() {
+    HapticFeedback.lightImpact();
+    SharePlus.instance.share(
+      ShareParams(text: AppUpdateService.defaultStoreUrl),
+    );
+    Navigator.pop(context);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final displayUrl = AppUpdateService.defaultStoreUrl.replaceFirst(
+      'https://',
+      '',
+    );
+
+    return Dialog(
+      backgroundColor: Colors.transparent,
+      elevation: 0,
+      insetPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 380),
+        child: Container(
+          decoration: BoxDecoration(
+            color: cs.surfaceContainerHigh,
+            borderRadius: M3Shapes.extraLargeRadius,
+          ),
+          padding: const EdgeInsets.fromLTRB(24, 24, 24, 22),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Container(
+                    width: 44,
+                    height: 44,
+                    decoration: BoxDecoration(
+                      color: cs.primaryContainer,
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    child: Icon(
+                      Icons.ios_share_rounded,
+                      color: cs.onPrimaryContainer,
+                      size: 20,
+                    ),
+                  ),
+                  const Spacer(),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 5,
+                    ),
+                    decoration: BoxDecoration(
+                      color: cs.surfaceContainer,
+                      borderRadius: M3Shapes.fullRadius,
+                    ),
+                    child: Text.rich(
+                      TextSpan(
+                        text: 'utopia',
+                        style: GoogleFonts.inter(
+                          color: cs.onSurfaceVariant,
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w600,
+                          letterSpacing: -0.2,
+                        ),
+                        children: [
+                          TextSpan(
+                            text: '.',
+                            style: TextStyle(color: cs.primary),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 18),
+              Text.rich(
+                TextSpan(
+                  text: 'share utopia',
+                  style: GoogleFonts.inter(
+                    color: cs.onSurface,
+                    fontSize: 25,
+                    fontWeight: FontWeight.w700,
+                    letterSpacing: -0.9,
+                  ),
+                  children: [
+                    TextSpan(
+                      text: '.',
+                      style: TextStyle(color: cs.primary),
+                    ),
+                  ],
+                ),
+                maxLines: 1,
+              ),
+              const SizedBox(height: 8),
+              Text(
+                'Invite friends on campus to UTOPIA — attendance, academics, events, and chats in one place.',
+                style: GoogleFonts.inter(
+                  color: cs.onSurfaceVariant,
+                  fontSize: 13.5,
+                  height: 1.5,
+                ),
+              ),
+              const SizedBox(height: 18),
+              Material(
+                color: Colors.transparent,
+                child: InkWell(
+                  onTap: _copyLink,
+                  borderRadius: BorderRadius.circular(14),
+                  child: Ink(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 12,
+                    ),
+                    decoration: BoxDecoration(
+                      color: cs.surfaceContainer,
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    child: Row(
+                      children: [
+                        Icon(
+                          _copied ? Icons.check_rounded : Icons.link_rounded,
+                          size: 18,
+                          color: _copied ? cs.primary : cs.onSurfaceVariant,
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Text(
+                            _copied ? 'Link copied to clipboard' : displayUrl,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: GoogleFonts.inter(
+                              color: _copied ? cs.onSurface : cs.onSurfaceVariant,
+                              fontSize: 12.5,
+                              fontWeight: _copied
+                                  ? FontWeight.w600
+                                  : FontWeight.w500,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Text(
+                          _copied ? 'Copied' : 'Copy',
+                          style: GoogleFonts.inter(
+                            color: cs.primary,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 20),
+              Row(
+                children: [
+                  Expanded(
+                    child: FilledButton.tonal(
+                      style: FilledButton.styleFrom(
+                        backgroundColor: cs.surfaceContainerHighest,
+                        foregroundColor: cs.onSurface,
+                        elevation: 0,
+                        padding: const EdgeInsets.symmetric(vertical: 14),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                      ),
+                      onPressed: () {
+                        HapticFeedback.selectionClick();
+                        Navigator.pop(context);
+                      },
+                      child: Text(
+                        'Later',
+                        style: GoogleFonts.inter(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: FilledButton.icon(
+                      style: FilledButton.styleFrom(
+                        backgroundColor: cs.primary,
+                        foregroundColor: cs.onPrimary,
+                        elevation: 0,
+                        padding: const EdgeInsets.symmetric(vertical: 14),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                      ),
+                      onPressed: _shareApp,
+                      icon: const Icon(Icons.arrow_outward_rounded, size: 17),
+                      label: Text(
+                        'Share app',
+                        style: GoogleFonts.inter(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        )
+            .animate()
+            .fadeIn(duration: 200.ms, curve: M3Motion.emphasizedDecelerate)
+            .scale(
+              begin: const Offset(0.96, 0.96),
+              end: const Offset(1.0, 1.0),
+              duration: 240.ms,
+              curve: M3Motion.emphasizedDecelerate,
+            ),
+      ),
+    );
   }
 }

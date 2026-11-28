@@ -134,15 +134,72 @@ class FollowService {
 
   /// List of UIDs that [uid] is linked with (accepted only).
   Stream<List<String>> linkedUidsStream(String uid) {
-    return _db
+    if (uid.isEmpty) {
+      return Stream.value(const []);
+    }
+
+    final outgoingStream = _db
         .collection('follows')
         .where('followerId', isEqualTo: uid)
         .where('status', isEqualTo: 'accepted')
-        .snapshots()
-        .map((s) => s.docs
-            .map((d) => (d.data()['followingId'] ?? '') as String)
-            .where((id) => id.isNotEmpty)
-            .toList());
+        .snapshots();
+
+    final incomingStream = _db
+        .collection('follows')
+        .where('followingId', isEqualTo: uid)
+        .where('status', isEqualTo: 'accepted')
+        .snapshots();
+
+    late StreamController<List<String>> controller;
+    List<String>? outIds;
+    List<String>? inIds;
+    StreamSubscription? subOut;
+    StreamSubscription? subIn;
+
+    void emitIfReady() {
+      if (controller.isClosed) return;
+      if (outIds == null && inIds == null) return;
+      final merged = <String>{
+        ...?outIds,
+        ...?inIds,
+      }..remove(uid);
+      controller.add(merged.toList());
+    }
+
+    controller = StreamController<List<String>>(
+      onListen: () {
+        subOut = outgoingStream.listen(
+          (snap) {
+            outIds = snap.docs
+                .map((d) => (d.data()['followingId'] ?? '').toString())
+                .where((id) => id.isNotEmpty)
+                .toList();
+            emitIfReady();
+          },
+          onError: (e) {
+            debugPrint('linkedUidsStream outgoing error: $e');
+          },
+        );
+        subIn = incomingStream.listen(
+          (snap) {
+            inIds = snap.docs
+                .map((d) => (d.data()['followerId'] ?? '').toString())
+                .where((id) => id.isNotEmpty)
+                .toList();
+            emitIfReady();
+          },
+          onError: (e) {
+            debugPrint('linkedUidsStream incoming error: $e');
+          },
+        );
+      },
+      onCancel: () {
+        subOut?.cancel();
+        subIn?.cancel();
+      },
+    );
+
+    return controller.stream;
   }
 
   /// Backward compatibility aliases

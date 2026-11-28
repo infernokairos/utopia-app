@@ -9,6 +9,72 @@ service cloud.firestore {
       return isSignedIn() && request.auth.uid == uid;
     }
 
+    function isSuperUser() {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('role', '') == 'superuser';
+    }
+
+    function isAdmin() {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('role', '') == 'admin';
+    }
+
+    function isAdminOrAbove() {
+      return isSuperUser() || isAdmin();
+    }
+
+    function currentUserData() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function hasCurrentUserDoc() {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
+    function isVerifiedModerator() {
+      return hasCurrentUserDoc() &&
+        currentUserData().get('role', '') == 'moderator' &&
+        currentUserData().get('moderatorVerified', false) == true && (
+          currentUserData().get('moderatorExpiresAt', null) == null ||
+          currentUserData().moderatorExpiresAt > request.time
+        );
+    }
+
+    function canUploadAcademics() {
+      return isAdminOrAbove() || isVerifiedModerator();
+    }
+
+    function isAccountBlocked() {
+      return hasCurrentUserDoc() && !isSuperUser() && (
+        currentUserData().get('accountStatus', 'active') == 'banned' ||
+        currentUserData().get('isBanned', false) == true ||
+        (
+          currentUserData().get('accountStatus', 'active') == 'suspended' &&
+          currentUserData().get('suspendedUntil', null) != null &&
+          currentUserData().suspendedUntil > request.time
+        )
+      );
+    }
+
+    function isAcademicsUploadBlocked() {
+      return hasCurrentUserDoc() && !isSuperUser() &&
+        currentUserData().get('academicsUploadBanned', false) == true && (
+          currentUserData().get('academicsUploadBannedUntil', null) == null ||
+          currentUserData().academicsUploadBannedUntil > request.time
+        );
+    }
+
+    function isCampusChatBlocked() {
+      return hasCurrentUserDoc() && !isSuperUser() &&
+        currentUserData().get('campusChatBanned', false) == true && (
+          currentUserData().get('campusChatBannedUntil', null) == null ||
+          currentUserData().campusChatBannedUntil > request.time
+        );
+    }
+
     function isParticipant(chatId) {
       return isSignedIn() &&
         request.auth.uid in get(/databases/$(database)/documents/chats/$(chatId)).data.participants;
@@ -33,8 +99,75 @@ service cloud.firestore {
 
     match /users/{uid} {
       allow read: if isSignedIn();
-      allow create: if isOwner(uid);
-      allow update: if isOwner(uid) || (
+      allow create: if isOwner(uid) &&
+        !request.resource.data.keys().hasAny([
+          'role',
+          'moderatorVerified',
+          'moderatorMethod',
+          'verifiedRollNo',
+          'verifiedAt',
+          'lastModeratorActivityAt',
+          'moderatorExpiresAt',
+          'revokedReason',
+          'revokedAt',
+          'accountStatus',
+          'isBanned',
+          'banType',
+          'suspendedUntil',
+          'banReason',
+          'bannedAt',
+          'bannedBy',
+          'academicsUploadBanned',
+          'academicsUploadBannedUntil',
+          'academicsUploadBanReason',
+          'campusChatBanned',
+          'campusChatBannedUntil',
+          'campusChatBanReason',
+          'moderatedAt',
+          'moderatedBy'
+        ]);
+      allow update: if isSuperUser() || (
+        isAdmin() &&
+        resource.data.get('role', '') != 'superuser' &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'academicsUploadBanned',
+          'academicsUploadBannedUntil',
+          'academicsUploadBanReason',
+          'campusChatBanned',
+          'campusChatBannedUntil',
+          'campusChatBanReason',
+          'moderatedAt',
+          'moderatedBy'
+        ])
+      ) || (
+        isOwner(uid) &&
+        !request.resource.data.diff(resource.data).affectedKeys().hasAny([
+          'role',
+          'moderatorVerified',
+          'moderatorMethod',
+          'verifiedRollNo',
+          'verifiedAt',
+          'lastModeratorActivityAt',
+          'moderatorExpiresAt',
+          'revokedReason',
+          'revokedAt',
+          'accountStatus',
+          'isBanned',
+          'banType',
+          'suspendedUntil',
+          'banReason',
+          'bannedAt',
+          'bannedBy',
+          'academicsUploadBanned',
+          'academicsUploadBannedUntil',
+          'academicsUploadBanReason',
+          'campusChatBanned',
+          'campusChatBannedUntil',
+          'campusChatBanReason',
+          'moderatedAt',
+          'moderatedBy'
+        ])
+      ) || (
         isSignedIn() &&
         request.resource.data.diff(resource.data).affectedKeys().hasOnly(['wavesReceivedCount'])
       );
@@ -169,14 +302,46 @@ service cloud.firestore {
 
       match /messages/{messageId} {
         allow read: if isSignedIn();
-        allow create: if isSignedIn() && (
-          request.auth.uid == request.resource.data.senderId ||
-          request.resource.data.senderId == 'luna_ai' ||
-          request.resource.data.isLuna == true
+        allow create: if isSignedIn() &&
+          !isAccountBlocked() &&
+          !isCampusChatBlocked() && (
+            request.auth.uid == request.resource.data.senderId ||
+            request.resource.data.senderId == 'luna_ai' ||
+            request.resource.data.isLuna == true
+          );
+        allow update: if isSignedIn() && !isAccountBlocked() && (
+          !isCampusChatBlocked() ||
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['views', 'viewCount'])
         );
-        allow update: if isSignedIn();
-        allow delete: if isSignedIn() && request.auth.uid == resource.data.senderId;
+        allow delete: if isSignedIn() && (
+          request.auth.uid == resource.data.senderId ||
+          isAdminOrAbove()
+        );
       }
+    }
+
+    match /campus_chat_reports/{reportId} {
+      allow read: if isAdminOrAbove() || (
+        isSignedIn() && resource.data.reporterUid == request.auth.uid
+      );
+      allow create: if isSignedIn() &&
+        !isAccountBlocked() &&
+        request.auth.uid == request.resource.data.reporterUid &&
+        request.resource.data.senderId != request.auth.uid &&
+        request.resource.data.status == 'open';
+      allow update, delete: if isAdminOrAbove();
+    }
+
+    match /user_reports/{reportId} {
+      allow read: if isAdminOrAbove() || (
+        isSignedIn() && resource.data.reporterUid == request.auth.uid
+      );
+      allow create: if isSignedIn() &&
+        !isAccountBlocked() &&
+        request.auth.uid == request.resource.data.reporterUid &&
+        request.resource.data.reportedUid != request.auth.uid &&
+        request.resource.data.status == 'open';
+      allow update, delete: if isAdminOrAbove();
     }
 
     // ── University Docs ───────────────────────────────────────────────────
@@ -232,17 +397,75 @@ service cloud.firestore {
       allow update: if isSignedIn() && (
         request.auth.uid == resource.data.authorAccountId ||
         request.resource.data.diff(resource.data).affectedKeys().hasOnly(['helpfulCount', 'helpfulUserIds', 'reportCount', 'status', 'flaggedForCoordination']) ||
-        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'superuser'
+        isAdminOrAbove()
       );
       allow delete: if isSignedIn() && (
         request.auth.uid == resource.data.authorAccountId ||
-        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'superuser'
+        isAdminOrAbove()
       );
     }
 
     match /review_reports/{reportId} {
-      allow read: if isSignedIn() && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'superuser';
+      allow read: if isAdminOrAbove();
       allow create: if isSignedIn() && request.auth.uid == request.resource.data.reporterAccountId;
+    }
+
+    // ── Academics Resources & Reports ─────────────────────────────────────
+    match /academic_resources/{resourceId} {
+      allow read: if isSignedIn();
+      allow create: if isSignedIn() &&
+        request.auth.uid == request.resource.data.uploaderUid &&
+        !isAccountBlocked() &&
+        !isAcademicsUploadBlocked() &&
+        canUploadAcademics();
+      allow update: if isSignedIn() && (
+        request.auth.uid == resource.data.uploaderUid ||
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'reportCount',
+          'totalReportCount',
+          'reportedByUids',
+          'isHidden',
+          'autoHidden',
+          'hiddenReason',
+          'hiddenAt',
+          'downloadCount',
+          'updatedAt'
+        ]) ||
+        isAdminOrAbove()
+      );
+      allow delete: if isSignedIn() && (
+        request.auth.uid == resource.data.uploaderUid ||
+        isAdminOrAbove()
+      );
+    }
+
+    match /academic_reports/{reportId} {
+      allow read: if isAdminOrAbove();
+      allow create: if isSignedIn() && request.auth.uid == request.resource.data.reporterUid;
+    }
+
+    // ── Moderator Verification & Student Directory ─────────────────────────
+    match /student_directory/{rollNo} {
+      allow read, write: if false;
+    }
+
+    match /roll_claims/{rollNo} {
+      allow read, write: if false;
+    }
+
+    match /otp_challenges/{uid} {
+      allow read, write: if false;
+    }
+
+    match /moderator_requests/{requestId} {
+      allow read: if isAdminOrAbove() || (
+        isSignedIn() && resource.data.uid == request.auth.uid
+      );
+      allow create: if isSignedIn() &&
+        !isAccountBlocked() &&
+        request.resource.data.uid == request.auth.uid &&
+        request.resource.data.status == 'pending';
+      allow update, delete: if false;
     }
   }
 }

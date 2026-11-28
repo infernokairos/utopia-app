@@ -18,7 +18,6 @@ import '../widgets/student_sprint_loader.dart';
 import '../models/user_timetable.dart';
 import '../services/user_timetable_service.dart';
 import '../theme/m3_expressive_theme.dart';
-import '../services/ads/app_open_ad_manager.dart';
 import 'total_attendance_screen.dart';
 import 'attendance_what_if_tab.dart';
 
@@ -221,11 +220,6 @@ class _AttendanceScreenState extends State<AttendanceScreen>
           _state = _AttendanceViewState.loaded;
         });
 
-        // Trigger preloaded App Open ad while live attendance syncs in background
-        unawaited(AppOpenAdManager.instance.showIfEligible(
-          isStillRelevant: () => mounted,
-        ));
-
         // Directly fetch fresh data from college portal in background
         unawaited(_fetchAttendanceLive(
           rollNumber: roll,
@@ -408,14 +402,6 @@ class _AttendanceScreenState extends State<AttendanceScreen>
       _fetchProgress = 0.0;
     });
 
-    // App Open ad over this loader. Fire-and-forget: the fetch below runs in
-    // parallel and is never blocked. The manager waits at most 3s and skips
-    // the ad if the loader has already gone away.
-    unawaited(AppOpenAdManager.instance.showIfEligible(
-      isStillRelevant: () =>
-          mounted && _state == _AttendanceViewState.loading,
-    ));
-
     // ── Start simulated progress timer ──
     _progressTimer?.cancel();
     final rng = math.Random();
@@ -551,9 +537,6 @@ class _AttendanceScreenState extends State<AttendanceScreen>
 
     // If attendance data is already displayed, refresh in background without full-screen loading!
     if (_attendanceData != null) {
-      unawaited(AppOpenAdManager.instance.showIfEligible(
-        isStillRelevant: () => mounted,
-      ));
       await _fetchAttendanceLive(
         rollNumber: credentials['rollNumber'] ?? '',
         password: credentials['password'] ?? '',
@@ -655,15 +638,17 @@ class _AttendanceScreenState extends State<AttendanceScreen>
     if (_isSyncingLive) {
       label = 'Syncing';
       color = cs.primary;
-    } else if (!_portalDown &&
-        !_isFromCache &&
+    } else if (_portalDown) {
+      label = 'Sync failed';
+      color = cs.error;
+    } else if (!_isFromCache &&
         _lastSyncTime != null &&
         DateTime.now().difference(_lastSyncTime!).inMinutes < 2) {
       label = 'Synced just now';
       color = cs.onSurfaceVariant;
     } else {
       label = 'Sync';
-      color = _portalDown ? cs.error : cs.onSurfaceVariant;
+      color = cs.onSurfaceVariant;
     }
 
     return Padding(
@@ -675,13 +660,26 @@ class _AttendanceScreenState extends State<AttendanceScreen>
           onTap: _isSyncingLive ? null : _refresh,
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
-            child: Text(
-              label,
-              style: GoogleFonts.inter(
-                color: color,
-                fontSize: 12.5,
-                fontWeight: FontWeight.w500,
-              ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                if (_isSyncingLive) ...[
+                  _M3WavySyncIndicator(
+                    animation: _syncMotionController,
+                    color: color,
+                  ),
+                  const SizedBox(width: 8),
+                ],
+                Text(
+                  label,
+                  style: GoogleFonts.inter(
+                    color: color,
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+              ],
             ),
           ),
         ),
@@ -2388,8 +2386,8 @@ class _AttendanceScreenState extends State<AttendanceScreen>
                   _buildField(
                     controller: _rollController,
                     hintText: _selectedCollege == 'aus'
-                        ? 'e.g. 25B11ME038'
-                        : 'e.g. 24P31A42F2',
+                        ? 'e.g. 25B11XX000'
+                        : 'e.g. 24P31A0500',
                     labelText: 'Roll Number',
                     textInputAction: TextInputAction.next,
                   ),
@@ -2589,19 +2587,15 @@ class _AttendanceScreenState extends State<AttendanceScreen>
     final cs = Theme.of(context).colorScheme;
     final isSelected = _currentTabIndex == index;
     return Expanded(
-      child: Material(
-        color: Colors.transparent,
-        child: InkWell(
-          onTap: () {
-            if (_currentTabIndex != index) {
-              HapticFeedback.selectionClick();
-              setState(() => _currentTabIndex = index);
-            }
-          },
-          borderRadius: BorderRadius.zero,
-          splashColor: cs.primary.withValues(alpha: 0.08),
-          highlightColor: cs.primary.withValues(alpha: 0.04),
-          child: Column(
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: () {
+          HapticFeedback.lightImpact();
+          if (_currentTabIndex != index) {
+            setState(() => _currentTabIndex = index);
+          }
+        },
+        child: Column(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
               AnimatedContainer(
@@ -2637,7 +2631,6 @@ class _AttendanceScreenState extends State<AttendanceScreen>
             ],
           ),
         ),
-      ),
     );
   }
 
@@ -6344,6 +6337,92 @@ class _AcademicGrowthChartPainter extends CustomPainter {
         oldDelegate.cgpa != cgpa ||
         oldDelegate.primaryColor != primaryColor ||
         oldDelegate.isDark != isDark;
+  }
+}
+
+/// Compact Material 3 Expressive wavy sine-curve loading indicator.
+class _M3WavySyncIndicator extends StatelessWidget {
+  const _M3WavySyncIndicator({
+    required this.animation,
+    required this.color,
+  });
+
+  final Animation<double> animation;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      width: 36,
+      height: 12,
+      child: AnimatedBuilder(
+        animation: animation,
+        builder: (context, _) {
+          return CustomPaint(
+            painter: _M3WavySyncPainter(
+              progress: animation.value,
+              color: color,
+            ),
+          );
+        },
+      ),
+    );
+  }
+}
+
+class _M3WavySyncPainter extends CustomPainter {
+  const _M3WavySyncPainter({
+    required this.progress,
+    required this.color,
+  });
+
+  final double progress;
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    const strokeWidth = 2.2;
+    const wavelength = 13.0;
+    const amplitude = 2.5;
+    final padX = strokeWidth / 2;
+    final usableWidth = size.width - strokeWidth;
+    if (usableWidth <= 0) return;
+
+    final midY = size.height / 2;
+    final phase = progress * 2 * math.pi;
+
+    final path = Path();
+    const step = 0.75;
+    bool first = true;
+    for (double dx = 0; dx <= usableWidth; dx += step) {
+      final x = padX + dx;
+      final y = midY +
+          math.sin((dx / wavelength) * 2 * math.pi - phase) * amplitude;
+      if (first) {
+        path.moveTo(x, y);
+        first = false;
+      } else {
+        path.lineTo(x, y);
+      }
+    }
+    final endY = midY +
+        math.sin((usableWidth / wavelength) * 2 * math.pi - phase) * amplitude;
+    path.lineTo(padX + usableWidth, endY);
+
+    final paint = Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = strokeWidth
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round
+      ..isAntiAlias = true;
+
+    canvas.drawPath(path, paint);
+  }
+
+  @override
+  bool shouldRepaint(covariant _M3WavySyncPainter oldDelegate) {
+    return oldDelegate.progress != progress || oldDelegate.color != color;
   }
 }
 

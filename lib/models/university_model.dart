@@ -49,7 +49,10 @@ class UniversityModel {
   bool get isAditya =>
       id.trim().toLowerCase().contains('aditya') ||
       name.trim().toLowerCase().contains('aditya') ||
-      shortName.trim().toLowerCase().contains('aditya');
+      shortName.trim().toLowerCase().contains('aditya') ||
+      id.trim().toLowerCase() == 'acet' ||
+      shortName.trim().toLowerCase() == 'acet' ||
+      RegExp(r'\bacet\b').hasMatch(name.trim().toLowerCase());
 
   Map<String, dynamic> toMap() {
     return {

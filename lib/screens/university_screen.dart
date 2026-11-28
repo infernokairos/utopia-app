@@ -23,6 +23,7 @@ import '../services/cache_service.dart';
 import '../services/event_service.dart';
 import '../services/notification_service.dart';
 import '../models/event_model.dart';
+import 'academics_screen.dart';
 import 'community_notes_screen.dart';
 import 'classes_screen.dart';
 import 'timetable_screen.dart';
@@ -141,13 +142,14 @@ class _UniversityScreenState extends State<UniversityScreen> {
             U.cachedUniversityId = uniModel.id;
             U.cachedUniversityName = uniName;
           } else {
-            // University does not exist in any Firestore university collection -> clear and prompt selection
+            // University does not exist in any Firestore university collection -> clear local selection
             await UniversityService().clearUserSelectedUniversity(user.uid);
             if (mounted) {
-              Navigator.of(context).pushAndRemoveUntil(
-                MaterialPageRoute(builder: (_) => const AuthGate()),
-                (route) => false,
-              );
+              setState(() {
+                _universityId = '';
+                _universityName = '';
+                _isLoading = false;
+              });
               return;
             }
           }
@@ -318,6 +320,19 @@ class _UniversityScreenState extends State<UniversityScreen> {
         ),
       ),
       */
+      _CardItem(
+        title: 'Academics',
+        subtitle: '8-sem notes, files\n& offline access',
+        icon: Icons.school_outlined,
+        color: theme.primary,
+        delay: 180,
+        onTap: () => Navigator.push(
+          context,
+          MaterialPageRoute(
+            builder: (_) => AcademicsScreen(universityId: _universityId),
+          ),
+        ),
+      ),
       _CardItem(
         title: 'Community Notes',
         subtitle: 'Campus notes &\nstudy materials',

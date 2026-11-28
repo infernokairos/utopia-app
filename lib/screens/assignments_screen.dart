@@ -1137,61 +1137,63 @@ class _AssignmentsScreenState extends State<AssignmentsScreen> with SingleTicker
               ),
             ),
             const SizedBox(height: 20),
-            Card(
-              color: U.card,
-              elevation: 0,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(24),
-                side: BorderSide(color: U.border),
-              ),
-              child: Padding(
-                padding: const EdgeInsets.all(20),
-                child: Column(
-                  children: [
-                    _buildField(
-                      controller: nameController,
-                      hintText: 'e.g. John Doe',
-                      labelText: 'Full Name',
-                      textInputAction: TextInputAction.next,
-                      textCapitalization: TextCapitalization.words,
-                    ),
-                    const SizedBox(height: 12),
-                    _buildField(
-                      controller: rollController,
-                      hintText: 'e.g. 21A91A0501 or FACULTY01',
-                      labelText: 'Roll Number / Employee ID',
-                      textInputAction: TextInputAction.next,
-                      textCapitalization: TextCapitalization.characters,
-                    ),
-                    const SizedBox(height: 12),
-                    DropdownButtonFormField<String>(
-                      initialValue: selectedBranch,
-                      dropdownColor: U.card,
-                      style: GoogleFonts.outfit(color: U.text, fontSize: 14),
-                      decoration: InputDecoration(
-                        labelText: 'Academic Branch (Students)',
-                        labelStyle: GoogleFonts.outfit(color: U.sub, fontSize: 14),
-                        filled: true,
-                        fillColor: U.surface,
-                        enabledBorder: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(18),
-                          borderSide: BorderSide(color: U.border),
-                        ),
-                        focusedBorder: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(18),
-                          borderSide: BorderSide(color: theme.primary),
-                        ),
+            StatefulBuilder(
+              builder: (context, setCardState) => Card(
+                color: U.card,
+                elevation: 0,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(24),
+                  side: BorderSide(color: U.border),
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.all(20),
+                  child: Column(
+                    children: [
+                      _buildField(
+                        controller: nameController,
+                        hintText: 'e.g. John Doe',
+                        labelText: 'Full Name',
+                        textInputAction: TextInputAction.next,
+                        textCapitalization: TextCapitalization.words,
                       ),
-                      items: kBTechBranches.map((branch) => DropdownMenuItem(
-                            value: branch,
-                            child: Text(branch),
-                          )).toList(),
-                      onChanged: (val) {
-                        if (val != null) {
-                          selectedBranch = val;
-                        }
-                      },
-                    ),
+                      const SizedBox(height: 12),
+                      _buildField(
+                        controller: rollController,
+                        hintText:
+                            'e.g. ${rollNumberExampleForBranch(selectedBranch)} or FACULTY01',
+                        labelText: 'Roll Number / Employee ID',
+                        textInputAction: TextInputAction.next,
+                        textCapitalization: TextCapitalization.characters,
+                      ),
+                      const SizedBox(height: 12),
+                      DropdownButtonFormField<String>(
+                        initialValue: selectedBranch,
+                        dropdownColor: U.card,
+                        style: GoogleFonts.outfit(color: U.text, fontSize: 14),
+                        decoration: InputDecoration(
+                          labelText: 'Academic Branch (Students)',
+                          labelStyle: GoogleFonts.outfit(color: U.sub, fontSize: 14),
+                          filled: true,
+                          fillColor: U.surface,
+                          enabledBorder: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(18),
+                            borderSide: BorderSide(color: U.border),
+                          ),
+                          focusedBorder: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(18),
+                            borderSide: BorderSide(color: theme.primary),
+                          ),
+                        ),
+                        items: kBTechBranches.map((branch) => DropdownMenuItem(
+                              value: branch,
+                              child: Text(branch),
+                            )).toList(),
+                        onChanged: (val) {
+                          if (val != null) {
+                            setCardState(() => selectedBranch = val);
+                          }
+                        },
+                      ),
                     const SizedBox(height: 20),
                     SizedBox(
                       width: double.infinity,
@@ -1230,6 +1232,7 @@ class _AssignmentsScreenState extends State<AssignmentsScreen> with SingleTicker
                   ],
                 ),
               ),
+            ),
             ),
           ],
         ),

@@ -1,39 +1,59 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
-import 'package:google_fonts/google_fonts.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_animate/flutter_animate.dart';
+import 'package:google_fonts/google_fonts.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 
-import '../main.dart';
+import '../services/academics_service.dart';
 import '../services/app_update_service.dart';
+import '../services/moderation_service.dart';
+import '../services/moderator_verification_service.dart';
 import '../services/notification_service.dart';
+import '../services/role_service.dart';
+import '../services/uni_chat_service.dart';
 import '../services/writer_firestore_service.dart';
+import '../theme/m3_expressive_theme.dart';
+import '../widgets/app_motion.dart';
+import '../widgets/superuser_badge.dart';
 import '../widgets/utopia_snackbar.dart';
+import 'academics_moderation_screen.dart';
 import 'broadcast_screen.dart';
-import 'review_moderation_queue_screen.dart';
-import '../models/university_model.dart';
-import '../services/university_service.dart';
+import 'campus_chat_reports_screen.dart';
+import 'chat_moderation_screen.dart';
+import 'moderator_requests_screen.dart';
+import 'user_moderation_screen.dart';
+import 'user_reports_moderation_screen.dart';
 
 class DeveloperPanelScreen extends StatefulWidget {
-  const DeveloperPanelScreen({super.key});
+  final bool adminOnlyMode;
+
+  const DeveloperPanelScreen({
+    super.key,
+    this.adminOnlyMode = false,
+  });
 
   @override
   State<DeveloperPanelScreen> createState() => _DeveloperPanelScreenState();
 }
 
 class _DeveloperPanelScreenState extends State<DeveloperPanelScreen> {
-  // ── Analytics stats ──
+  // ── Role & Analytics stats ──
+  AppUserRole _currentRole = AppUserRole.user;
+  bool _roleLoading = true;
   bool _statsLoading = true;
   int _totalAccounts = 0;
   int _dailyActiveUsers = 0;
-
-
+  int _weeklyActiveUsers = 0;
 
   // ── App Update controls ──
+  bool _updateExpanded = false;
   bool _updateEnabled = true;
   bool _forceUpdate = false;
   bool _savingUpdate = false;
+  bool _testingPush = false;
+  bool _triggeringPopup = false;
   String _currentAppVersion = '';
   final _latestVersionController = TextEditingController();
   final _minVersionController = TextEditingController();
@@ -41,20 +61,34 @@ class _DeveloperPanelScreenState extends State<DeveloperPanelScreen> {
   final _updateMsgController = TextEditingController();
   final _updateUrlController = TextEditingController();
 
-  // ── Honest Reviews controls ──
-  bool _honestReviewsGlobalEnabled = true;
-  Set<String> _disabledReviewUniIds = {};
-  List<UniversityModel> _allUniversities = [];
-  bool _savingReviewConfig = false;
-
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      _loadStats();
-      _loadUpdateConfig();
-    });
+    _loadRole();
+    if (!widget.adminOnlyMode) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _loadStats();
+        _loadUpdateConfig();
+      });
+    }
   }
+
+  Future<void> _loadRole() async {
+    final role = await RoleService().getCurrentRole(forceRefresh: true);
+    if (mounted) {
+      setState(() {
+        _currentRole = role;
+        _roleLoading = false;
+      });
+    }
+  }
+
+  bool get _isSuperUser => _currentRole == AppUserRole.superuser;
+  bool get _isAdminReplica => widget.adminOnlyMode;
+  bool get _hasAccess => _isAdminReplica
+      ? (_currentRole == AppUserRole.superuser ||
+          _currentRole == AppUserRole.admin)
+      : _currentRole == AppUserRole.superuser;
 
   @override
   void dispose() {
@@ -66,12 +100,21 @@ class _DeveloperPanelScreenState extends State<DeveloperPanelScreen> {
     super.dispose();
   }
 
-
+  Future<void> _refreshAll() async {
+    if (_isAdminReplica) {
+      await _loadRole();
+      return;
+    }
+    await Future.wait([
+      _loadRole(),
+      _loadStats(),
+      _loadUpdateConfig(),
+    ]);
+  }
 
   Future<void> _loadUpdateConfig() async {
     try {
       final packageInfo = await PackageInfo.fromPlatform();
-      final unis = await UniversityService().fetchAllUniversities();
 
       if (mounted) {
         setState(() {
@@ -79,7 +122,6 @@ class _DeveloperPanelScreenState extends State<DeveloperPanelScreen> {
           if (packageInfo.buildNumber.isNotEmpty) {
             _currentAppVersion += '+${packageInfo.buildNumber}';
           }
-          _allUniversities = unis;
         });
       }
 
@@ -90,8 +132,6 @@ class _DeveloperPanelScreenState extends State<DeveloperPanelScreen> {
 
       if (doc.exists) {
         final data = doc.data() ?? {};
-        final globalEnabled = data['honest_reviews_enabled'] as bool? ?? true;
-        final disabledList = List<String>.from(data['disabled_honest_review_unis'] ?? []);
 
         if (mounted) {
           setState(() {
@@ -103,66 +143,29 @@ class _DeveloperPanelScreenState extends State<DeveloperPanelScreen> {
                 data['min_supported_version'] as String? ?? '0.0.0';
             _updateTitleController.text =
                 data['update_title'] as String? ?? 'Update available';
-            _updateMsgController.text = data['update_message'] as String? ??
-                'A new version of UTOPIA is available on Google Play with new features and performance improvements.';
-            _updateUrlController.text = data['update_url'] as String? ??
-                AppUpdateService.defaultStoreUrl;
-            _honestReviewsGlobalEnabled = globalEnabled;
-            _disabledReviewUniIds = Set.from(disabledList.map((e) => e.toLowerCase().trim()));
-          });
-        }
-      } else {
-        if (mounted) {
-          setState(() {
-            _latestVersionController.text = _currentAppVersion;
-            _minVersionController.text = '0.0.0';
-            _updateTitleController.text = 'Update available';
             _updateMsgController.text =
+                data['update_message'] as String? ??
                 'A new version of UTOPIA is available on Google Play with new features and performance improvements.';
-            _updateUrlController.text = AppUpdateService.defaultStoreUrl;
+            _updateUrlController.text =
+                data['update_url'] as String? ??
+                AppUpdateService.defaultStoreUrl;
           });
         }
+      } else if (mounted) {
+        setState(() {
+          _latestVersionController.text = _currentAppVersion;
+          _minVersionController.text = '0.0.0';
+          _updateTitleController.text = 'Update available';
+          _updateMsgController.text =
+              'A new version of UTOPIA is available on Google Play with new features and performance improvements.';
+          _updateUrlController.text = AppUpdateService.defaultStoreUrl;
+        });
       }
     } catch (_) {}
   }
 
-  Future<void> _saveHonestReviewsConfig() async {
-    setState(() => _savingReviewConfig = true);
-    try {
-      final currentDoc = await FirebaseFirestore.instance
-          .collection('config')
-          .doc('app_config')
-          .get();
-      final data = currentDoc.exists
-          ? (currentDoc.data() ?? {})
-          : <String, dynamic>{};
-
-      data['honest_reviews_enabled'] = _honestReviewsGlobalEnabled;
-      data['disabled_honest_review_unis'] = _disabledReviewUniIds.toList();
-
-      await WriterFirestoreService.updateConfig('app_config', data);
-
-      if (mounted) {
-        setState(() => _savingReviewConfig = false);
-        showUtopiaSnackBar(
-          context,
-          message: 'Honest Reviews visibility settings saved!',
-          tone: UtopiaSnackBarTone.success,
-        );
-      }
-    } catch (e) {
-      if (mounted) {
-        setState(() => _savingReviewConfig = false);
-        showUtopiaSnackBar(
-          context,
-          message: 'Failed to save review settings: $e',
-          tone: UtopiaSnackBarTone.error,
-        );
-      }
-    }
-  }
-
   Future<void> _saveUpdateConfig() async {
+    if (_savingUpdate) return;
     setState(() => _savingUpdate = true);
     try {
       final currentDoc = await FirebaseFirestore.instance
@@ -170,7 +173,7 @@ class _DeveloperPanelScreenState extends State<DeveloperPanelScreen> {
           .doc('app_config')
           .get();
       final data = currentDoc.exists
-          ? (currentDoc.data() ?? {})
+          ? Map<String, dynamic>.from(currentDoc.data() ?? {})
           : <String, dynamic>{};
 
       data['update_enabled'] = _updateEnabled;
@@ -187,7 +190,7 @@ class _DeveloperPanelScreenState extends State<DeveloperPanelScreen> {
       if (mounted) {
         showUtopiaSnackBar(
           context,
-          message: 'Update settings saved successfully!',
+          message: 'Update settings saved',
           tone: UtopiaSnackBarTone.success,
         );
       }
@@ -205,11 +208,13 @@ class _DeveloperPanelScreenState extends State<DeveloperPanelScreen> {
   }
 
   void _previewUpdateDialog() {
+    final fallbackVer =
+        _currentAppVersion.isNotEmpty ? _currentAppVersion : '5.0.0';
     final info = UtopiaUpdateInfo(
-      currentVersion: _currentAppVersion.isNotEmpty ? _currentAppVersion : '4.2.0',
+      currentVersion: fallbackVer,
       latestVersion: _latestVersionController.text.trim().isNotEmpty
           ? _latestVersionController.text.trim()
-          : '4.3.0',
+          : fallbackVer,
       minSupportedVersion: _minVersionController.text.trim().isNotEmpty
           ? _minVersionController.text.trim()
           : '0.0.0',
@@ -233,58 +238,69 @@ class _DeveloperPanelScreenState extends State<DeveloperPanelScreen> {
   Future<void> _checkPlayCoreStatus() async {
     showUtopiaSnackBar(
       context,
-      message: 'Checking Google Play In-App Update API status...',
+      message: 'Checking Google Play In-App Update API...',
       tone: UtopiaSnackBarTone.info,
     );
     final status = await AppUpdateService.checkGooglePlayUpdateStatus();
-    if (mounted) {
-      showDialog(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          backgroundColor: U.card,
-          title: Text(
-            'Google Play API Status',
-            style: GoogleFonts.outfit(color: U.text, fontWeight: FontWeight.bold),
+    if (!mounted) return;
+    final cs = Theme.of(context).colorScheme;
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: cs.surfaceContainerHigh,
+        surfaceTintColor: Colors.transparent,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+        title: Text(
+          'Google Play API Status',
+          style: GoogleFonts.inter(
+            color: cs.onSurface,
+            fontSize: 18,
+            fontWeight: FontWeight.w700,
           ),
-          content: Text(
-            status,
-            style: GoogleFonts.plusJakartaSans(color: U.sub, fontSize: 13, height: 1.45),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: Text('Close', style: TextStyle(color: U.primary)),
-            ),
-          ],
         ),
-      );
-    }
+        content: Text(
+          status,
+          style: GoogleFonts.inter(
+            color: cs.onSurfaceVariant,
+            fontSize: 13.5,
+            height: 1.45,
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: Text(
+              'Close',
+              style: GoogleFonts.inter(
+                color: cs.primary,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
   }
 
-
-
   Future<void> _loadStats() async {
+    if (mounted) setState(() => _statsLoading = true);
     try {
       final usersRef = FirebaseFirestore.instance.collection('users');
+      final now = DateTime.now();
+      final dauCutoff = Timestamp.fromDate(now.subtract(const Duration(hours: 24)));
+      final wauCutoff = Timestamp.fromDate(now.subtract(const Duration(days: 7)));
 
-      // Total registered accounts
-      final allUsersSnap = await usersRef.count().get();
-      final totalCount = allUsersSnap.count ?? 0;
-
-      // Daily active users — lastSeen within last 24 hours
-      final cutoff = Timestamp.fromDate(
-        DateTime.now().subtract(const Duration(hours: 24)),
-      );
-      final dauSnap = await usersRef
-          .where('lastSeen', isGreaterThan: cutoff)
-          .count()
-          .get();
-      final dauCount = dauSnap.count ?? 0;
+      final results = await Future.wait([
+        usersRef.count().get(),
+        usersRef.where('lastSeen', isGreaterThan: dauCutoff).count().get(),
+        usersRef.where('lastSeen', isGreaterThan: wauCutoff).count().get(),
+      ]);
 
       if (mounted) {
         setState(() {
-          _totalAccounts = totalCount;
-          _dailyActiveUsers = dauCount;
+          _totalAccounts = results[0].count ?? 0;
+          _dailyActiveUsers = results[1].count ?? 0;
+          _weeklyActiveUsers = results[2].count ?? 0;
           _statsLoading = false;
         });
       }
@@ -295,17 +311,33 @@ class _DeveloperPanelScreenState extends State<DeveloperPanelScreen> {
     }
   }
 
-  Future<void> _triggerPopupEvent() async {
+  Future<void> _sendTestPush() async {
+    if (_testingPush) return;
+    final user = FirebaseAuth.instance.currentUser;
+    if (user == null) {
+      showUtopiaSnackBar(
+        context,
+        message: 'Please sign in to test push notifications',
+        tone: UtopiaSnackBarTone.error,
+      );
+      return;
+    }
+    setState(() => _testingPush = true);
     try {
-      final newEventId = DateTime.now().millisecondsSinceEpoch.toString();
-      final data = await WriterFirestoreService.fetchConfig('app_config');
-      final currentData = data is Map<String, dynamic> ? Map<String, dynamic>.from(data) : <String, dynamic>{};
-      currentData['popup_event_id'] = newEventId;
-      await WriterFirestoreService.updateConfig('app_config', currentData);
+      await NotificationService.sendPersonalTestNotification(
+        message: 'Live push & system notifications are working on this device.',
+      );
+      await NotificationService.dispatchPushNotification(
+        recipientId: user.uid,
+        title: 'UTOPIA Live Test',
+        message: 'Live push notification is working on this device.',
+        type: 'general',
+        allowSelf: true,
+      );
       if (mounted) {
         showUtopiaSnackBar(
           context,
-          message: 'Pop-up event triggered',
+          message: 'Test notification triggered. Check your notification tray.',
           tone: UtopiaSnackBarTone.success,
         );
       }
@@ -313,664 +345,1077 @@ class _DeveloperPanelScreenState extends State<DeveloperPanelScreen> {
       if (mounted) {
         showUtopiaSnackBar(
           context,
+          message: 'Failed to trigger test push: $e',
+          tone: UtopiaSnackBarTone.error,
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _testingPush = false);
+    }
+  }
+
+  Future<void> _triggerPopupEvent() async {
+    if (_triggeringPopup) return;
+    setState(() => _triggeringPopup = true);
+    try {
+      final newEventId = DateTime.now().millisecondsSinceEpoch.toString();
+      final data = await WriterFirestoreService.fetchConfig('app_config');
+      final currentData = data is Map<String, dynamic>
+          ? Map<String, dynamic>.from(data)
+          : <String, dynamic>{};
+      currentData['popup_event_id'] = newEventId;
+      await WriterFirestoreService.updateConfig('app_config', currentData);
+      if (mounted) {
+        showUtopiaSnackBar(
+          context,
+          message: 'Share pop-up scheduled for next launch',
+          tone: UtopiaSnackBarTone.success,
+        );
+      }
+    } catch (_) {
+      if (mounted) {
+        showUtopiaSnackBar(
+          context,
           message: 'Could not trigger pop-up event',
           tone: UtopiaSnackBarTone.error,
         );
       }
+    } finally {
+      if (mounted) setState(() => _triggeringPopup = false);
     }
   }
 
-  // ──────────────────────────────────────────────────────────────────
-  // UI Helpers
-  // ──────────────────────────────────────────────────────────────────
-
-  Widget _sectionHeader(String text, {bool isFirst = false}) {
-    return Padding(
-      padding: EdgeInsets.only(top: isFirst ? 0 : 24, bottom: 10),
-      child: Text(
-        text.toUpperCase(),
-        style: GoogleFonts.outfit(
-          color: U.sub,
-          fontSize: 11,
-          fontWeight: FontWeight.w600,
-          letterSpacing: 1.2,
-        ),
-      ),
-    );
-  }
-
-  Widget _buildStatsSection() {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        _sectionHeader('Analytics', isFirst: true),
-        Row(
-          children: [
-            Expanded(
-              child: _buildStatCard(
-                icon: Icons.people_alt_rounded,
-                label: 'Total Accounts',
-                value: _statsLoading ? '—' : _totalAccounts.toString(),
-                color: U.blue,
-                isDark: isDark,
-              ),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: _buildStatCard(
-                icon: Icons.trending_up_rounded,
-                label: 'Active Today',
-                value: _statsLoading ? '—' : _dailyActiveUsers.toString(),
-                color: U.green,
-                isDark: isDark,
-              ),
-            ),
-          ],
-        ),
-      ],
-    );
-  }
-
-  Widget _buildStatCard({
-    required IconData icon,
-    required String label,
-    required String value,
-    required Color color,
-    required bool isDark,
-  }) {
-    return Container(
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: U.card,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(
-          color: isDark ? Colors.white.withValues(alpha: 0.04) : Colors.black.withValues(alpha: 0.04),
-          width: 1,
-        ),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Container(
-            width: 36,
-            height: 36,
-            decoration: BoxDecoration(
-              color: color.withValues(alpha: isDark ? 0.15 : 0.08),
-              borderRadius: BorderRadius.circular(10),
-            ),
-            child: Icon(icon, color: color, size: 20),
-          ),
-          const SizedBox(height: 14),
-          Text(
-            value,
-            style: GoogleFonts.outfit(
-              color: U.text,
-              fontSize: 28,
-              fontWeight: FontWeight.w700,
-              height: 1,
-            ),
-          ),
-          const SizedBox(height: 4),
-          Text(
-            label,
-            style: GoogleFonts.outfit(
-              color: U.sub,
-              fontSize: 12,
-              fontWeight: FontWeight.w500,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _actionTile({
-    required IconData icon,
-    required String title,
-    required String subtitle,
-    required VoidCallback? onTap,
-    Color? iconColor,
-  }) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    final color = iconColor ?? U.primary;
-
-    return GestureDetector(
-      onTap: onTap,
-      child: Container(
-        margin: const EdgeInsets.only(bottom: 10),
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-        decoration: BoxDecoration(
-          color: U.card,
-          borderRadius: BorderRadius.circular(14),
-          border: Border.all(
-            color: isDark ? Colors.white.withValues(alpha: 0.04) : Colors.black.withValues(alpha: 0.04),
-            width: 1,
-          ),
-        ),
-        child: Row(
-          children: [
-            Container(
-              width: 40,
-              height: 40,
-              decoration: BoxDecoration(
-                color: color.withValues(alpha: isDark ? 0.12 : 0.06),
-                borderRadius: BorderRadius.circular(10),
-              ),
-              child: Icon(icon, color: color, size: 20),
-            ),
-            const SizedBox(width: 14),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    title,
-                    style: GoogleFonts.outfit(
-                      color: U.text,
-                      fontSize: 14,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                  const SizedBox(height: 2),
-                  Text(
-                    subtitle,
-                    style: GoogleFonts.outfit(
-                      color: U.dim,
-                      fontSize: 12,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            Icon(Icons.chevron_right_rounded, color: U.dim, size: 20),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildHonestReviewsVisibilitySection() {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-
-    return Container(
-      margin: const EdgeInsets.only(top: 8, bottom: 12),
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: U.card,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(
-          color: isDark ? Colors.white.withValues(alpha: 0.04) : Colors.black.withValues(alpha: 0.04),
-          width: 1,
-        ),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Icon(Icons.rate_review_rounded, color: U.peach, size: 20),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Text(
-                  'Honest Reviews Card Visibility',
-                  style: GoogleFonts.outfit(
-                    color: U.text,
-                    fontSize: 15,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 12),
-          // Global switch
-          SwitchListTile.adaptive(
-            contentPadding: EdgeInsets.zero,
-            title: Text(
-              'Global Honest Reviews Feature',
-              style: GoogleFonts.outfit(color: U.text, fontSize: 14, fontWeight: FontWeight.w500),
-            ),
-            subtitle: Text(
-              _honestReviewsGlobalEnabled
-                  ? 'Feature is ENABLED app-wide'
-                  : 'Feature is DISABLED globally across all colleges',
-              style: GoogleFonts.outfit(color: U.sub, fontSize: 12),
-            ),
-            value: _honestReviewsGlobalEnabled,
-            activeTrackColor: U.peach,
-            onChanged: (val) {
-              setState(() => _honestReviewsGlobalEnabled = val);
-            },
-          ),
-          const Divider(height: 20),
-          Text(
-            'Per-University Review Visibility (${_allUniversities.length} Colleges):',
-            style: GoogleFonts.outfit(color: U.text, fontSize: 13, fontWeight: FontWeight.w600),
-          ),
-          const SizedBox(height: 8),
-          if (_allUniversities.isEmpty)
-            Text('Loading universities...', style: GoogleFonts.outfit(color: U.sub, fontSize: 12))
-          else
-            Column(
-              children: _allUniversities.map((uni) {
-                final cleanId = uni.id.trim().toLowerCase();
-                final bool isVisibleForUni = _honestReviewsGlobalEnabled && !_disabledReviewUniIds.contains(cleanId);
-
-                return SwitchListTile.adaptive(
-                  contentPadding: const EdgeInsets.symmetric(horizontal: 4),
-                  dense: true,
-                  title: Text(
-                    uni.name,
-                    style: GoogleFonts.outfit(color: U.text, fontSize: 13, fontWeight: FontWeight.w500),
-                  ),
-                  subtitle: Text(
-                    isVisibleForUni ? 'Reviews Card Visible' : 'Reviews Card Hidden',
-                    style: GoogleFonts.outfit(
-                      color: isVisibleForUni ? Colors.green.shade700 : Colors.red.shade700,
-                      fontSize: 11,
-                    ),
-                  ),
-                  value: !_disabledReviewUniIds.contains(cleanId),
-                  activeTrackColor: U.peach,
-                  onChanged: _honestReviewsGlobalEnabled
-                      ? (val) {
-                          setState(() {
-                            if (val) {
-                              _disabledReviewUniIds.remove(cleanId);
-                            } else {
-                              _disabledReviewUniIds.add(cleanId);
-                            }
-                          });
-                        }
-                      : null,
-                );
-              }).toList(),
-            ),
-          const SizedBox(height: 16),
-          SizedBox(
-            width: double.infinity,
-            height: 44,
-            child: ElevatedButton(
-              onPressed: _savingReviewConfig ? null : _saveHonestReviewsConfig,
-              style: ElevatedButton.styleFrom(
-                backgroundColor: U.peach,
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-              ),
-              child: _savingReviewConfig
-                  ? const SizedBox(
-                      width: 20,
-                      height: 20,
-                      child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2),
-                    )
-                  : Text(
-                      'Save Review Visibility Settings',
-                      style: GoogleFonts.outfit(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 14),
-                    ),
-            ),
-          ),
-        ],
-      ),
-    );
+  String get _updateSummaryLabel {
+    final latest = _latestVersionController.text.trim();
+    final ver = latest.isNotEmpty
+        ? latest
+        : (_currentAppVersion.isNotEmpty ? _currentAppVersion : '—');
+    if (!_updateEnabled) return 'Prompts paused · v$ver';
+    return _forceUpdate ? 'v$ver · Mandatory' : 'v$ver · Optional';
   }
 
   @override
   Widget build(BuildContext context) {
-    return ValueListenableBuilder<AppTheme>(
-      valueListenable: appThemeNotifier,
-      builder: (context, theme, child) {
-        return Scaffold(
-          backgroundColor: U.bg,
-          appBar: AppBar(
-            backgroundColor: U.bg,
-            foregroundColor: U.text,
-            elevation: 0,
-            scrolledUnderElevation: 0,
-            title: Text(
-              'Super Controls',
-              style: GoogleFonts.outfit(
-                fontWeight: FontWeight.w600,
-                fontSize: 18,
+    final cs = Theme.of(context).colorScheme;
+    final displayRole = _isAdminReplica ? AppUserRole.admin : _currentRole;
+    final headerTitle = _isAdminReplica ? 'admin controls' : 'super controls';
+    final effectiveSuperMode = _isSuperUser && !_isAdminReplica;
+
+    if (!_roleLoading && !_hasAccess) {
+      return Scaffold(
+        backgroundColor: cs.surfaceContainerLowest,
+        body: SafeArea(
+          child: Center(
+            child: Padding(
+              padding: const EdgeInsets.all(24),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(Icons.lock_outline_rounded, size: 40, color: cs.error),
+                  const SizedBox(height: 12),
+                  Text(
+                    'Restricted access',
+                    style: GoogleFonts.inter(
+                      color: cs.onSurface,
+                      fontSize: 18,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    'You do not have permission to view this panel.',
+                    textAlign: TextAlign.center,
+                    style: GoogleFonts.inter(
+                      color: cs.onSurfaceVariant,
+                      fontSize: 13.5,
+                    ),
+                  ),
+                  const SizedBox(height: 18),
+                  FilledButton(
+                    onPressed: () => Navigator.pop(context),
+                    style: FilledButton.styleFrom(shape: const StadiumBorder()),
+                    child: const Text('Go back'),
+                  ),
+                ],
               ),
             ),
           ),
-          body: ListView(
-            padding: const EdgeInsets.fromLTRB(16, 8, 16, 40),
-            children: [
-              _buildStatsSection(),
-              _buildUpdateSection(),
-              _sectionHeader('Community Moderation'),
-              _actionTile(
-                icon: Icons.rate_review_outlined,
-                title: 'Reviews Moderation Queue',
-                subtitle: 'Triage reported and pending college reviews',
-                onTap: () => Navigator.push(
-                  context,
-                  MaterialPageRoute(builder: (_) => const ReviewModerationQueueScreen()),
+        ),
+      );
+    }
+
+    return Scaffold(
+      backgroundColor: cs.surfaceContainerLowest,
+      body: SafeArea(
+        child: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 680),
+            child: RefreshIndicator(
+              color: cs.primary,
+              onRefresh: _refreshAll,
+              child: ListView(
+                physics: const AlwaysScrollableScrollPhysics(
+                  parent: BouncingScrollPhysics(),
                 ),
+                padding: const EdgeInsets.fromLTRB(20, 14, 20, 40),
+                children: [
+                  // ── Quiet Interceptor Header ──
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.center,
+                    children: [
+                      IconButton(
+                        onPressed: () => Navigator.pop(context),
+                        icon: const Icon(Icons.arrow_back_rounded),
+                        color: cs.onSurface,
+                        padding: EdgeInsets.zero,
+                        constraints: const BoxConstraints(),
+                        tooltip: 'Back',
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                Flexible(
+                                  child: Text.rich(
+                                    TextSpan(
+                                      text: headerTitle,
+                                      style: GoogleFonts.inter(
+                                        fontSize: 28,
+                                        fontWeight: FontWeight.w700,
+                                        letterSpacing: -1.0,
+                                        color: cs.onSurface,
+                                      ),
+                                      children: [
+                                        TextSpan(
+                                          text: '.',
+                                          style: TextStyle(color: cs.primary),
+                                        ),
+                                      ],
+                                    ),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                                if (displayRole != AppUserRole.user) ...[
+                                  const SizedBox(width: 8),
+                                  RoleBadge(role: displayRole, size: 17),
+                                ],
+                              ],
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              RoleService.roleLabel(displayRole),
+                              style: GoogleFonts.inter(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w500,
+                                color: cs.onSurfaceVariant,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      IconButton(
+                        onPressed: _refreshAll,
+                        icon: const Icon(Icons.refresh_rounded),
+                        color: cs.onSurfaceVariant,
+                        iconSize: 21,
+                        tooltip: 'Refresh',
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 24),
+
+                  if (effectiveSuperMode) ...[
+                    // ── Analytics 2x2 Grid (Superuser only) ──
+                    const _ControlSectionHeader('Overview'),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: _MetricCard(
+                            icon: Icons.people_outline_rounded,
+                            label: 'Total accounts',
+                            value: _statsLoading ? '—' : '$_totalAccounts',
+                            accent: cs.onSurface,
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: _MetricCard(
+                            icon: Icons.bolt_rounded,
+                            label: 'Active today',
+                            value: _statsLoading ? '—' : '$_dailyActiveUsers',
+                            accent: cs.primary,
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: _MetricCard(
+                            icon: Icons.calendar_today_outlined,
+                            label: 'Active (7d)',
+                            value:
+                                _statsLoading ? '—' : '$_weeklyActiveUsers',
+                            accent: cs.tertiary,
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: StreamBuilder<int>(
+                            stream: ModerationService.instance
+                                .streamRestrictedUsersCount(),
+                            initialData: 0,
+                            builder: (context, restrictedSnap) {
+                              final count = restrictedSnap.data ?? 0;
+                              return _MetricCard(
+                                icon: Icons.gpp_bad_outlined,
+                                label: 'Restricted',
+                                value: '$count',
+                                accent:
+                                    count > 0 ? cs.error : cs.onSurfaceVariant,
+                                onTap: () => Navigator.push(
+                                  context,
+                                  buildForwardRoute(
+                                    UserModerationScreen(
+                                      isSuperUser: effectiveSuperMode,
+                                    ),
+                                  ),
+                                ),
+                              );
+                            },
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 26),
+                  ],
+
+                  // ── User Access & Verification ──
+                  const _ControlSectionHeader('Verification & Access'),
+                  _ControlGroup(
+                    children: [
+                      StreamBuilder<int>(
+                        stream: ModerationService.instance
+                            .streamRestrictedUsersCount(),
+                        initialData: 0,
+                        builder: (context, restrictedSnap) {
+                          final count = restrictedSnap.data ?? 0;
+                          return _ControlTile(
+                            icon: Icons.manage_accounts_outlined,
+                            iconColor: count > 0 ? cs.error : cs.primary,
+                            title: effectiveSuperMode
+                                ? 'Users, roles & bans'
+                                : 'Users, moderators & limits',
+                            subtitle: count > 0
+                                ? '$count user(s) suspended, banned or restricted'
+                                : (effectiveSuperMode
+                                    ? 'Manage Admin/Mod roles, bans & limits'
+                                    : 'Make moderators, restrict chat & Academics'),
+                            badgeCount: count,
+                            badgeColor: cs.errorContainer,
+                            badgeTextColor: cs.onErrorContainer,
+                            onTap: () => Navigator.push(
+                              context,
+                              buildForwardRoute(
+                                UserModerationScreen(
+                                  isSuperUser: effectiveSuperMode,
+                                ),
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+                      StreamBuilder<int>(
+                        stream: ModeratorVerificationService.instance
+                            .streamPendingRequestsCount(),
+                        initialData: 0,
+                        builder: (context, reqSnap) {
+                          final pending = reqSnap.data ?? 0;
+                          return _ControlTile(
+                            icon: Icons.verified_user_outlined,
+                            iconColor:
+                                pending > 0 ? cs.primary : cs.onSurfaceVariant,
+                            title: 'Moderator requests',
+                            subtitle: pending > 0
+                                ? '$pending pending verification(s)'
+                                : 'Review manual Moderator ID requests',
+                            badgeCount: pending,
+                            badgeColor: cs.primaryContainer,
+                            badgeTextColor: cs.onPrimaryContainer,
+                            onTap: () => Navigator.push(
+                              context,
+                              buildForwardRoute(
+                                const ModeratorRequestsScreen(),
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 24),
+
+                  // ── Community Moderation (4 modules for Admin & Superuser) ──
+                  const _ControlSectionHeader('Moderation'),
+                  _ControlGroup(
+                    children: [
+                      StreamBuilder<int>(
+                        stream: AcademicsService.instance.streamHiddenCount(),
+                        initialData: 0,
+                        builder: (context, hiddenSnap) {
+                          final hiddenCount = hiddenSnap.data ?? 0;
+                          return _ControlTile(
+                            icon: Icons.menu_book_outlined,
+                            iconColor: hiddenCount > 0
+                                ? cs.error
+                                : cs.onSurfaceVariant,
+                            title: 'Academics moderation',
+                            subtitle: hiddenCount > 0
+                                ? '$hiddenCount hidden item(s) awaiting review'
+                                : 'Auto-hidden & flagged academic uploads',
+                            badgeCount: hiddenCount,
+                            badgeColor: cs.errorContainer,
+                            badgeTextColor: cs.onErrorContainer,
+                            onTap: () => Navigator.push(
+                              context,
+                              buildForwardRoute(
+                                const AcademicsModerationScreen(),
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+                      StreamBuilder<int>(
+                        stream: ModerationService.instance
+                            .streamChatRestrictedUsersCount(),
+                        initialData: 0,
+                        builder: (context, chatSnap) {
+                          final mutedCount = chatSnap.data ?? 0;
+                          return _ControlTile(
+                            icon: Icons.forum_outlined,
+                            iconColor: mutedCount > 0
+                                ? cs.error
+                                : cs.onSurfaceVariant,
+                            title: 'Chat moderation',
+                            subtitle: mutedCount > 0
+                                ? '$mutedCount user(s) muted in Campus Chat'
+                                : 'Mute, ban & unban Campus Chat users',
+                            badgeCount: mutedCount,
+                            badgeColor: cs.errorContainer,
+                            badgeTextColor: cs.onErrorContainer,
+                            onTap: () => Navigator.push(
+                              context,
+                              buildForwardRoute(
+                                ChatModerationScreen(
+                                  isSuperUser: effectiveSuperMode,
+                                ),
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+                      StreamBuilder<int>(
+                        stream: ModerationService.instance
+                            .streamOpenUserReportsCount(),
+                        initialData: 0,
+                        builder: (context, userRepSnap) {
+                          final openCount = userRepSnap.data ?? 0;
+                          return _ControlTile(
+                            icon: Icons.outlined_flag_rounded,
+                            iconColor: openCount > 0
+                                ? cs.error
+                                : cs.onSurfaceVariant,
+                            title: 'Report user moderation',
+                            subtitle: openCount > 0
+                                ? '$openCount open profile report(s)'
+                                : 'Reports from people public profiles',
+                            badgeCount: openCount,
+                            badgeColor: cs.errorContainer,
+                            badgeTextColor: cs.onErrorContainer,
+                            onTap: () => Navigator.push(
+                              context,
+                              buildForwardRoute(
+                                UserReportsModerationScreen(
+                                  isSuperUser: effectiveSuperMode,
+                                ),
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+                      StreamBuilder<int>(
+                        stream: UniChatService()
+                            .streamOpenCampusChatReportsCount(),
+                        initialData: 0,
+                        builder: (context, msgRepSnap) {
+                          final openCount = msgRepSnap.data ?? 0;
+                          return _ControlTile(
+                            icon: Icons.report_gmailerrorred_outlined,
+                            iconColor: openCount > 0
+                                ? cs.error
+                                : cs.onSurfaceVariant,
+                            title: 'Campus chat message reports',
+                            subtitle: openCount > 0
+                                ? '$openCount reported chat message(s)'
+                                : 'Review & remove flagged chat messages',
+                            badgeCount: openCount,
+                            badgeColor: cs.errorContainer,
+                            badgeTextColor: cs.onErrorContainer,
+                            onTap: () => Navigator.push(
+                              context,
+                              buildForwardRoute(
+                                CampusChatReportsScreen(
+                                  isSuperUser: effectiveSuperMode,
+                                ),
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+                    ],
+                  ),
+
+                  if (effectiveSuperMode) ...[
+                    const SizedBox(height: 24),
+                    const _ControlSectionHeader('App Release'),
+                    _buildUpdateSection(cs),
+                    const SizedBox(height: 24),
+                    const _ControlSectionHeader('Announcements & Tools'),
+                    _ControlGroup(
+                      children: [
+                        _ControlTile(
+                          icon: Icons.campaign_outlined,
+                          title: 'Broadcast message',
+                          subtitle: 'Send notification to all students',
+                          onTap: () => Navigator.push(
+                            context,
+                            buildForwardRoute(const BroadcastScreen()),
+                          ),
+                        ),
+                        _ControlTile(
+                          icon: Icons.notifications_active_outlined,
+                          title: 'Test live push',
+                          subtitle: _testingPush
+                              ? 'Dispatching test notification...'
+                              : 'Send high-priority test push to this device',
+                          trailing: _testingPush
+                              ? SizedBox(
+                                  width: 18,
+                                  height: 18,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                    color: cs.primary,
+                                  ),
+                                )
+                              : null,
+                          onTap: _sendTestPush,
+                        ),
+                        _ControlTile(
+                          icon: Icons.ios_share_rounded,
+                          title: 'Trigger share pop-up',
+                          subtitle: 'Prompt users to share UTOPIA on next open',
+                          trailing: _triggeringPopup
+                              ? SizedBox(
+                                  width: 18,
+                                  height: 18,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                    color: cs.primary,
+                                  ),
+                                )
+                              : null,
+                          onTap: _triggerPopupEvent,
+                        ),
+                      ],
+                    ),
+                  ],
+                ]
+                    .animate(interval: 30.ms)
+                    .fadeIn(duration: 240.ms, curve: Curves.easeOut),
               ),
-              _buildHonestReviewsVisibilitySection(),
-              _sectionHeader('Announcements'),
-              _actionTile(
-                icon: Icons.campaign_outlined,
-                title: 'Broadcast Message',
-                subtitle: 'Send notification to all students',
-                onTap: () => Navigator.push(
-                  context,
-                  MaterialPageRoute(builder: (_) => const BroadcastScreen()),
-                ),
-              ),
-              _actionTile(
-                icon: Icons.notifications_active_outlined,
-                title: 'Test Live Push Notification',
-                subtitle: 'Send test high-priority push to this device',
-                onTap: () async {
-                  final user = FirebaseAuth.instance.currentUser;
-                  if (user == null) {
-                    showUtopiaSnackBar(context, message: 'Please sign in to test push', tone: UtopiaSnackBarTone.error);
-                    return;
-                  }
-                  showUtopiaSnackBar(context, message: 'Sending test push...', tone: UtopiaSnackBarTone.info);
-                  await NotificationService.sendPersonalTestNotification(
-                    message: 'Live push & system notifications are working on this device!',
-                  );
-                  await NotificationService.dispatchPushNotification(
-                    recipientId: user.uid,
-                    title: 'UTOPIA Live Test 👋',
-                    message: 'Live push notification is working on this device!',
-                    type: 'general',
-                    allowSelf: true,
-                  );
-                  if (context.mounted) {
-                    showUtopiaSnackBar(context, message: 'Test notification triggered! Check your notification tray.', tone: UtopiaSnackBarTone.success);
-                  }
-                },
-              ),
-              _actionTile(
-                icon: Icons.celebration_outlined,
-                title: 'Trigger Share Pop-up',
-                subtitle: 'Show share pop-up on next launch',
-                onTap: _triggerPopupEvent,
-              ),
-            ],
+            ),
           ),
-        );
-      },
+        ),
+      ),
     );
   }
 
-
-
-
-
-  Widget _buildUpdateSection() {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        _sectionHeader('App Update Management'),
-        Container(
-          padding: const EdgeInsets.all(16),
-          decoration: BoxDecoration(
-            color: U.card,
-            borderRadius: BorderRadius.circular(16),
-            border: Border.all(
-              color: isDark
-                  ? Colors.white.withValues(alpha: 0.04)
-                  : Colors.black.withValues(alpha: 0.04),
-              width: 1,
-            ),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              // Current Running Version Banner
-              Container(
+  Widget _buildUpdateSection(ColorScheme cs) {
+    return Container(
+      clipBehavior: Clip.antiAlias,
+      decoration: BoxDecoration(
+        color: cs.surfaceContainer,
+        borderRadius: BorderRadius.circular(20),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Material(
+            color: Colors.transparent,
+            child: InkWell(
+              onTap: () {
+                HapticFeedback.selectionClick();
+                setState(() => _updateExpanded = !_updateExpanded);
+              },
+              child: Padding(
                 padding:
-                    const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                decoration: BoxDecoration(
-                  color:
-                      U.primaryContainer.withValues(alpha: isDark ? 0.3 : 0.5),
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(color: U.primary.withValues(alpha: 0.2)),
-                ),
+                    const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
                 child: Row(
                   children: [
-                    Icon(Icons.info_outline_rounded,
-                        size: 16, color: U.primary),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        _currentAppVersion.isNotEmpty
-                            ? 'Currently Installed: v$_currentAppVersion'
-                            : 'Detecting installed version...',
-                        style: GoogleFonts.outfit(
-                          color: U.text,
-                          fontSize: 12,
-                          fontWeight: FontWeight.w600,
+                    SizedBox(
+                      width: 36,
+                      child: Center(
+                        child: Icon(
+                          Icons.system_update_rounded,
+                          size: 22,
+                          color: _forceUpdate ? cs.error : cs.primary,
                         ),
                       ),
+                    ),
+                    const SizedBox(width: 14),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Update configuration',
+                            style: GoogleFonts.inter(
+                              fontSize: 15.5,
+                              fontWeight: FontWeight.w500,
+                              letterSpacing: -0.2,
+                              color: cs.onSurface,
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            _updateSummaryLabel,
+                            style: GoogleFonts.inter(
+                              fontSize: 12.5,
+                              color: _forceUpdate
+                                  ? cs.error
+                                  : cs.onSurfaceVariant.withValues(alpha: 0.8),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    Icon(
+                      _updateExpanded
+                          ? Icons.keyboard_arrow_up_rounded
+                          : Icons.keyboard_arrow_down_rounded,
+                      color: cs.onSurfaceVariant.withValues(alpha: 0.7),
                     ),
                   ],
                 ),
               ),
-              const SizedBox(height: 12),
-
-              // Switch: Enable Update Prompt
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                activeTrackColor: U.primary,
-                title: Text(
-                  'Enable Update Prompts',
-                  style: GoogleFonts.outfit(
-                    color: U.text,
-                    fontWeight: FontWeight.w600,
-                    fontSize: 15,
-                  ),
-                ),
-                subtitle: Text(
-                  'Checks versions on launch and displays update dialog if available',
-                  style: GoogleFonts.outfit(color: U.sub, fontSize: 12),
-                ),
-                value: _updateEnabled,
-                onChanged: (val) => setState(() => _updateEnabled = val),
-              ),
-
-              // Switch: Force Update
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                activeTrackColor: U.red,
-                title: Text(
-                  'Force Update (Mandatory)',
-                  style: GoogleFonts.outfit(
-                    color: _forceUpdate ? U.red : U.text,
-                    fontWeight: FontWeight.w600,
-                    fontSize: 15,
-                  ),
-                ),
-                subtitle: Text(
-                  'Prevents users from bypassing the update (disables "Later" button)',
-                  style: GoogleFonts.outfit(color: U.sub, fontSize: 12),
-                ),
-                value: _forceUpdate,
-                onChanged: (val) => setState(() => _forceUpdate = val),
-              ),
-              const SizedBox(height: 12),
-
-              // Latest Version & Minimum Version Row
-              Row(
+            ),
+          ),
+          if (_updateExpanded) ...[
+            Divider(
+              height: 1,
+              thickness: 1,
+              color: cs.outlineVariant.withValues(alpha: 0.22),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 16, 16, 16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Expanded(
-                    child: TextField(
-                      controller: _latestVersionController,
-                      style: GoogleFonts.plusJakartaSans(
-                          color: U.text, fontSize: 14),
-                      decoration: InputDecoration(
-                        labelText: 'Latest Version',
-                        labelStyle: GoogleFonts.outfit(color: U.sub),
-                        hintText: 'e.g. 4.2.1',
-                        hintStyle: GoogleFonts.outfit(color: U.dim),
-                        border: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(12)),
-                        focusedBorder: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(12),
-                          borderSide: BorderSide(color: U.primary),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 10,
+                    ),
+                    decoration: BoxDecoration(
+                      color: cs.surfaceContainerHigh,
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Row(
+                      children: [
+                        Icon(
+                          Icons.info_outline_rounded,
+                          size: 16,
+                          color: cs.primary,
                         ),
-                      ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            _currentAppVersion.isNotEmpty
+                                ? 'Installed on this device: v$_currentAppVersion'
+                                : 'Detecting installed version...',
+                            style: GoogleFonts.inter(
+                              color: cs.onSurface,
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w500,
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
                   ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: TextField(
-                      controller: _minVersionController,
-                      style: GoogleFonts.plusJakartaSans(
-                          color: U.text, fontSize: 14),
-                      decoration: InputDecoration(
-                        labelText: 'Min Supported Version',
-                        labelStyle: GoogleFonts.outfit(color: U.sub),
-                        hintText: 'e.g. 4.0.0',
-                        hintStyle: GoogleFonts.outfit(color: U.dim),
-                        border: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(12)),
-                        focusedBorder: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(12),
-                          borderSide: BorderSide(color: U.primary),
+                  const SizedBox(height: 10),
+                  SwitchListTile.adaptive(
+                    contentPadding: EdgeInsets.zero,
+                    activeTrackColor: cs.primary,
+                    activeThumbColor: cs.onPrimary,
+                    title: Text(
+                      'Enable update prompts',
+                      style: GoogleFonts.inter(
+                        color: cs.onSurface,
+                        fontWeight: FontWeight.w600,
+                        fontSize: 14.5,
+                      ),
+                    ),
+                    subtitle: Text(
+                      'Check version on launch and show prompt if outdated',
+                      style: GoogleFonts.inter(
+                        color: cs.onSurfaceVariant,
+                        fontSize: 12,
+                      ),
+                    ),
+                    value: _updateEnabled,
+                    onChanged: (val) => setState(() => _updateEnabled = val),
+                  ),
+                  SwitchListTile.adaptive(
+                    contentPadding: EdgeInsets.zero,
+                    activeTrackColor: cs.error,
+                    activeThumbColor: cs.onError,
+                    title: Text(
+                      'Force update (mandatory)',
+                      style: GoogleFonts.inter(
+                        color: _forceUpdate ? cs.error : cs.onSurface,
+                        fontWeight: FontWeight.w600,
+                        fontSize: 14.5,
+                      ),
+                    ),
+                    subtitle: Text(
+                      'Hides "Later" button until user updates',
+                      style: GoogleFonts.inter(
+                        color: cs.onSurfaceVariant,
+                        fontSize: 12,
+                      ),
+                    ),
+                    value: _forceUpdate,
+                    onChanged: (val) => setState(() => _forceUpdate = val),
+                  ),
+                  const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: _latestVersionController,
+                          style: GoogleFonts.inter(
+                            color: cs.onSurface,
+                            fontSize: 14,
+                          ),
+                          decoration: _minimalInputDec(
+                            cs,
+                            label: 'Latest version',
+                            hint: '5.0.0',
+                          ),
                         ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: TextField(
+                          controller: _minVersionController,
+                          style: GoogleFonts.inter(
+                            color: cs.onSurface,
+                            fontSize: 14,
+                          ),
+                          decoration: _minimalInputDec(
+                            cs,
+                            label: 'Min version',
+                            hint: '4.0.0',
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: _updateTitleController,
+                    style: GoogleFonts.inter(color: cs.onSurface, fontSize: 14),
+                    decoration: _minimalInputDec(
+                      cs,
+                      label: 'Dialog title',
+                      hint: 'Update available',
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: _updateMsgController,
+                    maxLines: 3,
+                    style: GoogleFonts.inter(
+                      color: cs.onSurface,
+                      fontSize: 13.5,
+                    ),
+                    decoration: _minimalInputDec(
+                      cs,
+                      label: 'Release notes',
+                      hint: 'Describe new features or bug fixes...',
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: _updateUrlController,
+                    style: GoogleFonts.inter(
+                      color: cs.onSurface,
+                      fontSize: 13,
+                    ),
+                    decoration: _minimalInputDec(
+                      cs,
+                      label: 'Store / download URL',
+                      hint: AppUpdateService.defaultStoreUrl,
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: OutlinedButton.icon(
+                          onPressed: _previewUpdateDialog,
+                          icon: const Icon(Icons.visibility_outlined, size: 18),
+                          label: Text(
+                            'Preview',
+                            style: GoogleFonts.inter(fontWeight: FontWeight.w600),
+                          ),
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: cs.onSurface,
+                            side: BorderSide(
+                              color: cs.outlineVariant.withValues(alpha: 0.6),
+                            ),
+                            padding: const EdgeInsets.symmetric(vertical: 12),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: FilledButton.icon(
+                          onPressed: _savingUpdate ? null : _saveUpdateConfig,
+                          icon: _savingUpdate
+                              ? SizedBox(
+                                  width: 16,
+                                  height: 16,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                    color: cs.onPrimary,
+                                  ),
+                                )
+                              : const Icon(Icons.save_outlined, size: 18),
+                          label: Text(
+                            _savingUpdate ? 'Saving...' : 'Save',
+                            style: GoogleFonts.inter(fontWeight: FontWeight.w600),
+                          ),
+                          style: FilledButton.styleFrom(
+                            backgroundColor: cs.primary,
+                            foregroundColor: cs.onPrimary,
+                            padding: const EdgeInsets.symmetric(vertical: 12),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  TextButton.icon(
+                    onPressed: _checkPlayCoreStatus,
+                    icon: const Icon(Icons.play_arrow_rounded, size: 18),
+                    label: Text(
+                      'Check Google Play In-App API status',
+                      style: GoogleFonts.inter(
+                        color: cs.onSurfaceVariant,
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w500,
                       ),
                     ),
                   ),
                 ],
               ),
-              const SizedBox(height: 12),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
 
-              // Update Title
-              TextField(
-                controller: _updateTitleController,
-                style: GoogleFonts.plusJakartaSans(color: U.text, fontSize: 14),
-                decoration: InputDecoration(
-                  labelText: 'Update Title',
-                  labelStyle: GoogleFonts.outfit(color: U.sub),
-                  hintText: 'e.g. Update available',
-                  hintStyle: GoogleFonts.outfit(color: U.dim),
-                  border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(12)),
-                  focusedBorder: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(12),
-                    borderSide: BorderSide(color: U.primary),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 12),
+  InputDecoration _minimalInputDec(
+    ColorScheme cs, {
+    required String label,
+    required String hint,
+  }) {
+    return InputDecoration(
+      labelText: label,
+      hintText: hint,
+      labelStyle: GoogleFonts.inter(color: cs.onSurfaceVariant, fontSize: 13),
+      hintStyle: GoogleFonts.inter(
+        color: cs.onSurfaceVariant.withValues(alpha: 0.5),
+        fontSize: 13,
+      ),
+      filled: true,
+      fillColor: cs.surfaceContainerLow,
+      contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
+      border: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(14),
+        borderSide: BorderSide.none,
+      ),
+      enabledBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(14),
+        borderSide: BorderSide.none,
+      ),
+      focusedBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(14),
+        borderSide: BorderSide(color: cs.primary, width: 1.4),
+      ),
+    );
+  }
+}
 
-              // Update Message / Release Notes
-              TextField(
-                controller: _updateMsgController,
-                maxLines: 3,
-                style: GoogleFonts.plusJakartaSans(color: U.text, fontSize: 13),
-                decoration: InputDecoration(
-                  labelText: 'Release Notes / Message',
-                  labelStyle: GoogleFonts.outfit(color: U.sub),
-                  hintText: 'Describe new features or bug fixes...',
-                  hintStyle: GoogleFonts.outfit(color: U.dim),
-                  border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(12)),
-                  focusedBorder: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(12),
-                    borderSide: BorderSide(color: U.primary),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 12),
+class _ControlSectionHeader extends StatelessWidget {
+  final String title;
+  const _ControlSectionHeader(this.title);
 
-              // Update Store URL
-              TextField(
-                controller: _updateUrlController,
-                style: GoogleFonts.plusJakartaSans(color: U.text, fontSize: 13),
-                decoration: InputDecoration(
-                  labelText: 'Store / Download URL',
-                  labelStyle: GoogleFonts.outfit(color: U.sub),
-                  hintText:
-                      'https://play.google.com/store/apps/details?id=com.superwave.utopia',
-                  hintStyle: GoogleFonts.outfit(color: U.dim),
-                  border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(12)),
-                  focusedBorder: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(12),
-                    borderSide: BorderSide(color: U.primary),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 16),
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.only(left: 12, bottom: 8),
+      child: Text(
+        title,
+        style: GoogleFonts.inter(
+          fontSize: 13,
+          fontWeight: FontWeight.w600,
+          letterSpacing: 0.1,
+          color: cs.onSurfaceVariant.withValues(alpha: 0.85),
+        ),
+      ),
+    );
+  }
+}
 
-              // Action Buttons: Preview & Save
+class _MetricCard extends StatelessWidget {
+  final IconData icon;
+  final String label;
+  final String value;
+  final Color accent;
+  final VoidCallback? onTap;
+
+  const _MetricCard({
+    required this.icon,
+    required this.label,
+    required this.value,
+    required this.accent,
+    this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(20),
+        child: Ink(
+          padding: const EdgeInsets.all(16),
+          decoration: BoxDecoration(
+            color: cs.surfaceContainer,
+            borderRadius: BorderRadius.circular(20),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
               Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  Expanded(
-                    child: OutlinedButton.icon(
-                      onPressed: _previewUpdateDialog,
-                      icon: const Icon(Icons.visibility_outlined, size: 18),
-                      label: Text(
-                        'Preview Dialog',
-                        style: GoogleFonts.outfit(fontWeight: FontWeight.w600),
-                      ),
-                      style: OutlinedButton.styleFrom(
-                        foregroundColor: U.text,
-                        side: BorderSide(color: U.border),
-                        padding: const EdgeInsets.symmetric(vertical: 12),
-                        shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(12)),
-                      ),
+                  Icon(icon, color: accent, size: 19),
+                  if (onTap != null)
+                    Icon(
+                      Icons.arrow_outward_rounded,
+                      size: 15,
+                      color: cs.onSurfaceVariant.withValues(alpha: 0.6),
                     ),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: FilledButton.icon(
-                      onPressed: _savingUpdate ? null : _saveUpdateConfig,
-                      icon: _savingUpdate
-                          ? const SizedBox(
-                              width: 16,
-                              height: 16,
-                              child: CircularProgressIndicator(
-                                  strokeWidth: 2, color: Colors.white),
-                            )
-                          : const Icon(Icons.save_rounded, size: 18),
-                      label: Text(
-                        _savingUpdate ? 'Saving...' : 'Save Config',
-                        style: GoogleFonts.outfit(fontWeight: FontWeight.w600),
-                      ),
-                      style: FilledButton.styleFrom(
-                        backgroundColor: U.primary,
-                        foregroundColor: U.colorScheme.onPrimary,
-                        padding: const EdgeInsets.symmetric(vertical: 12),
-                        shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(12)),
-                      ),
-                    ),
-                  ),
                 ],
               ),
-              const SizedBox(height: 10),
-              SizedBox(
-                width: double.infinity,
-                child: TextButton.icon(
-                  onPressed: _checkPlayCoreStatus,
-                  icon: const Icon(Icons.play_arrow_rounded, size: 18),
-                  label: Text(
-                    'Check Google Play In-App API Status',
-                    style: GoogleFonts.outfit(
-                      color: U.sub,
-                      fontSize: 12,
-                      fontWeight: FontWeight.w500,
-                    ),
-                  ),
+              const SizedBox(height: 14),
+              Text(
+                value,
+                style: GoogleFonts.inter(
+                  color: cs.onSurface,
+                  fontSize: 28,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: -0.8,
+                  height: 1,
+                ),
+              ),
+              const SizedBox(height: 5),
+              Text(
+                label,
+                style: GoogleFonts.inter(
+                  color: cs.onSurfaceVariant,
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w500,
                 ),
               ),
             ],
           ),
         ),
-      ],
+      ),
+    );
+  }
+}
+
+class _ControlGroup extends StatelessWidget {
+  final List<Widget> children;
+  const _ControlGroup({required this.children});
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    return Container(
+      clipBehavior: Clip.antiAlias,
+      decoration: BoxDecoration(
+        color: cs.surfaceContainer,
+        borderRadius: BorderRadius.circular(20),
+      ),
+      child: Column(
+        children: [
+          for (var i = 0; i < children.length; i++) ...[
+            if (i > 0)
+              Divider(
+                height: 1,
+                thickness: 1,
+                indent: 66,
+                endIndent: 16,
+                color: cs.outlineVariant.withValues(alpha: 0.22),
+              ),
+            children[i],
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _ControlTile extends StatelessWidget {
+  final IconData icon;
+  final Color? iconColor;
+  final String title;
+  final String subtitle;
+  final int badgeCount;
+  final Color? badgeColor;
+  final Color? badgeTextColor;
+  final Widget? trailing;
+  final VoidCallback? onTap;
+
+  const _ControlTile({
+    required this.icon,
+    this.iconColor,
+    required this.title,
+    required this.subtitle,
+    this.badgeCount = 0,
+    this.badgeColor,
+    this.badgeTextColor,
+    this.trailing,
+    this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+          child: Row(
+            children: [
+              SizedBox(
+                width: 36,
+                child: Center(
+                  child: Icon(
+                    icon,
+                    size: 22,
+                    color: iconColor ?? cs.onSurfaceVariant,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      title,
+                      style: GoogleFonts.inter(
+                        fontSize: 15.5,
+                        fontWeight: FontWeight.w500,
+                        letterSpacing: -0.2,
+                        color: cs.onSurface,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      subtitle,
+                      style: GoogleFonts.inter(
+                        fontSize: 12.5,
+                        height: 1.25,
+                        color: cs.onSurfaceVariant.withValues(alpha: 0.8),
+                      ),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 10),
+              if (trailing != null)
+                trailing!
+              else ...[
+                if (badgeCount > 0) ...[
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 3,
+                    ),
+                    decoration: BoxDecoration(
+                      color: badgeColor ?? cs.primaryContainer,
+                      borderRadius: M3Shapes.fullRadius,
+                    ),
+                    child: Text(
+                      '$badgeCount',
+                      style: GoogleFonts.inter(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w700,
+                        color: badgeTextColor ?? cs.onPrimaryContainer,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                ],
+                Icon(
+                  Icons.chevron_right_rounded,
+                  size: 20,
+                  color: cs.onSurfaceVariant.withValues(alpha: 0.6),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
     );
   }
 }

@@ -118,10 +118,6 @@ class _EventChatScreenState extends State<EventChatScreen> {
       context,
       onSelectGif: (url) => _sendMessage(overrideText: '👾 GIF: $url'),
       onSelectSticker: (url) => _sendMessage(overrideText: '🎨 Sticker: $url'),
-      onSelectEmoji: (emoji) {
-        _messageController.text = '${_messageController.text}$emoji';
-        _messageController.selection = TextSelection.collapsed(offset: _messageController.text.length);
-      },
     );
   }
 

@@ -58,7 +58,7 @@ class FileCacheService {
   Future<String?> getCachedPath(String url) async {
     final dir = await _cacheDir();
     final file = File('$dir/${_cacheKey(url)}');
-    if (await file.exists()) {
+    if (await file.exists() && await file.length() > 0) {
       return file.path;
     }
     return null;

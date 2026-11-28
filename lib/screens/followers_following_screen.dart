@@ -347,7 +347,7 @@ class _UserRowState extends State<_UserRow> {
         final email = (data['email'] ?? '').toString();
         final photoUrl = data['photoUrl']?.toString();
         final bio = (data['bio'] ?? '').toString().trim();
-        final isSuper = data['role'] == 'superuser';
+        final roleBadge = RoleBadge.fromUserData(data, size: 14);
         final wavesCount = (data['wavesReceivedCount'] as num?)?.toInt() ?? 0;
 
         return InkWell(
@@ -405,9 +405,9 @@ class _UserRowState extends State<_UserRow> {
                               ),
                             ),
                           ),
-                          if (isSuper) ...[
+                          if (roleBadge is! SizedBox) ...[
                             const SizedBox(width: 4),
-                            const SuperUserBadge(size: 14),
+                            roleBadge,
                           ],
                           const SizedBox(width: 6),
                           WaveCountBadge(count: wavesCount, compact: true),

@@ -1,13 +1,14 @@
-import 'dart:io';
+import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:crypto/crypto.dart';
+import 'package:dio/dio.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_remote_config/firebase_remote_config.dart';
 import 'package:flutter/foundation.dart';
-import 'package:http/http.dart' as http;
 
 /// Maximum file size allowed for upload (9 MB).
 const int kMaxUploadBytes = 9 * 1024 * 1024;
@@ -20,6 +21,14 @@ class FileUploadService {
   static final FileUploadService _instance = FileUploadService._internal();
   factory FileUploadService() => _instance;
   FileUploadService._internal();
+
+  final Dio _dio = Dio(
+    BaseOptions(
+      connectTimeout: const Duration(seconds: 20),
+      sendTimeout: const Duration(seconds: 60),
+      receiveTimeout: const Duration(seconds: 30),
+    ),
+  );
 
   String? _cachedCloudName;
   String? _cachedPublicBaseUrl;
@@ -36,7 +45,8 @@ class FileUploadService {
       final doc = await FirebaseFirestore.instance
           .collection('app_config')
           .doc('storage_config')
-          .get();
+          .get()
+          .timeout(const Duration(seconds: 8));
       if (!doc.exists) return (null, null);
       final cloudName = doc.data()?['cloud_name'] as String?;
       final publicBaseUrl = doc.data()?['public_base_url'] as String?;
@@ -63,11 +73,18 @@ class FileUploadService {
 
     try {
       final remoteConfig = FirebaseRemoteConfig.instance;
-      await remoteConfig.fetchAndActivate();
+      var apiKey = remoteConfig.getString('cloudinary_api_key');
+      var apiSecret = remoteConfig.getString('cloudinary_api_secret');
+      var remoteCloudName = remoteConfig.getString('cloudinary_cloud_name');
 
-      final apiKey = remoteConfig.getString('cloudinary_api_key');
-      final apiSecret = remoteConfig.getString('cloudinary_api_secret');
-      final remoteCloudName = remoteConfig.getString('cloudinary_cloud_name');
+      if (apiKey.isEmpty || apiSecret.isEmpty) {
+        await remoteConfig.fetchAndActivate().timeout(
+              const Duration(seconds: 8),
+            );
+        apiKey = remoteConfig.getString('cloudinary_api_key');
+        apiSecret = remoteConfig.getString('cloudinary_api_secret');
+        remoteCloudName = remoteConfig.getString('cloudinary_cloud_name');
+      }
 
       _cachedApiKey = apiKey.isNotEmpty ? apiKey : null;
       _cachedApiSecret = apiSecret.isNotEmpty ? apiSecret : null;
@@ -77,7 +94,7 @@ class FileUploadService {
       return (_cachedApiKey, _cachedApiSecret, _cachedRemoteCloudName);
     } catch (e) {
       debugPrint('FileUploadService: Failed to fetch remote config: $e');
-      return (null, null, null);
+      return (_cachedApiKey, _cachedApiSecret, _cachedRemoteCloudName);
     }
   }
 
@@ -129,8 +146,14 @@ class FileUploadService {
     final user = FirebaseAuth.instance.currentUser;
     if (user == null) throw FileUploadException('Not signed in.');
 
-    final (firestoreCloudName, publicBaseUrl) = await _getStorageConfig();
-    final (apiKey, apiSecret, remoteCloudName) = await _getCloudinarySecrets();
+    final configResults = await Future.wait([
+      _getStorageConfig(),
+      _getCloudinarySecrets(),
+    ]);
+    final (firestoreCloudName, publicBaseUrl) =
+        configResults[0] as (String?, String?);
+    final (apiKey, apiSecret, remoteCloudName) =
+        configResults[1] as (String?, String?, String?);
 
     final cloudName = (firestoreCloudName != null && firestoreCloudName.isNotEmpty)
         ? firestoreCloudName
@@ -165,47 +188,71 @@ class FileUploadService {
     ].join('&') + apiSecret;
     final signature = sha1.convert(utf8.encode(signaturePayload)).toString();
 
-    onProgress?.call(0.0);
+    onProgress?.call(0.02);
 
     // Determine Cloudinary resource type (image vs raw) based on file extension
     final ext = originalFilename.split('.').last.toLowerCase();
     final isImage = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'heic', 'heif'].contains(ext);
     final resourceType = isImage ? 'image' : 'raw';
 
-    final uri = Uri.parse('https://api.cloudinary.com/v1_1/$cloudName/$resourceType/upload');
-    final request = http.MultipartRequest('POST', uri)
-      ..fields['api_key'] = apiKey
-      ..fields['timestamp'] = unixTs.toString()
-      ..fields['signature'] = signature
-      ..fields['public_id'] = publicId
-      ..files.add(
-        await http.MultipartFile.fromPath(
-          'file',
-          file.path,
-          filename: originalFilename,
-        ),
-      );
-
-    final streamed = await request.send();
-    final response = await http.Response.fromStream(streamed);
-
-    if (response.statusCode < 200 || response.statusCode >= 300) {
-      debugPrint(
-        'FileUploadService: Cloudinary upload failed (${response.statusCode}): ${response.body}',
-      );
-      throw FileUploadException('Failed to upload file. Please try again.');
-    }
-
-    onProgress?.call(1.0);
+    final url = 'https://api.cloudinary.com/v1_1/$cloudName/$resourceType/upload';
+    final formData = FormData.fromMap({
+      'api_key': apiKey,
+      'timestamp': unixTs.toString(),
+      'signature': signature,
+      'public_id': publicId,
+      'file': await MultipartFile.fromFile(
+        file.path,
+        filename: originalFilename,
+      ),
+    });
 
     try {
-      final responseData = jsonDecode(response.body);
-      final secureUrl = responseData['secure_url'] as String?;
+      final response = await _dio.post<dynamic>(
+        url,
+        data: formData,
+        onSendProgress: (sent, total) {
+          if (total > 0) {
+            onProgress?.call((sent / total).clamp(0.02, 0.99));
+          }
+        },
+      );
+
+      final status = response.statusCode ?? 0;
+      if (status < 200 || status >= 300) {
+        debugPrint(
+          'FileUploadService: Cloudinary upload failed ($status): ${response.data}',
+        );
+        throw FileUploadException('Failed to upload file. Please try again.');
+      }
+
+      onProgress?.call(1.0);
+
+      final rawBody = response.data;
+      final Map<String, dynamic>? responseData = rawBody is Map<String, dynamic>
+          ? rawBody
+          : (rawBody is Map
+              ? Map<String, dynamic>.from(rawBody)
+              : (rawBody is String
+                  ? jsonDecode(rawBody) as Map<String, dynamic>?
+                  : null));
+      final secureUrl = responseData?['secure_url'] as String?;
       if (secureUrl != null && secureUrl.isNotEmpty) {
         return secureUrl;
       }
+    } on DioException catch (e) {
+      debugPrint(
+        'FileUploadService: Dio upload failed (${e.type}): ${e.response?.statusCode} ${e.message}',
+      );
+      if (e.type == DioExceptionType.sendTimeout ||
+          e.type == DioExceptionType.connectionTimeout ||
+          e.type == DioExceptionType.receiveTimeout) {
+        throw FileUploadException('Upload timed out. Check your connection.');
+      }
+      throw FileUploadException('Failed to upload file. Please try again.');
     } catch (e) {
-      debugPrint('FileUploadService: Failed to parse secure_url from response: $e');
+      if (e is FileUploadException) rethrow;
+      debugPrint('FileUploadService: Failed to parse response: $e');
     }
 
     return '${effectivePublicBaseUrl.replaceFirst(RegExp(r'/+$'), '')}/$publicId';
@@ -232,37 +279,6 @@ class FileUploadService {
       universityId: targetUni,
       onProgress: onProgress,
     );
-  }
-
-  /// Guess MIME type from filename extension.
-  String? _mimeType(String filename) {
-    final ext = filename.split('.').last.toLowerCase();
-    switch (ext) {
-      case 'pdf':
-        return 'application/pdf';
-      case 'doc':
-      case 'docx':
-        return 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
-      case 'ppt':
-      case 'pptx':
-        return 'application/vnd.openxmlformats-officedocument.presentationml.presentation';
-      case 'xls':
-      case 'xlsx':
-        return 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
-      case 'png':
-        return 'image/png';
-      case 'jpg':
-      case 'jpeg':
-        return 'image/jpeg';
-      case 'gif':
-        return 'image/gif';
-      case 'txt':
-        return 'text/plain';
-      case 'zip':
-        return 'application/zip';
-      default:
-        return 'application/octet-stream';
-    }
   }
 
   /// Invalidate cached config values.

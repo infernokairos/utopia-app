@@ -153,49 +153,11 @@ class _M3PressableState extends State<M3Pressable>
   }
 }
 
-/// Forward route transition with Material 3 Expressive spring physics
+/// Forward route transition that delegates to [MaterialPageRoute] and the
+/// app's [PageTransitionsTheme] so forward pushes, back pops, and interactive
+/// edge/predictive-back gestures stay consistent and directional.
 Route<T> buildForwardRoute<T>(Widget page) {
-  return PageRouteBuilder<T>(
-    pageBuilder: (context, animation, secondaryAnimation) => page,
-    transitionDuration: const Duration(milliseconds: 380),
-    reverseTransitionDuration: const Duration(milliseconds: 280),
-    transitionsBuilder: (context, animation, secondaryAnimation, child) {
-      final curve = CurvedAnimation(
-        parent: animation,
-        curve: M3Motion.emphasizedDecelerate,
-        reverseCurve: M3Motion.emphasizedAccelerate,
-      );
-
-      final slide = Tween<Offset>(
-        begin: const Offset(0.04, 0.03),
-        end: Offset.zero,
-      ).animate(curve);
-
-      final scale = Tween<double>(
-        begin: 0.96,
-        end: 1.0,
-      ).animate(curve);
-
-      final fade = Tween<double>(
-        begin: 0.0,
-        end: 1.0,
-      ).animate(CurvedAnimation(
-        parent: animation,
-        curve: const Interval(0.0, 0.7, curve: Curves.easeOut),
-      ));
-
-      return FadeTransition(
-        opacity: fade,
-        child: SlideTransition(
-          position: slide,
-          child: ScaleTransition(
-            scale: scale,
-            child: child,
-          ),
-        ),
-      );
-    },
-  );
+  return MaterialPageRoute<T>(builder: (_) => page);
 }
 
 /// Container transform route with M3 spring expansion

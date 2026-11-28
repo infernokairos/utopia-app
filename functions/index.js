@@ -1,8 +1,13 @@
+const crypto = require("crypto");
 const {setGlobalOptions} = require("firebase-functions");
+const {onRequest} = require("firebase-functions/v2/https");
 const {onDocumentCreated, onDocumentUpdated} = require("firebase-functions/v2/firestore");
 const {onSchedule} = require("firebase-functions/v2/scheduler");
+const {defineSecret} = require("firebase-functions/params");
 const logger = require("firebase-functions/logger");
 const admin = require("firebase-admin");
+
+const resendApiKey = defineSecret("RESEND_API_KEY");
 
 admin.initializeApp();
 
@@ -568,6 +573,911 @@ exports.resetSciwordleWeeklyScores = onSchedule(
       logger.info(`Successfully reset ${totalReset} SciWordle player scores for week ${currentWeekKey}.`);
     } catch (error) {
       logger.error("Error during weekly SciWordle score reset:", error);
+    }
+  }
+);
+
+// ============================================================================
+// MODERATOR VERIFICATION, OTP (RESEND + PHONE), AND 30-DAY INACTIVITY SYSTEM
+// ============================================================================
+
+const MODERATOR_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const OTP_TTL_MS = 10 * 60 * 1000;
+const OTP_RESEND_COOLDOWN_MS = 45 * 1000;
+const AUS_EMAIL_DOMAIN = "adityauniversity.in";
+const ACET_EMAIL_DOMAIN = "acet.ac.in";
+const PRAGATI_EMAIL_DOMAIN = "pragati.ac.in";
+const ALLOWED_UNI_EMAIL_REGEX =
+  /^[a-z0-9._+-]+@(adityauniversity\.in|acet\.ac\.in|pragati\.ac\.in)$/;
+
+function isAcetText(value) {
+  const s = (value || "").toString().trim().toLowerCase();
+  if (!s) return false;
+  return (
+    s === "acet" ||
+    s === "aec" ||
+    s === ACET_EMAIL_DOMAIN ||
+    /\bacet\b/.test(s) ||
+    s.includes("aditya college of engineering")
+  );
+}
+
+function isPragatiText(value) {
+  const s = (value || "").toString().trim().toLowerCase();
+  if (!s) return false;
+  return (
+    s === "prag" ||
+    s === "pragati" ||
+    s === "pragathi" ||
+    s === PRAGATI_EMAIL_DOMAIN ||
+    /\bprag\b/.test(s) ||
+    s.includes("pragati") ||
+    s.includes("pragathi")
+  );
+}
+
+function resolveOtpEmailDomain({ college, callerData }) {
+  const explicit = (college || "").toString().trim().toLowerCase();
+  if (explicit) {
+    if (isPragatiText(explicit)) return PRAGATI_EMAIL_DOMAIN;
+    if (isAcetText(explicit)) return ACET_EMAIL_DOMAIN;
+    if (explicit === "aus" || explicit.includes("aditya university") || explicit === AUS_EMAIL_DOMAIN) {
+      return AUS_EMAIL_DOMAIN;
+    }
+  }
+
+  const data = callerData || {};
+  const candidates = [
+    data.college,
+    data.selectedUniversityId,
+    data.universityId,
+    data.universityName,
+    data.university,
+  ];
+  if (candidates.some((c) => isPragatiText(c))) {
+    return PRAGATI_EMAIL_DOMAIN;
+  }
+  if (candidates.some((c) => isAcetText(c))) {
+    return ACET_EMAIL_DOMAIN;
+  }
+  const userEmail = (data.email || "").toString().trim().toLowerCase();
+  if (userEmail.endsWith(`@${PRAGATI_EMAIL_DOMAIN}`)) {
+    return PRAGATI_EMAIL_DOMAIN;
+  }
+  if (userEmail.endsWith(`@${ACET_EMAIL_DOMAIN}`)) {
+    return ACET_EMAIL_DOMAIN;
+  }
+  return AUS_EMAIL_DOMAIN;
+}
+
+function normalizeRollNo(raw) {
+  return (raw || "").toString().trim().toUpperCase().replace(/[^0-9A-Z]/g, "");
+}
+
+function hashOtpCode(uid, code) {
+  return crypto.createHash("sha256").update(`${uid}:${code}`).digest("hex");
+}
+
+function isUserBlockedData(userData) {
+  if (!userData) return false;
+  const role = (userData.role || "").toString().trim().toLowerCase();
+  if (role === "superuser") return false;
+  const status = (userData.accountStatus || "").toString().trim().toLowerCase();
+  if (status === "banned" || userData.isBanned === true) return true;
+  if (status === "suspended" && userData.suspendedUntil) {
+    const untilMs = userData.suspendedUntil.toMillis
+      ? userData.suspendedUntil.toMillis()
+      : new Date(userData.suspendedUntil).getTime();
+    return Number.isFinite(untilMs) && untilMs > Date.now();
+  }
+  return false;
+}
+
+async function verifyBearerToken(req) {
+  const authHeader = req.headers.authorization || "";
+  if (!authHeader.startsWith("Bearer ")) {
+    const err = new Error("Missing Authorization Bearer token.");
+    err.status = 401;
+    throw err;
+  }
+  const idToken = authHeader.slice(7).trim();
+  if (!idToken) {
+    const err = new Error("Empty Authorization token.");
+    err.status = 401;
+    throw err;
+  }
+  return admin.auth().verifyIdToken(idToken);
+}
+
+async function claimRollAndPromoteModerator(
+  db,
+  { uid, rollNo, method, verifiedEmail = null, verifiedPhone = null }
+) {
+  const cleanRoll = normalizeRollNo(rollNo);
+  const expiresAt = admin.firestore.Timestamp.fromMillis(Date.now() + MODERATOR_TTL_MS);
+
+  await db.runTransaction(async (tx) => {
+    const userRef = db.collection("users").doc(uid);
+    const userSnap = await tx.get(userRef);
+    const userData = userSnap.exists ? (userSnap.data() || {}) : {};
+
+    if (isUserBlockedData(userData)) {
+      const err = new Error("Your account is currently suspended or banned.");
+      err.status = 403;
+      throw err;
+    }
+
+    if (cleanRoll) {
+      const claimRef = db.collection("roll_claims").doc(cleanRoll);
+      const claimSnap = await tx.get(claimRef);
+      if (claimSnap.exists) {
+        const claimData = claimSnap.data() || {};
+        if (claimData.uid && claimData.uid !== uid) {
+          const err = new Error(
+            `Roll number ${cleanRoll} is already verified on another UTOPIA account.`
+          );
+          err.status = 409;
+          throw err;
+        }
+      }
+      tx.set(
+        claimRef,
+        {
+          uid,
+          rollNo: cleanRoll,
+          method,
+          verifiedEmail: verifiedEmail || null,
+          verifiedPhone: verifiedPhone || null,
+          verifiedAt: claimSnap.exists
+            ? (claimSnap.data().verifiedAt || admin.firestore.FieldValue.serverTimestamp())
+            : admin.firestore.FieldValue.serverTimestamp(),
+          updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+        },
+        { merge: true }
+      );
+    }
+
+    const currentRole = (userData.role || "user").toString().trim().toLowerCase();
+    const nextRole =
+      currentRole === "superuser" || currentRole === "admin" ? currentRole : "moderator";
+
+    const updatePayload = {
+      role: nextRole,
+      moderatorVerified: true,
+      moderatorMethod: method,
+      verifiedAt: admin.firestore.FieldValue.serverTimestamp(),
+      lastModeratorActivityAt: admin.firestore.FieldValue.serverTimestamp(),
+      moderatorExpiresAt: expiresAt,
+      revokedReason: admin.firestore.FieldValue.delete(),
+    };
+    if (cleanRoll) {
+      updatePayload.verifiedRollNo = cleanRoll;
+      updatePayload.rollNumber = userData.rollNumber || cleanRoll;
+    }
+    if (verifiedEmail) {
+      updatePayload.verifiedUniversityEmail = verifiedEmail;
+    }
+    if (verifiedPhone) {
+      updatePayload.verifiedPhone = verifiedPhone;
+    }
+
+    tx.set(userRef, updatePayload, { merge: true });
+  });
+
+  return { expiresAtMs: expiresAt.toMillis() };
+}
+
+async function sendResendOtpEmail({ apiKey, toEmail, otpCode, rollNo }) {
+  const collegeLabel = toEmail.endsWith(`@${PRAGATI_EMAIL_DOMAIN}`)
+    ? "Pragati Engineering College"
+    : (toEmail.endsWith(`@${ACET_EMAIL_DOMAIN}`)
+      ? "ACET (Aditya College of Engineering &amp; Technology)"
+      : "Aditya University");
+  const response = await fetch("https://api.resend.com/emails", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${apiKey}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      from: "UTOPIA Verification <verify@infernokairos.in>",
+      reply_to: "support@infernokairos.in",
+      to: [toEmail],
+      subject: `Your UTOPIA verification code: ${otpCode}`,
+      text: [
+        `Your UTOPIA verification code is: ${otpCode}`,
+        rollNo ? `Roll Number: ${rollNo}` : null,
+        "",
+        "Enter this code in the UTOPIA app to complete your verification. It expires in 10 minutes.",
+        "If you did not request this code, you can safely ignore this email.",
+        "",
+        "Need help? Reply to this email or contact support@infernokairos.in",
+      ]
+        .filter((line) => line !== null)
+        .join("\n"),
+      html: `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>UTOPIA Verification Code</title>
+</head>
+<body style="margin:0;padding:0;background-color:#F9FAFB;font-family:-apple-system,BlinkMacSystemFont,'Inter','Segoe UI',Roboto,sans-serif;color:#111827;">
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="padding:24px 12px;">
+    <tr>
+      <td align="center">
+        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:460px;background:#FFFFFF;border-radius:14px;padding:28px 24px;border:1px solid #E5E7EB;">
+          <tr>
+            <td style="font-size:22px;font-weight:700;letter-spacing:-0.6px;padding-bottom:14px;">
+              utopia<span style="color:#6750A4;">.</span>
+            </td>
+          </tr>
+          <tr>
+            <td style="font-size:15px;line-height:1.5;color:#374151;padding-bottom:16px;">
+              Use the verification code below to verify your ${collegeLabel} student status${rollNo ? ` for <strong>${rollNo}</strong>` : ""} in the UTOPIA app.
+            </td>
+          </tr>
+          <tr>
+            <td style="background:#F3F4F6;border-radius:12px;padding:18px;text-align:center;font-size:30px;font-weight:700;letter-spacing:6px;color:#111827;">
+              ${otpCode}
+            </td>
+          </tr>
+          <tr>
+            <td style="font-size:13px;line-height:1.5;color:#6B7280;padding-top:16px;">
+              This code expires in 10 minutes. If you did not request this verification, you can safely ignore this email.
+            </td>
+          </tr>
+          <tr>
+            <td style="font-size:12px;line-height:1.5;color:#9CA3AF;padding-top:20px;border-top:1px solid #F3F4F6;">
+              Sent by UTOPIA · <a href="https://infernokairos.in/utopia/policy/" style="color:#6B7280;text-decoration:underline;">Privacy Policy</a> · Questions? Reply to <a href="mailto:support@infernokairos.in" style="color:#6B7280;text-decoration:underline;">support@infernokairos.in</a>
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>`,
+    }),
+  });
+
+  if (!response.ok) {
+    const bodyText = await response.text();
+    logger.error(`Resend API error (${response.status}): ${bodyText}`);
+    throw new Error("Failed to deliver OTP email. Please try again.");
+  }
+}
+
+exports.moderatorApi = onRequest(
+  {
+    region: "us-central1",
+    cors: true,
+    secrets: [resendApiKey],
+  },
+  async (req, res) => {
+    if (req.method !== "POST") {
+      res.status(405).json({ ok: false, error: "Method not allowed" });
+      return;
+    }
+
+    try {
+      const decoded = await verifyBearerToken(req);
+      const uid = decoded.uid;
+      const db = admin.firestore();
+      const body = req.body && typeof req.body === "object" ? req.body : {};
+      const action = (body.action || "").toString().trim();
+
+      const callerSnap = await db.collection("users").doc(uid).get();
+      const callerData = callerSnap.exists ? (callerSnap.data() || {}) : {};
+      if (isUserBlockedData(callerData)) {
+        res.status(403).json({
+          ok: false,
+          error: "Your account is currently suspended or banned.",
+        });
+        return;
+      }
+
+      if (action === "lookup_phone_for_otp") {
+        const rollNo = normalizeRollNo(body.rollNo);
+        const last4 = (body.last4 || "").toString().replace(/\D/g, "");
+        if (!rollNo || last4.length !== 4) {
+          res.status(400).json({
+            ok: false,
+            error: "Enter a valid Roll Number and the last 4 digits of your phone.",
+          });
+          return;
+        }
+
+        const studentSnap = await db.collection("student_directory").doc(rollNo).get();
+        if (!studentSnap.exists) {
+          res.status(404).json({
+            ok: false,
+            error: `Roll number ${rollNo} was not found in the student directory. Use Email OTP (@adityauniversity.in / @acet.ac.in) or Manual Approval.`,
+          });
+          return;
+        }
+
+        const claimSnap = await db.collection("roll_claims").doc(rollNo).get();
+        if (claimSnap.exists && claimSnap.data().uid && claimSnap.data().uid !== uid) {
+          res.status(409).json({
+            ok: false,
+            error: `Roll number ${rollNo} is already linked to another UTOPIA account.`,
+          });
+          return;
+        }
+
+        const student = studentSnap.data() || {};
+        if (!student.phoneE164 || !student.phoneLast4) {
+          res.status(400).json({
+            ok: false,
+            error:
+              "No valid mobile number is on file for this roll number. Please use Email OTP (@adityauniversity.in / @acet.ac.in) or Manual Approval.",
+          });
+          return;
+        }
+
+        if (student.phoneLast4 !== last4) {
+          res.status(403).json({
+            ok: false,
+            error: "Those last 4 digits do not match the mobile number linked to this Roll Number.",
+          });
+          return;
+        }
+
+        res.json({
+          ok: true,
+          rollNo,
+          phoneE164: student.phoneE164,
+          name: student.name || "",
+          branch: student.branch || "",
+        });
+        return;
+      }
+
+      if (action === "complete_phone_verification") {
+        const rollNo = normalizeRollNo(body.rollNo);
+        const verifiedPhone = (decoded.phone_number || "").toString().trim();
+        if (!rollNo) {
+          res.status(400).json({ ok: false, error: "Roll number is required." });
+          return;
+        }
+        if (!verifiedPhone) {
+          res.status(400).json({
+            ok: false,
+            error: "Phone OTP has not been linked to your account yet.",
+          });
+          return;
+        }
+
+        const studentSnap = await db.collection("student_directory").doc(rollNo).get();
+        if (!studentSnap.exists) {
+          res.status(404).json({ ok: false, error: "Student record not found." });
+          return;
+        }
+        const student = studentSnap.data() || {};
+        if (student.phoneE164 !== verifiedPhone) {
+          res.status(403).json({
+            ok: false,
+            error: "Verified phone number does not match the student record.",
+          });
+          return;
+        }
+
+        const result = await claimRollAndPromoteModerator(db, {
+          uid,
+          rollNo,
+          method: "sms_otp",
+          verifiedPhone,
+        });
+
+        res.json({
+          ok: true,
+          role: "moderator",
+          rollNo,
+          expiresAtMs: result.expiresAtMs,
+        });
+        return;
+      }
+
+      if (action === "request_email_otp") {
+        const rawRoll = normalizeRollNo(body.rollNo);
+        const targetDomain = resolveOtpEmailDomain({
+          college: body.college || body.emailDomain,
+          callerData,
+        });
+        let email = (body.email || "").toString().trim().toLowerCase();
+        if (!email && rawRoll) {
+          email = `${rawRoll.toLowerCase()}@${targetDomain}`;
+        }
+        if (!ALLOWED_UNI_EMAIL_REGEX.test(email)) {
+          res.status(400).json({
+            ok: false,
+            error: "Enter a valid Roll Number.",
+          });
+          return;
+        }
+
+        const derivedRoll = rawRoll || normalizeRollNo(email.split("@")[0]);
+        if (!derivedRoll) {
+          res.status(400).json({ ok: false, error: "Could not determine Roll Number." });
+          return;
+        }
+
+        const claimSnap = await db.collection("roll_claims").doc(derivedRoll).get();
+        if (claimSnap.exists && claimSnap.data().uid && claimSnap.data().uid !== uid) {
+          res.status(409).json({
+            ok: false,
+            error: `Roll number ${derivedRoll} is already linked to another UTOPIA account.`,
+          });
+          return;
+        }
+
+        // If the roll is in student_directory and has a uniEmail recorded, enforce consistency
+        // unless the user enters the canonical <rollno>@<domain> email.
+        const studentSnap = await db.collection("student_directory").doc(derivedRoll).get();
+        if (studentSnap.exists) {
+          const student = studentSnap.data() || {};
+          const recordedEmail = (student.uniEmail || "").toString().trim().toLowerCase();
+          const emailDomain = email.split("@")[1] || targetDomain;
+          const canonicalEmail = `${derivedRoll.toLowerCase()}@${emailDomain}`;
+          if (recordedEmail && email !== recordedEmail && email !== canonicalEmail) {
+            res.status(403).json({
+              ok: false,
+              error: "This email does not match the university email on record for that Roll Number.",
+            });
+            return;
+          }
+        }
+
+        const challengeRef = db.collection("otp_challenges").doc(uid);
+        const challengeSnap = await challengeRef.get();
+        if (challengeSnap.exists) {
+          const prev = challengeSnap.data() || {};
+          const prevCreatedMs = prev.createdAt && prev.createdAt.toMillis
+            ? prev.createdAt.toMillis()
+            : 0;
+          if (Date.now() - prevCreatedMs < OTP_RESEND_COOLDOWN_MS) {
+            const waitSec = Math.ceil(
+              (OTP_RESEND_COOLDOWN_MS - (Date.now() - prevCreatedMs)) / 1000
+            );
+            res.status(429).json({
+              ok: false,
+              error: `Please wait ${waitSec}s before requesting another code.`,
+            });
+            return;
+          }
+        }
+
+        const otpCode = String(crypto.randomInt(100000, 1000000));
+        await challengeRef.set({
+          uid,
+          email,
+          rollNo: derivedRoll,
+          otpHash: hashOtpCode(uid, otpCode),
+          attempts: 0,
+          expiresAt: admin.firestore.Timestamp.fromMillis(Date.now() + OTP_TTL_MS),
+          createdAt: admin.firestore.FieldValue.serverTimestamp(),
+        });
+
+        await sendResendOtpEmail({
+          apiKey: resendApiKey.value(),
+          toEmail: email,
+          otpCode,
+          rollNo: derivedRoll,
+        });
+
+        res.json({ ok: true, email, rollNo: derivedRoll });
+        return;
+      }
+
+      if (action === "verify_email_otp") {
+        const code = (body.code || "").toString().trim();
+        if (!/^\d{6}$/.test(code)) {
+          res.status(400).json({ ok: false, error: "Enter the 6-digit OTP code." });
+          return;
+        }
+
+        const challengeRef = db.collection("otp_challenges").doc(uid);
+        const challengeSnap = await challengeRef.get();
+        if (!challengeSnap.exists) {
+          res.status(404).json({
+            ok: false,
+            error: "No active OTP request found. Please request a new code.",
+          });
+          return;
+        }
+
+        const challenge = challengeSnap.data() || {};
+        const expiresMs = challenge.expiresAt && challenge.expiresAt.toMillis
+          ? challenge.expiresAt.toMillis()
+          : 0;
+        if (Date.now() > expiresMs) {
+          await challengeRef.delete();
+          res.status(410).json({
+            ok: false,
+            error: "OTP has expired. Please request a new code.",
+          });
+          return;
+        }
+
+        const attempts = Number(challenge.attempts || 0);
+        if (attempts >= 5) {
+          await challengeRef.delete();
+          res.status(429).json({
+            ok: false,
+            error: "Too many incorrect attempts. Please request a new OTP.",
+          });
+          return;
+        }
+
+        if (hashOtpCode(uid, code) !== challenge.otpHash) {
+          await challengeRef.update({
+            attempts: admin.firestore.FieldValue.increment(1),
+          });
+          res.status(400).json({
+            ok: false,
+            error: `Incorrect OTP. ${4 - attempts} attempt(s) remaining.`,
+          });
+          return;
+        }
+
+        await challengeRef.delete();
+        const result = await claimRollAndPromoteModerator(db, {
+          uid,
+          rollNo: challenge.rollNo,
+          method: "email_otp",
+          verifiedEmail: challenge.email,
+        });
+
+        res.json({
+          ok: true,
+          role: "moderator",
+          rollNo: challenge.rollNo,
+          expiresAtMs: result.expiresAtMs,
+        });
+        return;
+      }
+
+      if (action === "admin_action") {
+        const callerRole = (callerData.role || "user").toString().trim().toLowerCase();
+        if (callerRole !== "superuser" && callerRole !== "admin") {
+          res.status(403).json({ ok: false, error: "Admin or Superuser access required." });
+          return;
+        }
+
+        const subAction = (body.subAction || "").toString().trim();
+
+        if (subAction === "approve_moderator_request") {
+          const requestId = (body.requestId || "").toString().trim();
+          if (!requestId) {
+            res.status(400).json({ ok: false, error: "requestId is required." });
+            return;
+          }
+
+          const reqRef = db.collection("moderator_requests").doc(requestId);
+          const reqSnap = await reqRef.get();
+          if (!reqSnap.exists) {
+            res.status(404).json({ ok: false, error: "Moderator request not found." });
+            return;
+          }
+
+          const reqData = reqSnap.data() || {};
+          const targetUid = (reqData.uid || "").toString().trim();
+          const rollNo = normalizeRollNo(reqData.rollNo);
+
+          await claimRollAndPromoteModerator(db, {
+            uid: targetUid,
+            rollNo: reqData.isAditya === true ? rollNo : "",
+            method: "manual",
+            verifiedEmail: (reqData.email || "").toString().trim() || null,
+          });
+
+          await reqRef.update({
+            status: "approved",
+            reviewedBy: uid,
+            reviewedAt: admin.firestore.FieldValue.serverTimestamp(),
+          });
+
+          await sendPushToUser(
+            targetUid,
+            {
+              title: "Moderator Approved!",
+              body: "You now have the Grey Moderator badge and can upload Academics resources.",
+              data: { type: "moderator_approved" },
+            },
+            null
+          );
+
+          res.json({ ok: true });
+          return;
+        }
+
+        if (subAction === "reject_moderator_request") {
+          const requestId = (body.requestId || "").toString().trim();
+          const reason = (body.reason || "Application could not be verified.").toString().trim();
+          if (!requestId) {
+            res.status(400).json({ ok: false, error: "requestId is required." });
+            return;
+          }
+
+          const reqRef = db.collection("moderator_requests").doc(requestId);
+          const reqSnap = await reqRef.get();
+          if (!reqSnap.exists) {
+            res.status(404).json({ ok: false, error: "Moderator request not found." });
+            return;
+          }
+          const targetUid = (reqSnap.data().uid || "").toString().trim();
+
+          await reqRef.update({
+            status: "rejected",
+            rejectionReason: reason,
+            reviewedBy: uid,
+            reviewedAt: admin.firestore.FieldValue.serverTimestamp(),
+          });
+
+          if (targetUid) {
+            await sendPushToUser(
+              targetUid,
+              {
+                title: "Moderator Application Update",
+                body: `Your request was not approved: ${reason}`,
+                data: { type: "moderator_rejected" },
+              },
+              null
+            );
+          }
+
+          res.json({ ok: true });
+          return;
+        }
+
+        if (subAction === "set_user_role") {
+          const allowedRoles = callerRole === "superuser"
+            ? ["user", "moderator", "admin"]
+            : ["user", "moderator"];
+
+          const targetUid = (body.targetUid || "").toString().trim();
+          const targetRole = (body.targetRole || "").toString().trim().toLowerCase();
+          if (!targetUid || !allowedRoles.includes(targetRole)) {
+            res.status(targetUid && ["user", "moderator", "admin"].includes(targetRole) ? 403 : 400).json({
+              ok: false,
+              error: callerRole === "superuser"
+                ? "Invalid targetUid or targetRole."
+                : "Admins can only assign Student or Moderator roles.",
+            });
+            return;
+          }
+          if (targetUid === uid) {
+            res.status(400).json({ ok: false, error: "You cannot change your own role here." });
+            return;
+          }
+
+          const targetRef = db.collection("users").doc(targetUid);
+          const targetSnap = await targetRef.get();
+          const existingRole = (targetSnap.data()?.role || "user").toString().toLowerCase();
+          if (existingRole === "superuser") {
+            res.status(403).json({ ok: false, error: "Cannot modify another Superuser." });
+            return;
+          }
+          if (callerRole !== "superuser" && existingRole === "admin") {
+            res.status(403).json({ ok: false, error: "Only Level 1 Superusers can modify another Admin." });
+            return;
+          }
+
+          const payload = {
+            role: targetRole,
+            moderatedAt: admin.firestore.FieldValue.serverTimestamp(),
+            moderatedBy: uid,
+          };
+
+          if (targetRole === "moderator") {
+            payload.moderatorVerified = true;
+            payload.moderatorMethod = "admin_grant";
+            payload.lastModeratorActivityAt = admin.firestore.FieldValue.serverTimestamp();
+            payload.moderatorExpiresAt = admin.firestore.Timestamp.fromMillis(
+              Date.now() + MODERATOR_TTL_MS
+            );
+            payload.revokedReason = admin.firestore.FieldValue.delete();
+          } else if (targetRole === "user") {
+            payload.moderatorVerified = false;
+          }
+
+          await targetRef.set(payload, { merge: true });
+          res.json({ ok: true, targetRole });
+          return;
+        }
+
+        if (subAction === "unlink_roll") {
+          if (callerRole !== "superuser") {
+            res.status(403).json({
+              ok: false,
+              error: "Only Level 1 Superusers can unlink roll numbers.",
+            });
+            return;
+          }
+          const rollNo = normalizeRollNo(body.rollNo);
+          if (!rollNo) {
+            res.status(400).json({ ok: false, error: "rollNo is required." });
+            return;
+          }
+          const claimRef = db.collection("roll_claims").doc(rollNo);
+          const claimSnap = await claimRef.get();
+          if (claimSnap.exists) {
+            const linkedUid = claimSnap.data().uid;
+            await claimRef.delete();
+            if (linkedUid) {
+              await db.collection("users").doc(linkedUid).set(
+                { verifiedRollNo: admin.firestore.FieldValue.delete() },
+                { merge: true }
+              );
+            }
+          }
+          res.json({ ok: true });
+          return;
+        }
+
+        res.status(400).json({ ok: false, error: `Unknown admin subAction: ${subAction}` });
+        return;
+      }
+
+      if (action === "refresh_moderator_activity") {
+        const resourceId = (body.resourceId || "").toString().trim();
+        if (!resourceId) {
+          res.status(400).json({ ok: false, error: "resourceId is required." });
+          return;
+        }
+        const resourceSnap = await db.collection("academic_resources").doc(resourceId).get();
+        if (!resourceSnap.exists) {
+          res.status(404).json({ ok: false, error: "Academic resource not found." });
+          return;
+        }
+        const resourceData = resourceSnap.data() || {};
+        if ((resourceData.uploaderUid || "").toString().trim() !== uid) {
+          res.status(403).json({ ok: false, error: "Only the uploader can refresh activity for this resource." });
+          return;
+        }
+        const expiresAtMs = await refreshModeratorActivity(uid);
+        res.json({ ok: true, moderatorExpiresAtMs: expiresAtMs });
+        return;
+      }
+
+      res.status(400).json({ ok: false, error: `Unknown action: ${action}` });
+    } catch (err) {
+      const status = err.status || 500;
+      logger.error("moderatorApi error:", err);
+      res.status(status).json({
+        ok: false,
+        error: err.message || "Internal server error",
+      });
+    }
+  }
+);
+
+async function refreshModeratorActivity(uid) {
+  if (!uid) return null;
+  const db = admin.firestore();
+  const userRef = db.collection("users").doc(uid);
+  const userSnap = await userRef.get();
+  if (!userSnap.exists) return null;
+  const data = userSnap.data() || {};
+  const role = (data.role || "").toString().trim().toLowerCase();
+  if (role !== "moderator" || data.moderatorVerified === false) return null;
+
+  const expiresAtMs = Date.now() + MODERATOR_TTL_MS;
+  await userRef.set(
+    {
+      lastModeratorActivityAt: admin.firestore.FieldValue.serverTimestamp(),
+      moderatorExpiresAt: admin.firestore.Timestamp.fromMillis(expiresAtMs),
+      revokedReason: admin.firestore.FieldValue.delete(),
+    },
+    { merge: true }
+  );
+  return expiresAtMs;
+}
+
+exports.onAcademicResourceCreated = onDocumentCreated(
+  "academic_resources/{resourceId}",
+  async (event) => {
+    const data = event.data && event.data.data();
+    if (!data || !data.uploaderUid) return;
+    try {
+      await refreshModeratorActivity(data.uploaderUid);
+    } catch (err) {
+      logger.error("onAcademicResourceCreated refresh error:", err);
+    }
+  }
+);
+
+exports.onAcademicResourceUpdated = onDocumentUpdated(
+  "academic_resources/{resourceId}",
+  async (event) => {
+    const before = event.data && event.data.before ? (event.data.before.data() || {}) : {};
+    const after = event.data && event.data.after ? (event.data.after.data() || {}) : {};
+    if (!after.uploaderUid) return;
+
+    // Only refresh moderator activity on real content edits, not download/report counter increments.
+    const contentChanged =
+      before.title !== after.title ||
+      before.description !== after.description ||
+      before.subject !== after.subject ||
+      before.branch !== after.branch ||
+      before.semester !== after.semester ||
+      before.type !== after.type ||
+      JSON.stringify(before.tags || []) !== JSON.stringify(after.tags || []) ||
+      before.fileUrl !== after.fileUrl ||
+      before.externalUrl !== after.externalUrl;
+
+    if (!contentChanged) return;
+    try {
+      await refreshModeratorActivity(after.uploaderUid);
+    } catch (err) {
+      logger.error("onAcademicResourceUpdated refresh error:", err);
+    }
+  }
+);
+
+exports.revokeInactiveModerators = onSchedule(
+  {
+    schedule: "0 2 * * *", // Daily at 02:00 IST
+    timeZone: "Asia/Kolkata",
+    retryCount: 3,
+  },
+  async () => {
+    const db = admin.firestore();
+    const now = admin.firestore.Timestamp.now();
+    try {
+      const expiredSnap = await db
+        .collection("users")
+        .where("role", "==", "moderator")
+        .where("moderatorExpiresAt", "<=", now)
+        .get();
+
+      if (expiredSnap.empty) {
+        logger.info("No expired moderators found.");
+        return;
+      }
+
+      let batch = db.batch();
+      let ops = 0;
+      const downgradedUids = [];
+
+      for (const doc of expiredSnap.docs) {
+        batch.set(
+          doc.ref,
+          {
+            role: "user",
+            moderatorVerified: false,
+            revokedReason: "30_day_inactivity",
+            revokedAt: admin.firestore.FieldValue.serverTimestamp(),
+          },
+          { merge: true }
+        );
+        ops++;
+        downgradedUids.push(doc.id);
+        if (ops >= 400) {
+          await batch.commit();
+          batch = db.batch();
+          ops = 0;
+        }
+      }
+      if (ops > 0) {
+        await batch.commit();
+      }
+
+      for (const uid of downgradedUids) {
+        await sendPushToUser(
+          uid,
+          {
+            title: "Moderator Verification Expired",
+            body: "No Academics activity for 30 days. Re-verify anytime to upload resources again.",
+            data: { type: "moderator_expired" },
+          },
+          null
+        );
+      }
+      logger.info(`Revoked ${downgradedUids.length} inactive moderator(s).`);
+    } catch (err) {
+      logger.error("revokeInactiveModerators error:", err);
     }
   }
 );

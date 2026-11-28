@@ -8,6 +8,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../main.dart';
 import '../models/event_model.dart';
+import '../models/university_model.dart';
 import '../services/attendance_cache_service.dart';
 import '../services/event_service.dart';
 import '../services/focus_supabase_service.dart';
@@ -15,15 +16,26 @@ import '../services/notification_service.dart';
 import '../services/secure_storage_service.dart';
 import '../services/uni_chat_service.dart';
 import '../widgets/app_motion.dart';
+import '../widgets/utopia_snackbar.dart';
+import 'academics_screen.dart';
 import 'attendance_screen.dart';
 import 'event_notifications_screen.dart';
 import 'friends_screen.dart';
 import 'projects_feed_screen.dart';
 import 'uni_chat_screen.dart';
+import 'university_selection_screen.dart';
 
 /// Minimal Interceptor-inspired Home screen for UTOPIA.
 class FocusScreen extends StatefulWidget {
   const FocusScreen({super.key});
+
+  /// Exact render key for the home `utopia.` header used during post-login title merge.
+  static final GlobalKey titleKey = GlobalKey(debugLabel: 'focus_utopia_title');
+
+  /// Hides the home `utopia.` header in-place while [PostLoginHandoff] glides onto it.
+  static final ValueNotifier<bool> hideTitleForHandoff = ValueNotifier<bool>(
+    false,
+  );
 
   @override
   State<FocusScreen> createState() => _FocusScreenState();
@@ -38,11 +50,29 @@ class _FocusScreenState extends State<FocusScreen> {
   String _universityName = U.cachedUniversityName;
   int _notificationCount = 0;
 
+  bool get _hasSelectedUniversity =>
+      _universityId.trim().isNotEmpty || _universityName.trim().isNotEmpty;
+
   @override
   void initState() {
     super.initState();
+    U.universityNotifier.addListener(_onUniversityChanged);
     _loadData();
     _loadNotificationCount();
+  }
+
+  @override
+  void dispose() {
+    U.universityNotifier.removeListener(_onUniversityChanged);
+    super.dispose();
+  }
+
+  void _onUniversityChanged() {
+    if (!mounted) return;
+    setState(() {
+      _universityId = U.cachedUniversityId;
+      _universityName = U.cachedUniversityName;
+    });
   }
 
   Future<void> _loadNotificationCount() async {
@@ -163,18 +193,24 @@ class _FocusScreenState extends State<FocusScreen> {
             .collection('users')
             .doc(user.uid)
             .get();
-        final uniId = userDoc.data()?['selectedUniversityId'] as String?;
-        final uniName =
-            userDoc.data()?['universityName'] as String? ??
-            userDoc.data()?['university'] as String?;
-        if (uniId != null && uniId.isNotEmpty) {
+        final uniId =
+            (userDoc.data()?['selectedUniversityId'] as String? ?? '').trim();
+        final uniName = (userDoc.data()?['universityName'] as String? ??
+                userDoc.data()?['university'] as String? ??
+                '')
+            .trim();
+        if (uniId.isNotEmpty) {
           _universityId = uniId;
-          U.cachedUniversityId = uniId;
+          _universityName = uniName.isNotEmpty ? uniName : U.cachedUniversityName;
+          U.setCachedUniversity(
+            uniId,
+            _universityName,
+          );
+        } else {
+          _universityId = U.cachedUniversityId;
+          _universityName = U.cachedUniversityName;
         }
-        if (uniName != null && uniName.isNotEmpty) {
-          _universityName = uniName;
-          U.cachedUniversityName = uniName;
-        }
+        if (mounted) setState(() {});
       }
       await _service.initialize();
       _service.syncDownAllData().then((_) => _loadStats());
@@ -251,6 +287,9 @@ class _FocusScreenState extends State<FocusScreen> {
   }
 
   String get _attendanceSubtitle {
+    if (!_hasSelectedUniversity) {
+      return 'Select university';
+    }
     if (!_isAttendanceConnected) {
       return 'Connect portal';
     }
@@ -260,12 +299,54 @@ class _FocusScreenState extends State<FocusScreen> {
     return 'Portal connected';
   }
 
+  Future<void> _openAttendance() async {
+    if (!_hasSelectedUniversity) {
+      final selected = await Navigator.push<UniversityModel>(
+        context,
+        MaterialPageRoute(
+          builder: (_) => const UniversitySelectionScreen(
+            reasonMessage: 'Choose your university to access attendance.',
+          ),
+        ),
+      );
+      if (!mounted || selected == null) {
+        return;
+      }
+      setState(() {
+        _universityId = selected.id.trim().toLowerCase();
+        _universityName = selected.name.trim();
+      });
+      if (!selected.isAditya) {
+        showUtopiaSnackBar(
+          context,
+          message: 'Attendance is currently available for Aditya campuses only.',
+          tone: UtopiaSnackBarTone.info,
+        );
+        return;
+      }
+    }
+
+    if (!mounted) return;
+    await Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => const AttendanceScreen(),
+      ),
+    );
+    if (mounted) {
+      _loadData();
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
+    final hasSelectedUniversity = _hasSelectedUniversity;
     final isAditya = U.isAdityaCollege(_universityId, _universityName);
+    final showAttendanceCard = !hasSelectedUniversity || isAditya;
     final hasAttendancePct =
+        hasSelectedUniversity &&
         _isAttendanceConnected &&
         _attendancePct != null &&
         _attendancePct! > 0;
@@ -287,23 +368,36 @@ class _FocusScreenState extends State<FocusScreen> {
                   crossAxisAlignment: CrossAxisAlignment.center,
                   children: [
                     Expanded(
-                      child: Text.rich(
-                        TextSpan(
-                          text: 'utopia',
-                          style: GoogleFonts.inter(
-                            fontSize: 32,
-                            fontWeight: FontWeight.w700,
-                            letterSpacing: -1.2,
-                            color: colorScheme.onSurface,
-                          ),
-                          children: [
+                      child: Align(
+                        alignment: Alignment.centerLeft,
+                        child: ValueListenableBuilder<bool>(
+                          valueListenable: FocusScreen.hideTitleForHandoff,
+                          builder: (context, hideTitle, child) {
+                            return Opacity(
+                              opacity: hideTitle ? 0.0 : 1.0,
+                              child: child,
+                            );
+                          },
+                          child: Text.rich(
+                            key: FocusScreen.titleKey,
                             TextSpan(
-                              text: '.',
-                              style: TextStyle(color: colorScheme.primary),
+                              text: 'utopia',
+                              style: GoogleFonts.inter(
+                                fontSize: 32,
+                                fontWeight: FontWeight.w700,
+                                letterSpacing: -1.2,
+                                color: colorScheme.onSurface,
+                              ),
+                              children: [
+                                TextSpan(
+                                  text: '.',
+                                  style: TextStyle(color: colorScheme.primary),
+                                ),
+                              ],
                             ),
-                          ],
+                            maxLines: 1,
+                          ),
                         ),
-                        maxLines: 1,
                       ),
                     ),
                     const SizedBox(width: 12),
@@ -346,7 +440,7 @@ class _FocusScreenState extends State<FocusScreen> {
                 const SizedBox(height: 32),
 
                 // ── Primary Card (exact Interceptor Moodify card style) ──
-                if (isAditya)
+                if (showAttendanceCard)
                   _PrimaryBannerCard(
                     icon: Icons.donut_large_rounded,
                     title: 'Attendance',
@@ -354,12 +448,7 @@ class _FocusScreenState extends State<FocusScreen> {
                     trailingValue: hasAttendancePct
                         ? '${_attendancePct!.toStringAsFixed(1)}%'
                         : null,
-                    onTap: () => Navigator.push(
-                      context,
-                      MaterialPageRoute(
-                        builder: (_) => const AttendanceScreen(),
-                      ),
-                    ).then((_) => _loadData()),
+                    onTap: _openAttendance,
                   )
                 else
                   _PrimaryBannerCard(
@@ -398,6 +487,16 @@ class _FocusScreenState extends State<FocusScreen> {
                   children: [
                     _CampusChatSquaredCard(),
                     _SquaredHubCard(
+                      title: 'Academics',
+                      icon: Icons.menu_book_rounded,
+                      onTap: () => Navigator.push(
+                        context,
+                        buildForwardRoute(
+                          AcademicsScreen(universityId: _universityId),
+                        ),
+                      ),
+                    ),
+                    _SquaredHubCard(
                       title: 'Friends',
                       icon: Icons.people_outline_rounded,
                       onTap: () => Navigator.push(
@@ -405,6 +504,17 @@ class _FocusScreenState extends State<FocusScreen> {
                         buildForwardRoute(const FriendsScreen()),
                       ),
                     ),
+                    if (showAttendanceCard)
+                      _SquaredHubCard(
+                        title: 'Projects',
+                        icon: Icons.rocket_launch_outlined,
+                        onTap: () => Navigator.push(
+                          context,
+                          MaterialPageRoute(
+                            builder: (_) => const ProjectsFeedScreen(),
+                          ),
+                        ),
+                      ),
                   ],
                 ),
               ]

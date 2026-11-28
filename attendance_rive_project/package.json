@@ -1,0 +1,11 @@
+{
+  "name": "utopia-attendance-rive-showcase",
+  "version": "1.0.0",
+  "description": "Interactive minimal Rive UI animation showcase for Utopia App Attendance Screen",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "author": "Utopia Design Team",
+  "license": "MIT"
+}

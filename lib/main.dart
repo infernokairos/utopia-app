@@ -12,11 +12,9 @@ import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:google_fonts/google_fonts.dart';
-import 'package:google_sign_in/google_sign_in.dart';
 import 'package:app_links/app_links.dart';
 import 'package:supabase_flutter/supabase_flutter.dart' hide User;
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:google_mobile_ads/google_mobile_ads.dart';
 import 'firebase_options.dart';
 
 import 'services/cache_service.dart';
@@ -24,16 +22,21 @@ import 'services/chat_service.dart';
 import 'services/notification_service.dart';
 import 'services/platform_support.dart';
 import 'screens/app_shell.dart';
+import 'screens/focus_screen.dart';
 import 'screens/join_class_screen.dart';
-import 'screens/university_selection_screen.dart';
+import 'screens/login_screen.dart';
+import 'screens/suspended_account_screen.dart';
 import 'services/focus_supabase_service.dart';
-import 'services/university_service.dart';
-import 'models/university_model.dart';
+import 'services/moderation_service.dart';
+import 'services/role_service.dart';
 
+import 'screens/academic_resource_detail_screen.dart';
 import 'screens/event_details_screen.dart';
+import 'services/academics_service.dart';
 import 'services/event_service.dart';
 import 'theme/m3_expressive_theme.dart';
-import 'services/ads/app_open_ad_manager.dart';
+import 'widgets/app_motion.dart';
+import 'widgets/post_login_handoff.dart';
 
 final GlobalKey<NavigatorState> navigatorKey = GlobalKey<NavigatorState>();
 late final Future<AppInitializationState> appInitialization;
@@ -69,6 +72,37 @@ class AppTheme {
   final String mermaidPrimary;
   final String mermaidBackground;
   final String mermaidLine;
+
+  factory AppTheme.fromSeed({
+    required String key,
+    required String accentId,
+    required String label,
+    required String description,
+    required Color seedColor,
+    required Brightness brightness,
+    DynamicSchemeVariant variant = DynamicSchemeVariant.tonalSpot,
+  }) {
+    final cs = ColorScheme.fromSeed(
+      seedColor: seedColor,
+      brightness: brightness,
+      dynamicSchemeVariant: variant,
+    );
+    String toHex(Color c) {
+      final rgb = c.toARGB32() & 0x00FFFFFF;
+      return '#${rgb.toRadixString(16).padLeft(6, '0').toUpperCase()}';
+    }
+
+    return AppTheme(
+      key: key,
+      accentId: accentId,
+      label: label,
+      description: description,
+      colorScheme: cs,
+      mermaidPrimary: toHex(cs.primary),
+      mermaidBackground: toHex(cs.surfaceContainer),
+      mermaidLine: toHex(cs.onSurface),
+    );
+  }
 
   bool get isDark => colorScheme.brightness == Brightness.dark;
   Color get bg => colorScheme.surfaceContainerLowest;
@@ -564,18 +598,149 @@ const _interceptorCobaltLight = AppTheme(
   ),
 );
 
-const appThemes = [
-  _interceptorDefaultDark,
+const _legacyInterceptorThemes = [
   _interceptorEmeraldDark,
   _interceptorCrimsonDark,
   _interceptorAmberDark,
   _interceptorCobaltDark,
-  _interceptorDefaultLight,
   _interceptorEmeraldLight,
   _interceptorCrimsonLight,
   _interceptorAmberLight,
   _interceptorCobaltLight,
 ];
+
+typedef _ChromePaletteSpec = ({
+  String id,
+  String label,
+  String description,
+  Color seed,
+  DynamicSchemeVariant variant,
+});
+
+const List<_ChromePaletteSpec> _chromePaletteSpecs = [
+  (
+    id: 'royal-blue',
+    label: 'Royal Blue',
+    description: 'Vivid Material blue',
+    seed: Color(0xFF0B57D0),
+    variant: DynamicSchemeVariant.vibrant,
+  ),
+  (
+    id: 'graphite',
+    label: 'Graphite',
+    description: 'Neutral slate & blue',
+    seed: Color(0xFF536B88),
+    variant: DynamicSchemeVariant.neutral,
+  ),
+  (
+    id: 'ocean-blue',
+    label: 'Ocean Blue',
+    description: 'Deep navy slate',
+    seed: Color(0xFF1F4E79),
+    variant: DynamicSchemeVariant.tonalSpot,
+  ),
+  (
+    id: 'slate',
+    label: 'Cool Slate',
+    description: 'Muted steel blue',
+    seed: Color(0xFF4A5D75),
+    variant: DynamicSchemeVariant.tonalSpot,
+  ),
+  (
+    id: 'sage',
+    label: 'Eucalyptus',
+    description: 'Calm botanical sage',
+    seed: Color(0xFF3E5C57),
+    variant: DynamicSchemeVariant.tonalSpot,
+  ),
+  (
+    id: 'teal',
+    label: 'Deep Teal',
+    description: 'Rich ocean teal',
+    seed: Color(0xFF006B5E),
+    variant: DynamicSchemeVariant.vibrant,
+  ),
+  (
+    id: 'forest',
+    label: 'Forest Green',
+    description: 'Natural emerald green',
+    seed: Color(0xFF2E6B24),
+    variant: DynamicSchemeVariant.tonalSpot,
+  ),
+  (
+    id: 'moss',
+    label: 'Olive Moss',
+    description: 'Soft moss green',
+    seed: Color(0xFF516349),
+    variant: DynamicSchemeVariant.tonalSpot,
+  ),
+  (
+    id: 'ochre',
+    label: 'Solar Ochre',
+    description: 'Warm golden ochre',
+    seed: Color(0xFF715C00),
+    variant: DynamicSchemeVariant.tonalSpot,
+  ),
+  (
+    id: 'terracotta',
+    label: 'Terracotta',
+    description: 'Warm burnt amber',
+    seed: Color(0xFF9E4200),
+    variant: DynamicSchemeVariant.vibrant,
+  ),
+  (
+    id: 'espresso',
+    label: 'Warm Espresso',
+    description: 'Earthy taupe brown',
+    seed: Color(0xFF725643),
+    variant: DynamicSchemeVariant.tonalSpot,
+  ),
+  (
+    id: 'crimson',
+    label: 'Crimson Rose',
+    description: 'Deep rose burgundy',
+    seed: Color(0xFF98344B),
+    variant: DynamicSchemeVariant.tonalSpot,
+  ),
+  (
+    id: 'mauve',
+    label: 'Dusty Mauve',
+    description: 'Soft plum mauve',
+    seed: Color(0xFF6E5359),
+    variant: DynamicSchemeVariant.tonalSpot,
+  ),
+  (
+    id: 'orchid',
+    label: 'Orchid',
+    description: 'Expressive magenta',
+    seed: Color(0xFF8B3D7B),
+    variant: DynamicSchemeVariant.vibrant,
+  ),
+];
+
+List<AppTheme> _buildAppThemes() {
+  List<AppTheme> buildForBrightness(bool isDark) {
+    final brightness = isDark ? Brightness.dark : Brightness.light;
+    final suffix = isDark ? 'dark' : 'light';
+    return [
+      for (final spec in _chromePaletteSpecs)
+        AppTheme.fromSeed(
+          key: 'chrome-${spec.id}-$suffix',
+          accentId: spec.id,
+          label: spec.label,
+          description: spec.description,
+          seedColor: spec.seed,
+          brightness: brightness,
+          variant: spec.variant,
+        ),
+      isDark ? _interceptorDefaultDark : _interceptorDefaultLight,
+    ];
+  }
+
+  return [...buildForBrightness(true), ...buildForBrightness(false)];
+}
+
+final List<AppTheme> appThemes = _buildAppThemes();
 
 final ValueNotifier<AppTheme> appThemeNotifier = ValueNotifier<AppTheme>(
   _interceptorDefaultDark,
@@ -790,18 +955,6 @@ void main() async {
   // Kick off Firebase & backend init immediately in parallel with local prefs
   appInitialization = _initializeApp();
 
-  // Initialize AdMob asynchronously so it never slows down app startup
-  if (AppOpenAdManager.isSupported) {
-    unawaited(() async {
-      try {
-        await MobileAds.instance.initialize();
-      } catch (e) {
-        debugPrint('[Ads] SDK init failed: $e');
-      }
-      await AppOpenAdManager.instance.bootstrap();
-    }());
-  }
-
   await Future.wait([
     () async {
       try {
@@ -830,13 +983,41 @@ void main() async {
 class U {
   static String cachedUniversityId = '';
   static String cachedUniversityName = '';
+  static final ValueNotifier<int> universityNotifier = ValueNotifier<int>(0);
+
+  static bool get hasSelectedUniversity =>
+      cachedUniversityId.trim().isNotEmpty ||
+      cachedUniversityName.trim().isNotEmpty;
+
+  static void setCachedUniversity(
+    String id,
+    String name, {
+    bool notify = true,
+  }) {
+    final cleanId = id.trim();
+    final cleanName = name.trim();
+    final changed =
+        cachedUniversityId != cleanId || cachedUniversityName != cleanName;
+    cachedUniversityId = cleanId;
+    cachedUniversityName = cleanName;
+    if (notify && changed) {
+      universityNotifier.value++;
+    }
+  }
+
+  static void clearCachedUniversity({bool notify = true}) {
+    setCachedUniversity('', '', notify: notify);
+  }
 
   static bool get isAditya => isAdityaCollege(cachedUniversityId, cachedUniversityName);
 
   static bool isAdityaCollege([String? id, String? name]) {
     final checkId = (id ?? cachedUniversityId).trim().toLowerCase();
     final checkName = (name ?? cachedUniversityName).trim().toLowerCase();
-    return checkId.contains('aditya') || checkName.contains('aditya');
+    return checkId.contains('aditya') ||
+        checkName.contains('aditya') ||
+        checkId == 'acet' ||
+        RegExp(r'\bacet\b').hasMatch(checkName);
   }
 
   static ColorScheme get colorScheme => appThemeNotifier.value.colorScheme;
@@ -901,9 +1082,33 @@ class U {
     return appThemes.where((t) => t.isDark == isDark).toList();
   }
 
+  static bool isCustomThemeKey(String? key) {
+    return key != null &&
+        (key.startsWith('custom-dark-') || key.startsWith('custom-light-'));
+  }
+
+  static Color? parseCustomThemeColor(String? key) {
+    if (!isCustomThemeKey(key)) return null;
+    final rawHex = key!.split('-').last.trim();
+    if (rawHex.length != 6 && rawHex.length != 8) return null;
+    final parsed = int.tryParse(rawHex, radix: 16);
+    if (parsed == null) return null;
+    return Color(rawHex.length == 6 ? (0xFF000000 | parsed) : parsed);
+  }
+
+  static String customThemeKey(Color color, bool isDark) {
+    final rgb = color.toARGB32() & 0x00FFFFFF;
+    final hex = rgb.toRadixString(16).padLeft(6, '0').toUpperCase();
+    return 'custom-${isDark ? 'dark' : 'light'}-$hex';
+  }
+
   static String counterpartKey(String key, bool targetIsDark) {
+    final customColor = parseCustomThemeColor(key);
+    if (customColor != null) {
+      return customThemeKey(customColor, targetIsDark);
+    }
     final current = themeForKey(key);
-    for (final theme in appThemes) {
+    for (final theme in [...appThemes, ..._legacyInterceptorThemes]) {
       if (theme.accentId == current.accentId && theme.isDark == targetIsDark) {
         return theme.key;
       }
@@ -914,10 +1119,24 @@ class U {
   }
 
   static AppTheme themeForKey(String? key) {
-    for (final theme in appThemes) {
+    for (final theme in [...appThemes, ..._legacyInterceptorThemes]) {
       if (theme.key == key) {
         return theme;
       }
+    }
+    final customColor = parseCustomThemeColor(key);
+    if (customColor != null && key != null) {
+      final isDark = key.startsWith('custom-dark-');
+      final rgb = customColor.toARGB32() & 0x00FFFFFF;
+      final hex = '#${rgb.toRadixString(16).padLeft(6, '0').toUpperCase()}';
+      return AppTheme.fromSeed(
+        key: key,
+        accentId: 'custom',
+        label: 'Custom',
+        description: hex,
+        seedColor: customColor,
+        brightness: isDark ? Brightness.dark : Brightness.light,
+      );
     }
     return _interceptorDefaultDark;
   }
@@ -946,7 +1165,7 @@ class U {
     final words = clean.split(RegExp(r'\s+')).where((w) => w.isNotEmpty).toList();
     if (words.isEmpty) return 'Student';
 
-    // Deduplicate identical consecutive words (e.g. "25B11CE107 25B11CE107" -> "25B11CE107")
+    // Deduplicate identical consecutive words (e.g. "25B11CE000 25B11CE000" -> "25B11CE000")
     final deduplicated = <String>[];
     for (final word in words) {
       if (deduplicated.isEmpty || deduplicated.last.toLowerCase() != word.toLowerCase()) {
@@ -956,7 +1175,7 @@ class U {
 
     return deduplicated.map((word) {
       if (word.length <= 1) return word.toUpperCase();
-      // If it looks like a roll number / alphanumeric ID (e.g. 25B11CE107), keep uppercase
+      // If it looks like a roll number / alphanumeric ID (e.g. 25B11CE000), keep uppercase
       if (RegExp(r'^\d+[a-zA-Z]+\d+').hasMatch(word)) return word.toUpperCase();
       return word[0].toUpperCase() + word.substring(1);
     }).join(' ');
@@ -1073,6 +1292,9 @@ class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
   final Future<AppInitializationState> _appInit = appInitialization;
 
   StreamSubscription<Uri>? _linkSub;
+  bool _wasLoggedOut = false;
+  bool _showLoginHandoff = false;
+  String? _syncedThemeUid;
 
   @override
   void initState() {
@@ -1120,6 +1342,7 @@ class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
   void _handleLink(Uri uri) {
     String? classCode;
     String? eventId;
+    String? academicId;
 
     // Handle class join links: https://classes.inferalis.space/join/CODE or utopia://join/CODE
     if (uri.path.startsWith('/join/')) {
@@ -1135,6 +1358,13 @@ class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
       eventId = uri.pathSegments.isNotEmpty ? uri.pathSegments.first : null;
     } else if (uri.host == 'events.inferalis.space' && uri.path.isNotEmpty) {
       eventId = uri.pathSegments.isNotEmpty ? uri.pathSegments.first : null;
+    }
+
+    // Handle academic resource links: utopia://academic/<resourceId>
+    if (uri.scheme == 'utopia' && uri.host == 'academic') {
+      academicId = uri.pathSegments.isNotEmpty ? uri.pathSegments.first : null;
+    } else if (uri.path.startsWith('/academic/') && uri.pathSegments.length >= 2) {
+      academicId = uri.pathSegments.last;
     }
 
     if (classCode != null && classCode.isNotEmpty) {
@@ -1168,6 +1398,29 @@ class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
           }
         }
       });
+    } else if (academicId != null && academicId.isNotEmpty) {
+      WidgetsBinding.instance.addPostFrameCallback((_) async {
+        final nav = navigatorKey.currentState;
+        if (nav != null) {
+          try {
+            final resource = await AcademicsService.instance.getResourceById(
+              academicId!,
+            );
+            if (resource != null) {
+              nav.push(
+                MaterialPageRoute(
+                  builder: (_) => AcademicResourceDetailScreen(
+                    resource: resource,
+                    isOfflineMode: false,
+                  ),
+                ),
+              );
+            }
+          } catch (e) {
+            debugPrint('Failed to load deep-linked academic resource: $e');
+          }
+        }
+      });
     }
   }
 
@@ -1176,84 +1429,172 @@ class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
     return FutureBuilder<AppInitializationState>(
       future: _appInit,
       builder: (context, initSnapshot) {
+        Widget child;
         if (initSnapshot.connectionState != ConnectionState.done) {
-          return const SplashScreen();
+          child = const SplashScreen(key: ValueKey('splash_init'));
+        } else {
+          final initState =
+              initSnapshot.data ??
+              const AppInitializationState(firebaseReady: false);
+          if (!initState.firebaseReady) {
+            child = _PlatformSetupScreen(
+              key: const ValueKey('platform_setup'),
+              message:
+                  initState.blockingMessage ??
+                  'This platform is not configured for UTOPIA yet.',
+            );
+          } else {
+            child = StreamBuilder<User?>(
+              key: const ValueKey('auth_stream'),
+              stream: FirebaseAuth.instance.authStateChanges(),
+              builder: (context, snapshot) {
+                Widget authChild;
+                if (snapshot.connectionState == ConnectionState.waiting) {
+                  authChild = const SplashScreen(key: ValueKey('splash_auth'));
+                } else if (snapshot.hasData) {
+                  unawaited(ChatService().touchPresence());
+                  if (_wasLoggedOut) {
+                    _wasLoggedOut = false;
+                    _showLoginHandoff = true;
+                    FocusScreen.hideTitleForHandoff.value = true;
+                  }
+                  authChild = PostLoginHandoff(
+                    key: const ValueKey('authed_shell'),
+                    active: _showLoginHandoff,
+                    targetKey: FocusScreen.titleKey,
+                    onRevealTarget: () {
+                      FocusScreen.hideTitleForHandoff.value = false;
+                    },
+                    onCompleted: () {
+                      FocusScreen.hideTitleForHandoff.value = false;
+                      if (mounted && _showLoginHandoff) {
+                        setState(() => _showLoginHandoff = false);
+                      }
+                    },
+                    child: StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
+                      key: ValueKey('user_stream_${snapshot.data!.uid}'),
+                      stream: FirebaseFirestore.instance
+                          .collection('users')
+                          .doc(snapshot.data!.uid)
+                          .snapshots(),
+                      builder: (context, userSnapshot) {
+                        if (userSnapshot.connectionState == ConnectionState.waiting &&
+                            !userSnapshot.hasData &&
+                            U.cachedUniversityId.isEmpty) {
+                          if (_showLoginHandoff) {
+                            return Scaffold(
+                              backgroundColor: Theme.of(context)
+                                  .colorScheme
+                                  .surfaceContainerLowest,
+                            );
+                          }
+                          return const SplashScreen();
+                        }
+
+                        final currentUid = snapshot.data!.uid;
+                        final themeAccent =
+                            userSnapshot.data?.data()?['themeAccent'] as String?;
+                        if (themeAccent != null &&
+                            themeAccent.isNotEmpty &&
+                            _syncedThemeUid != currentUid) {
+                          _syncedThemeUid = currentUid;
+                          unawaited(
+                            CacheService().saveAppSetting(
+                              'theme_accent',
+                              themeAccent,
+                            ),
+                          );
+                          if (themeAccent != U.currentThemeKey) {
+                            WidgetsBinding.instance.addPostFrameCallback((_) {
+                              U.applyTheme(themeAccent);
+                            });
+                          }
+                        }
+
+                        final userData = userSnapshot.data?.data();
+                        final moderationState = UserModerationState.fromMap(userData);
+                        ModerationService.instance.updateCachedState(
+                          snapshot.data!.uid,
+                          userData,
+                        );
+                        RoleService().updateCachedRoleFromData(
+                          snapshot.data!.uid,
+                          userData,
+                        );
+
+                        if (moderationState.isAccountBlocked) {
+                          return SuspendedAccountScreen(
+                            user: snapshot.data!,
+                            moderationState: moderationState,
+                            onRecheck: () {
+                              if (mounted) setState(() {});
+                            },
+                          );
+                        }
+
+                        final docUniId = (userData?['selectedUniversityId'] as String? ??
+                                         userData?['universityId'] as String? ??
+                                         userData?['university'] as String? ??
+                                         '').trim();
+
+                        final effectiveUniId = docUniId.isNotEmpty ? docUniId : U.cachedUniversityId.trim();
+
+                        if (effectiveUniId.isNotEmpty) {
+                          final docUniName = (userData?['universityName'] as String? ?? '').trim();
+                          final nextUniName =
+                              docUniName.isNotEmpty ? docUniName : U.cachedUniversityName;
+                          final uniChanged = U.cachedUniversityId != effectiveUniId ||
+                              U.cachedUniversityName != nextUniName;
+                          if (U.cachedUniversityId != effectiveUniId) {
+                            U.cachedUniversityId = effectiveUniId;
+                            unawaited(CacheService().saveAppSetting('cached_university_id', effectiveUniId));
+                          }
+                          if (docUniName.isNotEmpty && U.cachedUniversityName != docUniName) {
+                            U.cachedUniversityName = docUniName;
+                            unawaited(CacheService().saveAppSetting('cached_university_name', docUniName));
+                          }
+                          if (uniChanged) {
+                            WidgetsBinding.instance.addPostFrameCallback((_) {
+                              U.universityNotifier.value++;
+                            });
+                          }
+                        }
+
+                        return const AppShell();
+                      },
+                    ),
+                  );
+                } else {
+                  _wasLoggedOut = true;
+                  _showLoginHandoff = false;
+                  _syncedThemeUid = null;
+                  if (FocusScreen.hideTitleForHandoff.value) {
+                    FocusScreen.hideTitleForHandoff.value = false;
+                  }
+                  if (U.currentThemeKey != _interceptorDefaultDark.key) {
+                    WidgetsBinding.instance.addPostFrameCallback((_) {
+                      U.applyTheme(null);
+                    });
+                  }
+                  authChild = const LoginScreen(key: ValueKey('login_screen'));
+                }
+
+                return AnimatedSwitcher(
+                  duration: const Duration(milliseconds: 380),
+                  switchInCurve: M3Motion.emphasizedDecelerate,
+                  switchOutCurve: M3Motion.emphasizedAccelerate,
+                  child: authChild,
+                );
+              },
+            );
+          }
         }
-        final initState =
-            initSnapshot.data ??
-            const AppInitializationState(firebaseReady: false);
-        if (!initState.firebaseReady) {
-          return _PlatformSetupScreen(
-            message:
-                initState.blockingMessage ??
-                'This platform is not configured for UTOPIA yet.',
-          );
-        }
 
-
-        return StreamBuilder<User?>(
-          stream: FirebaseAuth.instance.authStateChanges(),
-          builder: (context, snapshot) {
-            if (snapshot.connectionState == ConnectionState.waiting) {
-              return const SplashScreen();
-            }
-            if (snapshot.hasData) {
-              unawaited(ChatService().touchPresence());
-              return StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
-                stream: FirebaseFirestore.instance
-                    .collection('users')
-                    .doc(snapshot.data!.uid)
-                    .snapshots(),
-                builder: (context, userSnapshot) {
-                  if (userSnapshot.connectionState == ConnectionState.waiting &&
-                      !userSnapshot.hasData &&
-                      U.cachedUniversityId.isEmpty) {
-                    return const SplashScreen();
-                  }
-
-                  final themeAccent =
-                      userSnapshot.data?.data()?['themeAccent'] as String?;
-                  if (themeAccent != null) {
-                    unawaited(
-                      CacheService().saveAppSetting(
-                        'theme_accent',
-                        themeAccent,
-                      ),
-                    );
-                  }
-
-                  final userData = userSnapshot.data?.data();
-                  final docUniId = (userData?['selectedUniversityId'] as String? ??
-                                   userData?['universityId'] as String? ??
-                                   userData?['university'] as String? ??
-                                   '').trim();
-
-                  final effectiveUniId = docUniId.isNotEmpty ? docUniId : U.cachedUniversityId.trim();
-
-                  // If no university is selected in Firestore or local cache, prompt selection
-                  if (userSnapshot.connectionState == ConnectionState.active && effectiveUniId.isEmpty) {
-                    return const UniversitySelectionScreen();
-                  }
-
-                  if (effectiveUniId.isNotEmpty) {
-                    if (U.cachedUniversityId != effectiveUniId) {
-                      U.cachedUniversityId = effectiveUniId;
-                      unawaited(CacheService().saveAppSetting('cached_university_id', effectiveUniId));
-                    }
-                    final docUniName = (userData?['universityName'] as String? ?? '').trim();
-                    if (docUniName.isNotEmpty && U.cachedUniversityName != docUniName) {
-                      U.cachedUniversityName = docUniName;
-                      unawaited(CacheService().saveAppSetting('cached_university_name', docUniName));
-                    }
-                  }
-
-                  return const AppShell();
-                },
-              );
-            }
-            U.applyTheme(null);
-            return const LoginScreen();
-          },
+        return AnimatedSwitcher(
+          duration: const Duration(milliseconds: 320),
+          switchInCurve: M3Motion.emphasizedDecelerate,
+          switchOutCurve: Curves.easeOut,
+          child: child,
         );
       },
     );
@@ -1286,415 +1627,22 @@ class SplashScreen extends StatelessWidget {
             ],
           ),
           maxLines: 1,
-        ),
-      ),
-    );
-  }
-}
-
-class LoginScreen extends StatefulWidget {
-  const LoginScreen({super.key});
-  @override
-  State<LoginScreen> createState() => _LoginScreenState();
-}
-
-class _LoginScreenState extends State<LoginScreen> {
-  bool _loading = false;
-  String? _error;
-  int _logoTapCount = 0;
-  DateTime? _lastLogoTap;
-
-  Future<void> _signIn() async {
-    if (!PlatformSupport.supportsGoogleSignIn) {
-      setState(() {
-        _error =
-            'Google sign-in is not available on Windows in this build. Add a desktop auth flow before shipping the Windows app.';
-      });
-      return;
-    }
-
-    setState(() {
-      _loading = true;
-      _error = null;
-    });
-    try {
-      if (kIsWeb) {
-        final googleProvider = GoogleAuthProvider();
-        final credential =
-            await FirebaseAuth.instance.signInWithPopup(googleProvider);
-        if (credential.user != null) {
-          await FirebaseFirestore.instance
-              .collection('users')
-              .doc(credential.user!.uid)
-              .set({
-            'displayName': credential.user?.displayName ?? '',
-            'email': credential.user?.email ?? '',
-            'photoUrl': credential.user?.photoURL,
-            'lastSeen': FieldValue.serverTimestamp(),
-          }, SetOptions(merge: true));
-        }
-        return;
-      }
-
-      await GoogleSignIn.instance.initialize(
-        clientId: null,
-        serverClientId:
-            '402670858978-94eqn0qvvrtv59ijne3hn1g5flr4ahve.apps.googleusercontent.com',
-      );
-      final user = await GoogleSignIn.instance.authenticate();
-      final auth = user.authentication;
-      final cred = GoogleAuthProvider.credential(idToken: auth.idToken);
-      final credential =
-          await FirebaseAuth.instance.signInWithCredential(cred);
-      await FirebaseFirestore.instance
-          .collection('users')
-          .doc(credential.user?.uid)
-          .set({
-        'displayName': credential.user?.displayName ?? '',
-        'email': credential.user?.email ?? '',
-        'photoUrl': credential.user?.photoURL,
-        'lastSeen': FieldValue.serverTimestamp(),
-      }, SetOptions(merge: true));
-    } catch (e) {
-      debugPrint('Sign-in error: $e');
-      setState(() {
-        _error = 'Sign-in error: $e';
-        _loading = false;
-      });
-    }
-  }
-
-  void _showAdminLoginDialog() {
-    final emailController = TextEditingController();
-    final passwordController = TextEditingController();
-    bool dialogLoading = false;
-    String? dialogError;
-
-    showDialog(
-      context: context,
-      barrierDismissible: !_loading,
-      builder: (context) {
-        return StatefulBuilder(
-          builder: (context, setDialogState) {
-            return AlertDialog(
-              backgroundColor: U.card,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(16),
-              ),
-              title: Text(
-                'Admin Login',
-                style: GoogleFonts.outfit(
-                  fontWeight: FontWeight.bold,
-                  color: U.text,
-                ),
-              ),
-              content: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'Enter administrator email and password to log in.',
-                    style: GoogleFonts.outfit(
-                      fontSize: 13,
-                      color: U.sub,
-                    ),
-                  ),
-                  const SizedBox(height: 16),
-                  TextField(
-                    controller: emailController,
-                    keyboardType: TextInputType.emailAddress,
-                    style: TextStyle(color: U.text),
-                    decoration: InputDecoration(
-                      hintText: 'Admin Email',
-                      hintStyle: TextStyle(color: U.dim),
-                      filled: true,
-                      fillColor: U.surface,
-                      contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(8),
-                        borderSide: BorderSide(color: U.border, width: 0.8),
-                      ),
-                      enabledBorder: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(8),
-                        borderSide: BorderSide(color: U.border, width: 0.8),
-                      ),
-                      focusedBorder: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(8),
-                        borderSide: BorderSide(color: U.primary, width: 1.2),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  TextField(
-                    controller: passwordController,
-                    obscureText: true,
-                    style: TextStyle(color: U.text),
-                    decoration: InputDecoration(
-                      hintText: 'Password',
-                      hintStyle: TextStyle(color: U.dim),
-                      filled: true,
-                      fillColor: U.surface,
-                      contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(8),
-                        borderSide: BorderSide(color: U.border, width: 0.8),
-                      ),
-                      enabledBorder: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(8),
-                        borderSide: BorderSide(color: U.border, width: 0.8),
-                      ),
-                      focusedBorder: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(8),
-                        borderSide: BorderSide(color: U.primary, width: 1.2),
-                      ),
-                    ),
-                  ),
-                  if (dialogError != null) ...[
-                    const SizedBox(height: 12),
-                    Text(
-                      dialogError!,
-                      style: GoogleFonts.outfit(
-                        color: U.red,
-                        fontSize: 12,
-                        fontWeight: FontWeight.w500,
-                      ),
-                    ),
-                  ],
-                ],
-              ),
-              actions: [
-                TextButton(
-                  onPressed: dialogLoading ? null : () => Navigator.pop(context),
-                  child: Text(
-                    'Cancel',
-                    style: GoogleFonts.outfit(
-                      color: U.sub,
-                      fontWeight: FontWeight.w500,
-                    ),
-                  ),
-                ),
-                TextButton(
-                  onPressed: dialogLoading
-                      ? null
-                      : () async {
-                          final email = emailController.text.trim();
-                          final password = passwordController.text.trim();
-                          if (email.isEmpty || password.isEmpty) {
-                            setDialogState(() {
-                              dialogError = 'Email and password cannot be empty.';
-                            });
-                            return;
-                          }
-                          setDialogState(() {
-                            dialogLoading = true;
-                            dialogError = null;
-                          });
-                          try {
-                            final credential = await FirebaseAuth.instance
-                                .signInWithEmailAndPassword(
-                              email: email,
-                              password: password,
-                            );
-                            await FirebaseFirestore.instance
-                                .collection('users')
-                                .doc(credential.user?.uid)
-                                .set({
-                              'displayName': credential.user?.displayName ?? email.split('@')[0],
-                              'email': credential.user?.email ?? email,
-                              'photoUrl': credential.user?.photoURL,
-                              'lastSeen': FieldValue.serverTimestamp(),
-                            }, SetOptions(merge: true));
-                            if (context.mounted) {
-                              Navigator.pop(context);
-                            }
-                          } catch (e) {
-                            if (context.mounted) {
-                              setDialogState(() {
-                                dialogLoading = false;
-                                dialogError = 'Login failed: ${e.toString().split(']').last.trim()}';
-                              });
-                            }
-                          }
-                        },
-                  child: dialogLoading
-                      ? SizedBox(
-                          width: 16,
-                          height: 16,
-                          child: CircularProgressIndicator(
-                            color: U.primary,
-                            strokeWidth: 2,
-                          ),
-                        )
-                      : Text(
-                          'Login',
-                          style: GoogleFonts.outfit(
-                            color: U.primary,
-                            fontWeight: FontWeight.bold,
-                          ),
-                        ),
-                ),
-              ],
-            );
-          },
-        );
-      },
-    );
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: U.bg,
-      body: SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 36),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Spacer(flex: 4),
-              GestureDetector(
-                onTap: () {
-                  final now = DateTime.now();
-                  if (_lastLogoTap == null || now.difference(_lastLogoTap!) < const Duration(seconds: 2)) {
-                    _logoTapCount++;
-                  } else {
-                    _logoTapCount = 1;
-                  }
-                  _lastLogoTap = now;
-
-                  if (_logoTapCount >= 5) {
-                    _logoTapCount = 0;
-                    _showAdminLoginDialog();
-                  }
-                },
-                child: Text(
-                  'UTOPIA',
-                  style: GoogleFonts.playfairDisplay(
-                    fontSize: 52,
-                    fontWeight: FontWeight.w700,
-                    color: U.primary,
-                    fontStyle: FontStyle.italic,
-                    height: 1,
-                    letterSpacing: -1,
-                    shadows: [
-                      Shadow(
-                        color: U.primary.withValues(alpha: 0.2),
-                        blurRadius: 16,
-                        offset: const Offset(0, 4),
-                      ),
-                    ],
-                  ),
-                ),
-              )
-                  .animate()
-                  .fadeIn(duration: 600.ms, curve: Curves.easeOut)
-                  .slideY(begin: 0.15, end: 0, duration: 600.ms, curve: Curves.easeOut),
-              const SizedBox(height: 10),
-              Text(
-                'The Productivity Platform',
-                style: GoogleFonts.outfit(
-                  fontSize: 15,
-                  color: U.sub,
-                  fontWeight: FontWeight.w400,
-                  letterSpacing: 0.2,
-                ),
-              )
-                  .animate()
-                  .fadeIn(delay: 200.ms, duration: 600.ms, curve: Curves.easeOut)
-                  .slideY(begin: 0.15, end: 0, delay: 200.ms, duration: 600.ms, curve: Curves.easeOut),
-              const Spacer(flex: 3),
-              if (_error != null) ...[
-                Container(
-                  padding: const EdgeInsets.all(14),
-                  decoration: BoxDecoration(
-                    color: U.red.withValues(alpha: 0.1),
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(
-                      color: U.red.withValues(alpha: 0.3),
-                      width: 1,
-                    ),
-                  ),
-                  child: Text(
-                    _error!,
-                    style: GoogleFonts.outfit(
-                      color: U.red,
-                      fontSize: 13,
-                      fontWeight: FontWeight.w500,
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 16),
-              ],
-              // Animated container for the button state
-              AnimatedContainer(
-                duration: const Duration(milliseconds: 300),
-                curve: Curves.easeOutCubic,
-                width: double.infinity,
-                height: 54,
-                decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(12),
-                  boxShadow: [
-                    BoxShadow(
-                      color: U.primary.withValues(alpha: 0.2),
-                      blurRadius: 16,
-                      offset: const Offset(0, 4),
-                    ),
-                  ],
-                ),
-                child: ElevatedButton(
-                  onPressed: _loading || !PlatformSupport.supportsGoogleSignIn
-                      ? null
-                      : _signIn,
-                  child: _loading
-                      ? SizedBox(
-                          width: 20,
-                          height: 20,
-                          child: CircularProgressIndicator(
-                            color: U.bg,
-                            strokeWidth: 2,
-                          ),
-                        )
-                      : Row(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            const _GoogleIcon(),
-                            const SizedBox(width: 12),
-                            Text(
-                              PlatformSupport.supportsGoogleSignIn
-                                  ? 'Continue with Google'
-                                  : 'Google sign-in unavailable',
-                            ),
-                          ],
-                        ),
-                ),
-              )
-                  .animate()
-                  .fadeIn(delay: 400.ms, duration: 600.ms, curve: Curves.easeOut)
-                  .slideY(begin: 0.15, end: 0, delay: 400.ms, duration: 600.ms, curve: Curves.easeOut),
-              const SizedBox(height: 24),
-              Center(
-                child: Text(
-                  '𝕀 ℕ 𝔽 𝔼 ℝ ℕ 𝕆',
-                  style: GoogleFonts.outfit(
-                    fontSize: 11,
-                    color: U.dim,
-                    letterSpacing: 0.5,
-                  ),
-                ),
-              )
-                  .animate()
-                  .fadeIn(delay: 600.ms, duration: 600.ms),
-              const Spacer(flex: 1),
-            ],
-          ),
-        ),
+        )
+            .animate()
+            .fadeIn(duration: 280.ms, curve: M3Motion.emphasizedDecelerate)
+            .scale(
+              begin: const Offset(0.94, 0.94),
+              end: const Offset(1.0, 1.0),
+              duration: 360.ms,
+              curve: M3Motion.expressiveCurve,
+            ),
       ),
     );
   }
 }
 
 class _PlatformSetupScreen extends StatelessWidget {
-  const _PlatformSetupScreen({required this.message});
+  const _PlatformSetupScreen({super.key, required this.message});
 
   final String message;
 
@@ -1755,78 +1703,4 @@ class _PlatformSetupScreen extends StatelessWidget {
       ),
     );
   }
-}
-
-class _GoogleIcon extends StatelessWidget {
-  const _GoogleIcon();
-  @override
-  Widget build(BuildContext context) {
-    return SizedBox(
-      width: 20,
-      height: 20,
-      child: CustomPaint(painter: _GoogleLogoPainter()),
-    );
-  }
-}
-
-class _GoogleLogoPainter extends CustomPainter {
-  @override
-  void paint(Canvas canvas, Size size) {
-    final s = size.width / 24.0; // scale factor from 24x24 viewBox
-
-    // Blue
-    final bluePath = Path()
-      ..moveTo(22.56 * s, 12.25 * s)
-      ..cubicTo(22.56 * s, 11.47 * s, 22.49 * s, 10.72 * s, 22.36 * s, 10.0 * s)
-      ..lineTo(12.0 * s, 10.0 * s)
-      ..lineTo(12.0 * s, 14.26 * s)
-      ..lineTo(17.92 * s, 14.26 * s)
-      ..cubicTo(17.66 * s, 15.63 * s, 16.88 * s, 16.79 * s, 15.71 * s, 17.57 * s)
-      ..lineTo(15.71 * s, 20.34 * s)
-      ..lineTo(19.28 * s, 20.34 * s)
-      ..cubicTo(21.36 * s, 18.42 * s, 22.56 * s, 15.6 * s, 22.56 * s, 12.25 * s)
-      ..close();
-    canvas.drawPath(bluePath, Paint()..color = const Color(0xFF4285F4));
-
-    // Green
-    final greenPath = Path()
-      ..moveTo(12.0 * s, 23.0 * s)
-      ..cubicTo(14.97 * s, 23.0 * s, 17.46 * s, 22.02 * s, 19.28 * s, 20.34 * s)
-      ..lineTo(15.71 * s, 17.57 * s)
-      ..cubicTo(14.73 * s, 18.23 * s, 13.48 * s, 18.63 * s, 12.0 * s, 18.63 * s)
-      ..cubicTo(9.14 * s, 18.63 * s, 6.71 * s, 16.69 * s, 5.84 * s, 14.09 * s)
-      ..lineTo(2.18 * s, 14.09 * s)
-      ..lineTo(2.18 * s, 16.94 * s)
-      ..cubicTo(3.99 * s, 20.53 * s, 7.7 * s, 23.0 * s, 12.0 * s, 23.0 * s)
-      ..close();
-    canvas.drawPath(greenPath, Paint()..color = const Color(0xFF34A853));
-
-    // Yellow
-    final yellowPath = Path()
-      ..moveTo(5.84 * s, 14.09 * s)
-      ..cubicTo(5.62 * s, 13.43 * s, 5.49 * s, 12.73 * s, 5.49 * s, 12.0 * s)
-      ..cubicTo(5.49 * s, 11.27 * s, 5.62 * s, 10.57 * s, 5.84 * s, 9.91 * s)
-      ..lineTo(5.84 * s, 7.06 * s)
-      ..lineTo(2.18 * s, 7.06 * s)
-      ..cubicTo(1.43 * s, 8.55 * s, 1.0 * s, 10.22 * s, 1.0 * s, 12.0 * s)
-      ..cubicTo(1.0 * s, 13.78 * s, 1.43 * s, 15.45 * s, 2.18 * s, 16.94 * s)
-      ..lineTo(5.84 * s, 14.09 * s)
-      ..close();
-    canvas.drawPath(yellowPath, Paint()..color = const Color(0xFFFBBC05));
-
-    // Red
-    final redPath = Path()
-      ..moveTo(12.0 * s, 5.38 * s)
-      ..cubicTo(13.62 * s, 5.38 * s, 15.06 * s, 5.94 * s, 16.21 * s, 7.02 * s)
-      ..lineTo(19.36 * s, 3.87 * s)
-      ..cubicTo(17.45 * s, 2.09 * s, 14.97 * s, 1.0 * s, 12.0 * s, 1.0 * s)
-      ..cubicTo(7.7 * s, 1.0 * s, 3.99 * s, 3.47 * s, 2.18 * s, 7.06 * s)
-      ..lineTo(5.84 * s, 9.91 * s)
-      ..cubicTo(6.71 * s, 7.31 * s, 9.14 * s, 5.38 * s, 12.0 * s, 5.38 * s)
-      ..close();
-    canvas.drawPath(redPath, Paint()..color = const Color(0xFFEA4335));
-  }
-
-  @override
-  bool shouldRepaint(_GoogleLogoPainter old) => false;
 }

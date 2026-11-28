@@ -1,26 +1,25 @@
-import 'dart:async';
-
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter_animate/flutter_animate.dart';
+import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
 
 import '../main.dart';
+import '../models/project_model.dart';
 import '../services/follow_service.dart';
 import '../services/people_interaction_service.dart';
+import '../services/project_service.dart';
+import '../services/role_service.dart';
+import '../theme/m3_expressive_theme.dart';
 import '../widgets/app_motion.dart';
+import '../widgets/report_user_sheet.dart';
 import '../widgets/social_badge.dart';
 import '../widgets/superuser_badge.dart';
-import '../widgets/thought_cloud_badge.dart';
-
-import '../models/project_model.dart';
-import '../services/project_service.dart';
-import 'project_detail_screen.dart';
-import 'create_project_screen.dart';
 import 'chat_screen.dart';
+import 'create_project_screen.dart';
 import 'followers_following_screen.dart';
+import 'project_detail_screen.dart';
 
 class UserProfileScreen extends StatefulWidget {
   const UserProfileScreen({
@@ -42,19 +41,40 @@ class UserProfileScreen extends StatefulWidget {
 
 class _UserProfileScreenState extends State<UserProfileScreen> {
   final FollowService _followService = FollowService();
-  final PeopleInteractionService _interactionService = PeopleInteractionService();
+  final PeopleInteractionService _interactionService =
+      PeopleInteractionService();
+  final ScrollController _scrollController = ScrollController();
 
   bool _actionLoading = false;
   bool _waving = false;
   bool _hasWavedRecently = false;
+  bool _showAppBarTitle = false;
 
   String get _currentUid => FirebaseAuth.instance.currentUser?.uid ?? '';
   bool get _isOwnProfile => _currentUid == widget.uid;
+  String get _avatarHeroTag =>
+      'public-profile-avatar-${widget.uid}-${identityHashCode(this)}';
 
   @override
   void initState() {
     super.initState();
     _checkWaveState();
+    _scrollController.addListener(_handleScroll);
+  }
+
+  @override
+  void dispose() {
+    _scrollController.removeListener(_handleScroll);
+    _scrollController.dispose();
+    super.dispose();
+  }
+
+  void _handleScroll() {
+    if (!_scrollController.hasClients) return;
+    final shouldShow = _scrollController.offset > 64;
+    if (shouldShow != _showAppBarTitle && mounted) {
+      setState(() => _showAppBarTitle = shouldShow);
+    }
   }
 
   Future<void> _checkWaveState() async {
@@ -67,38 +87,38 @@ class _UserProfileScreenState extends State<UserProfileScreen> {
     } catch (_) {}
   }
 
+  void _showSnack(String message, {bool isError = false}) {
+    if (!mounted) return;
+    final cs = Theme.of(context).colorScheme;
+    ScaffoldMessenger.of(context).hideCurrentSnackBar();
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        behavior: SnackBarBehavior.floating,
+        backgroundColor: isError ? cs.error : cs.surfaceContainerHighest,
+        elevation: 0,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+        content: Text(
+          message,
+          style: GoogleFonts.inter(
+            color: isError ? cs.onError : cs.onSurface,
+            fontSize: 13.5,
+            fontWeight: FontWeight.w500,
+          ),
+        ),
+        duration: const Duration(seconds: 2),
+      ),
+    );
+  }
+
   Future<void> _handleWave() async {
-    if (_isOwnProfile || _waving) return;
+    if (_isOwnProfile || _waving || _hasWavedRecently) return;
+    HapticFeedback.lightImpact();
     setState(() => _waving = true);
     try {
       final success = await _interactionService.sendWave(widget.uid);
       if (mounted && success) {
         setState(() => _hasWavedRecently = true);
-        ScaffoldMessenger.of(context).hideCurrentSnackBar();
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            behavior: SnackBarBehavior.floating,
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-            backgroundColor: U.peach,
-            content: Row(
-              children: [
-                const Text('👋', style: TextStyle(fontSize: 18)),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Text(
-                    'Waved at ${widget.displayName}!',
-                    style: GoogleFonts.outfit(
-                      color: Colors.white,
-                      fontWeight: FontWeight.w600,
-                      fontSize: 13.5,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-            duration: const Duration(seconds: 3),
-          ),
-        );
+        _showSnack('Waved at ${widget.displayName}');
       }
     } catch (e) {
       debugPrint('Error waving: $e');
@@ -107,176 +127,129 @@ class _UserProfileScreenState extends State<UserProfileScreen> {
     }
   }
 
+  Future<bool?> _showConfirmSheet({
+    required String title,
+    required String message,
+    required String cancelLabel,
+    required String confirmLabel,
+  }) {
+    final cs = Theme.of(context).colorScheme;
+    return showModalBottomSheet<bool>(
+      context: context,
+      backgroundColor: cs.surfaceContainer,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(24, 14, 24, 24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: 36,
+                height: 4,
+                decoration: BoxDecoration(
+                  color: cs.outlineVariant.withValues(alpha: 0.6),
+                  borderRadius: BorderRadius.circular(2),
+                ),
+              ),
+              const SizedBox(height: 20),
+              Text(
+                title,
+                textAlign: TextAlign.center,
+                style: GoogleFonts.inter(
+                  color: cs.onSurface,
+                  fontSize: 18,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: -0.3,
+                ),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                message,
+                textAlign: TextAlign.center,
+                style: GoogleFonts.inter(
+                  color: cs.onSurfaceVariant,
+                  fontSize: 13.5,
+                  height: 1.45,
+                ),
+              ),
+              const SizedBox(height: 24),
+              Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton(
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: cs.onSurface,
+                        side: BorderSide(
+                          color: cs.outlineVariant.withValues(alpha: 0.6),
+                        ),
+                        padding: const EdgeInsets.symmetric(vertical: 13),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: M3Shapes.fullRadius,
+                        ),
+                      ),
+                      onPressed: () => Navigator.pop(ctx, false),
+                      child: Text(
+                        cancelLabel,
+                        style: GoogleFonts.inter(
+                          fontWeight: FontWeight.w600,
+                          fontSize: 14,
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: FilledButton(
+                      style: FilledButton.styleFrom(
+                        backgroundColor: cs.error,
+                        foregroundColor: cs.onError,
+                        elevation: 0,
+                        padding: const EdgeInsets.symmetric(vertical: 13),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: M3Shapes.fullRadius,
+                        ),
+                      ),
+                      onPressed: () => Navigator.pop(ctx, true),
+                      child: Text(
+                        confirmLabel,
+                        style: GoogleFonts.inter(
+                          fontWeight: FontWeight.w600,
+                          fontSize: 14,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   Future<void> _handleLinkToggle(LinkStatus status, String displayName) async {
     if (_actionLoading) return;
 
     if (status == LinkStatus.linked) {
-      final confirm = await showModalBottomSheet<bool>(
-        context: context,
-        backgroundColor: U.card,
-        shape: const RoundedRectangleBorder(
-          borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-        ),
-        builder: (ctx) => SafeArea(
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(24, 20, 24, 20),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Container(
-                  width: 44,
-                  height: 4,
-                  decoration: BoxDecoration(
-                    color: U.border,
-                    borderRadius: BorderRadius.circular(2),
-                  ),
-                ),
-                const SizedBox(height: 20),
-                Text(
-                  'Unlink with $displayName?',
-                  style: GoogleFonts.outfit(
-                    color: U.text,
-                    fontSize: 18,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-                const SizedBox(height: 8),
-                Text(
-                  'Both of you will be unlinked and won\'t be able to direct message each other until linked again.',
-                  textAlign: TextAlign.center,
-                  style: GoogleFonts.outfit(color: U.sub, fontSize: 13, height: 1.4),
-                ),
-                const SizedBox(height: 24),
-                Row(
-                  children: [
-                    Expanded(
-                      child: OutlinedButton(
-                        style: OutlinedButton.styleFrom(
-                          foregroundColor: U.text,
-                          side: BorderSide(color: U.border),
-                          padding: const EdgeInsets.symmetric(vertical: 12),
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(14),
-                          ),
-                        ),
-                        onPressed: () => Navigator.pop(ctx, false),
-                        child: Text(
-                          'Cancel',
-                          style: GoogleFonts.outfit(fontWeight: FontWeight.w600),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: ElevatedButton(
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: U.red,
-                          foregroundColor: Colors.white,
-                          padding: const EdgeInsets.symmetric(vertical: 12),
-                          elevation: 0,
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(14),
-                          ),
-                        ),
-                        onPressed: () => Navigator.pop(ctx, true),
-                        child: Text(
-                          'Unlink',
-                          style: GoogleFonts.outfit(fontWeight: FontWeight.w700),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ],
-            ),
-          ),
-        ),
+      final confirm = await _showConfirmSheet(
+        title: 'Unlink with $displayName?',
+        message:
+            'Both of you will be unlinked and will not be able to direct message each other until linked again.',
+        cancelLabel: 'Cancel',
+        confirmLabel: 'Unlink',
       );
-
       if (confirm != true) return;
     } else if (status == LinkStatus.requested) {
-      final confirm = await showModalBottomSheet<bool>(
-        context: context,
-        backgroundColor: U.card,
-        shape: const RoundedRectangleBorder(
-          borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-        ),
-        builder: (ctx) => SafeArea(
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(24, 20, 24, 20),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Container(
-                  width: 44,
-                  height: 4,
-                  decoration: BoxDecoration(
-                    color: U.border,
-                    borderRadius: BorderRadius.circular(2),
-                  ),
-                ),
-                const SizedBox(height: 20),
-                Text(
-                  'Cancel Link Request?',
-                  style: GoogleFonts.outfit(
-                    color: U.text,
-                    fontSize: 18,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-                const SizedBox(height: 8),
-                Text(
-                  'Withdraw your link request to $displayName?',
-                  textAlign: TextAlign.center,
-                  style: GoogleFonts.outfit(color: U.sub, fontSize: 13, height: 1.4),
-                ),
-                const SizedBox(height: 24),
-                Row(
-                  children: [
-                    Expanded(
-                      child: OutlinedButton(
-                        style: OutlinedButton.styleFrom(
-                          foregroundColor: U.text,
-                          side: BorderSide(color: U.border),
-                          padding: const EdgeInsets.symmetric(vertical: 12),
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(14),
-                          ),
-                        ),
-                        onPressed: () => Navigator.pop(ctx, false),
-                        child: Text(
-                          'Keep',
-                          style: GoogleFonts.outfit(fontWeight: FontWeight.w600),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: ElevatedButton(
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: U.red,
-                          foregroundColor: Colors.white,
-                          padding: const EdgeInsets.symmetric(vertical: 12),
-                          elevation: 0,
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(14),
-                          ),
-                        ),
-                        onPressed: () => Navigator.pop(ctx, true),
-                        child: Text(
-                          'Cancel Request',
-                          style: GoogleFonts.outfit(fontWeight: FontWeight.w700),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ],
-            ),
-          ),
-        ),
+      final confirm = await _showConfirmSheet(
+        title: 'Cancel link request?',
+        message: 'Withdraw your link request to $displayName?',
+        cancelLabel: 'Keep',
+        confirmLabel: 'Cancel request',
       );
-
       if (confirm != true) return;
     }
 
@@ -284,72 +257,41 @@ class _UserProfileScreenState extends State<UserProfileScreen> {
     try {
       if (status == LinkStatus.linked) {
         await _followService.unlink(widget.uid);
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-            backgroundColor: U.card,
-            behavior: SnackBarBehavior.floating,
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-            content: Text('Unlinked from $displayName', style: GoogleFonts.outfit(color: U.text)),
-          ));
-        }
+        _showSnack('Unlinked from $displayName');
       } else if (status == LinkStatus.requested) {
         await _followService.cancelRequest(widget.uid);
+        _showSnack('Link request cancelled');
       } else if (status == LinkStatus.hasIncomingRequest) {
         await _followService.acceptIncomingFrom(widget.uid);
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-            backgroundColor: U.card,
-            behavior: SnackBarBehavior.floating,
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-            content: Text('Linked up with $displayName! 🔗', style: GoogleFonts.outfit(color: U.text)),
-          ));
-        }
+        _showSnack('Linked up with $displayName');
       } else {
         await _followService.sendLinkRequest(widget.uid);
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-            backgroundColor: U.card,
-            behavior: SnackBarBehavior.floating,
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-            content: Text('Link request sent to $displayName', style: GoogleFonts.outfit(color: U.text)),
-          ));
-        }
+        _showSnack('Link request sent to $displayName');
       }
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-          backgroundColor: U.red,
-          behavior: SnackBarBehavior.floating,
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-          content: Text('Action failed', style: GoogleFonts.outfit(color: Colors.white)),
-        ));
-      }
+    } catch (_) {
+      _showSnack('Action failed', isError: true);
     } finally {
       if (mounted) setState(() => _actionLoading = false);
     }
   }
 
-  Future<void> _openChat(Map<String, dynamic> userData) async {
+  Future<void> _openChat() async {
     final canChat = await _followService.canChat(_currentUid, widget.uid);
     if (!mounted) return;
     if (!canChat) {
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-        backgroundColor: U.card,
-        behavior: SnackBarBehavior.floating,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-        content: Text(
-          'You can only message students you are linked with.',
-          style: GoogleFonts.outfit(color: U.text, fontSize: 13),
-        ),
-      ));
+      _showSnack('You can only message students you are linked with.');
       return;
     }
-    Navigator.of(context).push(buildForwardRoute(ChatScreen(
-      otherUserId: widget.uid,
-      displayName: widget.displayName,
-      email: widget.email,
-      photoUrl: widget.photoUrl,
-    )));
+    Navigator.of(context).push(
+      buildForwardRoute(
+        ChatScreen(
+          otherUserId: widget.uid,
+          displayName: widget.displayName,
+          email: widget.email,
+          photoUrl: widget.photoUrl,
+        ),
+      ),
+    );
   }
 
   void _navigateToFollows(bool showFollowers, String name) {
@@ -378,9 +320,12 @@ class _UserProfileScreenState extends State<UserProfileScreen> {
             child: InteractiveViewer(
               minScale: 0.5,
               maxScale: 4.0,
-              child: CachedNetworkImage(
-                imageUrl: photoUrl,
-                fit: BoxFit.contain,
+              child: Hero(
+                tag: _avatarHeroTag,
+                child: CachedNetworkImage(
+                  imageUrl: photoUrl,
+                  fit: BoxFit.contain,
+                ),
               ),
             ),
           ),
@@ -389,10 +334,115 @@ class _UserProfileScreenState extends State<UserProfileScreen> {
     );
   }
 
+  String _resolveUniversity(Map<String, dynamic> userData) {
+    final direct =
+        (userData['universityName'] ?? userData['university'] ?? '')
+            .toString()
+            .trim();
+    if (direct.isNotEmpty) return direct;
+
+    final uniId = (userData['selectedUniversityId'] ?? '').toString().trim();
+    if (uniId.isNotEmpty) {
+      if (uniId.toLowerCase() == U.cachedUniversityId.toLowerCase() &&
+          U.cachedUniversityName.isNotEmpty) {
+        return U.cachedUniversityName;
+      }
+      return uniId.toUpperCase();
+    }
+
+    final isCurrentUser =
+        widget.uid == FirebaseAuth.instance.currentUser?.uid;
+    if (isCurrentUser && U.cachedUniversityName.isNotEmpty) {
+      return U.cachedUniversityName;
+    }
+    return '';
+  }
+
+  List<_SocialLinkEntry> _resolveSocialLinks(Map<String, dynamic> userData) {
+    final entries = <_SocialLinkEntry>[];
+
+    final instagramRaw = (userData['instagramId'] ?? '').toString();
+    final instagramClean = _sanitizeInstagramHandle(instagramRaw);
+    if (instagramClean.isNotEmpty) {
+      entries.add(
+        _SocialLinkEntry(
+          icon: const RealInstagramIcon(size: 17),
+          displayHandle: '@$instagramClean',
+          onTap: () => InstagramBadge.launchInstagramProfile(instagramClean),
+        ),
+      );
+    }
+
+    final githubClean = GithubBadge.sanitizeHandle(
+      (userData['githubId'] ?? userData['githubUsername'] ?? '').toString(),
+    );
+    if (githubClean.isNotEmpty) {
+      entries.add(
+        _SocialLinkEntry(
+          icon: const RealGithubIcon(size: 17),
+          displayHandle: '@$githubClean',
+          onTap: () => GithubBadge.launchGithubProfile(githubClean),
+        ),
+      );
+    }
+
+    final discordClean = DiscordBadge.sanitizeHandle(
+      (userData['discordId'] ?? userData['discordUsername'] ?? '').toString(),
+    );
+    if (discordClean.isNotEmpty) {
+      final isUrl = discordClean.startsWith('http://') ||
+          discordClean.startsWith('https://') ||
+          discordClean.startsWith('discord.gg/') ||
+          discordClean.startsWith('discord.com/') ||
+          RegExp(r'^\d{17,20}$').hasMatch(discordClean);
+      entries.add(
+        _SocialLinkEntry(
+          icon: const RealDiscordIcon(size: 17),
+          displayHandle:
+              discordClean.contains('#') || isUrl ? discordClean : '@$discordClean',
+          onTap: () => DiscordBadge.launchDiscordProfile(discordClean, context),
+        ),
+      );
+    }
+
+    final letterboxdClean = LetterboxdBadge.sanitizeHandle(
+      (userData['letterboxdId'] ?? userData['letterboxdUsername'] ?? '')
+          .toString(),
+    );
+    if (letterboxdClean.isNotEmpty) {
+      final isShortUrl = letterboxdClean.toLowerCase().startsWith('boxd.it/');
+      entries.add(
+        _SocialLinkEntry(
+          icon: const RealLetterboxdIcon(size: 17),
+          displayHandle: isShortUrl ? letterboxdClean : '@$letterboxdClean',
+          onTap: () => LetterboxdBadge.launchLetterboxdProfile(letterboxdClean),
+        ),
+      );
+    }
+
+    return entries;
+  }
+
+  static String _sanitizeInstagramHandle(String raw) {
+    var clean = raw.trim();
+    if (clean.startsWith('@')) clean = clean.substring(1).trim();
+    clean = clean.replaceFirst(
+      RegExp(r'^https?://(www\.)?instagram\.com/', caseSensitive: false),
+      '',
+    );
+    clean = clean.replaceFirst(
+      RegExp(r'^(www\.)?instagram\.com/', caseSensitive: false),
+      '',
+    );
+    return clean.replaceAll('/', '').trim();
+  }
+
   @override
   Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+
     return Scaffold(
-      backgroundColor: U.bg,
+      backgroundColor: cs.surfaceContainerLowest,
       body: StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
         stream: FirebaseFirestore.instance
             .collection('users')
@@ -405,475 +455,269 @@ class _UserProfileScreenState extends State<UserProfileScreen> {
           );
           final photoUrl = (userData['photoUrl'] ?? widget.photoUrl)?.toString();
           final bio = (userData['bio'] ?? '').toString().trim();
-
-          // Resolve university name cleanly
-          String university = (userData['universityName'] ?? userData['university'] ?? '').toString().trim();
-          if (university.isEmpty) {
-            final uniId = (userData['selectedUniversityId'] ?? '').toString().trim();
-            if (uniId.isNotEmpty) {
-              if (uniId.toLowerCase() == U.cachedUniversityId.toLowerCase() && U.cachedUniversityName.isNotEmpty) {
-                university = U.cachedUniversityName;
-              } else {
-                university = uniId.toUpperCase();
-              }
-            }
-          }
-          if (university.isEmpty && U.cachedUniversityName.isNotEmpty) {
-            university = U.cachedUniversityName;
-          }
-
-          final branch = (userData['branch'] ?? userData['department'] ?? '').toString().trim();
-          final rollNumber = (userData['rollNumber'] ?? userData['rollNo'] ?? '').toString().trim();
-          final showRollNumber = (userData['showRollNumberOnProfile'] as bool?) ?? true;
-
-          final instagramId = (userData['instagramId'] ?? '').toString().trim();
-          final githubId = (userData['githubId'] ?? userData['githubUsername'] ?? '').toString().trim();
-          final discordId = (userData['discordId'] ?? userData['discordUsername'] ?? '').toString().trim();
-          final isSuperuser = userData['role'] == 'superuser';
+          final websiteUrl = WebsiteBadge.sanitizeUrl(
+            (userData['website'] ?? userData['websiteUrl'] ?? '').toString(),
+          );
+          final university = _resolveUniversity(userData);
+          final branch =
+              (userData['branch'] ?? userData['department'] ?? '')
+                  .toString()
+                  .trim();
+          final rollNumber =
+              (userData['rollNumber'] ?? userData['rollNo'] ?? '')
+                  .toString()
+                  .trim();
+          final showRollNumber =
+              (userData['showRollNumberOnProfile'] as bool?) ?? true;
+          final userRole = RoleService.parseRoleFromUserData(userData);
           final wavesCount = (userData['wavesReceivedCount'] as num?)?.toInt() ?? 0;
 
-          // Parse campus vibe if active
-          CampusVibe? vibe;
-          if (userData['vibe'] != null) {
-            final parsed = CampusVibe.fromMap(widget.uid, userData);
-            if ((parsed.text.isNotEmpty || (parsed.mediaUrl != null && parsed.mediaUrl!.isNotEmpty)) &&
-                !parsed.isExpired) {
-              vibe = parsed;
+          // Joined date:
+          // - Own profile → always use Firebase Auth metadata (ground truth)
+          // - Other users → read from Firestore createdAt Timestamp
+          DateTime? joinedDate;
+          if (_isOwnProfile) {
+            joinedDate = FirebaseAuth.instance.currentUser?.metadata.creationTime;
+          } else {
+            final createdAtRaw = userData['createdAt'];
+            if (createdAtRaw is Timestamp) {
+              joinedDate = createdAtRaw.toDate();
             }
           }
 
-          final hasSocialLinks = instagramId.isNotEmpty || githubId.isNotEmpty || discordId.isNotEmpty;
-
+          final showRollRow =
+              rollNumber.isNotEmpty && (_isOwnProfile || showRollNumber);
+          final rollDisplay = _isOwnProfile && !showRollNumber
+              ? '$rollNumber (Hidden)'
+              : rollNumber;
+          final socialLinks = _resolveSocialLinks(userData);
 
           return CustomScrollView(
+            controller: _scrollController,
             physics: const BouncingScrollPhysics(),
             slivers: [
-              // ── Top App Bar ─────────────────────────────────────────
+              // ── Minimal Transparent AppBar ──
               SliverAppBar(
-                backgroundColor: U.bg,
+                backgroundColor: cs.surfaceContainerLowest,
                 elevation: 0,
+                scrolledUnderElevation: 0,
                 surfaceTintColor: Colors.transparent,
                 pinned: true,
-                leading: Padding(
-                  padding: const EdgeInsets.all(8.0),
-                  child: Material(
-                    color: U.surface.withValues(alpha: 0.8),
-                    shape: const CircleBorder(),
-                    child: InkWell(
-                      customBorder: const CircleBorder(),
-                      onTap: () => Navigator.pop(context),
-                      child: Icon(
-                        Icons.arrow_back_ios_new_rounded,
-                        color: U.text,
-                        size: 18,
-                      ),
+                leading: IconButton(
+                  onPressed: () => Navigator.pop(context),
+                  icon: const Icon(Icons.arrow_back_rounded),
+                  color: cs.onSurface,
+                ),
+                title: AnimatedOpacity(
+                  opacity: _showAppBarTitle ? 1.0 : 0.0,
+                  duration: const Duration(milliseconds: 180),
+                  curve: Curves.easeOut,
+                  child: Text(
+                    displayName,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: GoogleFonts.inter(
+                      color: cs.onSurface,
+                      fontSize: 17,
+                      fontWeight: FontWeight.w600,
+                      letterSpacing: -0.3,
                     ),
                   ),
                 ),
-              ),
-
-              // ── Main Centered Body ──────────────────────────────────
-              SliverToBoxAdapter(
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(24, 12, 24, 80),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.center,
-                    children: [
-                      // ── 1. Centered Hero Avatar & Thought Cloud ─────
-                      Center(
-                        child: Stack(
-                          clipBehavior: Clip.none,
-                          alignment: Alignment.center,
-                          children: [
-                            Container(
-                              padding: const EdgeInsets.all(3),
-                              decoration: BoxDecoration(
-                                shape: BoxShape.circle,
-                                border: Border.all(
-                                  color: U.primary.withValues(alpha: 0.35),
-                                  width: 2.0,
-                                ),
-                              ),
-                              child: GestureDetector(
-                                onTap: () {
-                                  if (photoUrl != null && photoUrl.isNotEmpty) {
-                                    _openPhotoViewer(photoUrl);
-                                  }
-                                },
-                                child: CircleAvatar(
-                                  radius: 52,
-                                  backgroundColor: U.primary.withValues(alpha: 0.08),
-                                  backgroundImage: photoUrl != null && photoUrl.isNotEmpty
-                                      ? CachedNetworkImageProvider(photoUrl)
-                                      : null,
-                                  child: photoUrl == null || photoUrl.isEmpty
-                                      ? Text(
-                                          displayName.isEmpty ? 'U' : displayName[0].toUpperCase(),
-                                          style: GoogleFonts.outfit(
-                                            color: U.primary,
-                                            fontSize: 38,
-                                            fontWeight: FontWeight.w800,
-                                          ),
-                                        )
-                                      : null,
-                                ),
-                              ),
-                            ),
-
-                            // Active Vibe Thought Cloud
-                            if (vibe != null)
-                              Positioned(
-                                top: -6,
-                                right: -8,
-                                child: ThoughtCloudBadge(
-                                  vibe: vibe,
-                                  avatarRadius: 52,
-                                ),
-                              ),
-                          ],
-                        ),
-                      ).animate().scale(
-                            duration: 320.ms,
-                            curve: Curves.easeOutBack,
-                            begin: const Offset(0.85, 0.85),
+                centerTitle: false,
+                actions: [
+                  if (_isOwnProfile)
+                    Padding(
+                      padding: const EdgeInsets.only(right: 16),
+                      child: Center(
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 5,
                           ),
-
-                      const SizedBox(height: 16),
-
-                      // ── 2. Centered Name & Verification ──────────────
-                      Row(
-                        mainAxisSize: MainAxisSize.min,
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          Flexible(
-                            child: Text(
-                              displayName,
-                              textAlign: TextAlign.center,
-                              maxLines: 2,
-                              overflow: TextOverflow.ellipsis,
-                              style: GoogleFonts.outfit(
-                                color: U.text,
-                                fontSize: 24,
-                                fontWeight: FontWeight.w800,
-                                letterSpacing: -0.3,
-                              ),
-                            ),
-                          ),
-                          if (isSuperuser) ...[
-                            const SizedBox(width: 6),
-                            const SuperUserBadge(size: 19),
-                          ],
-                        ],
-                      ).animate().fadeIn(duration: 250.ms).slideY(begin: 0.1, end: 0),
-
-                      // ── 3. Academic Subtitle (plain text, no pills) ───
-                      if (university.isNotEmpty || branch.isNotEmpty) ...[
-                        const SizedBox(height: 6),
-                        Text(
-                          [
-                            if (branch.isNotEmpty) branch,
-                            if (university.isNotEmpty) university,
-                          ].join(' · '),
-                          textAlign: TextAlign.center,
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                          style: GoogleFonts.outfit(
-                            color: U.sub,
-                            fontSize: 13,
-                            fontWeight: FontWeight.w500,
-                          ),
-                        ),
-                      ],
-
-                      // ── 4. Bio (plain text, no card) ──────────────────
-                      if (bio.isNotEmpty) ...[
-                        const SizedBox(height: 14),
-                        ConstrainedBox(
-                          constraints: const BoxConstraints(maxWidth: 360),
-                          child: Text(
-                            bio,
-                            textAlign: TextAlign.center,
-                            style: GoogleFonts.outfit(
-                              color: U.text.withValues(alpha: 0.75),
-                              fontSize: 13.5,
-                              height: 1.5,
-                              fontWeight: FontWeight.w400,
-                            ),
-                          ),
-                        ),
-                      ],
-
-                      const SizedBox(height: 22),
-
-                      // ── 5. Action Hub (Link, Message, Wave) ──────────
-                      if (!_isOwnProfile)
-                        StreamBuilder<LinkStatus>(
-                          stream: _followService.linkStatusStream(_currentUid, widget.uid),
-                          builder: (context, statusSnap) {
-                            final status = statusSnap.data ?? LinkStatus.notLinked;
-
-                            return StreamBuilder<bool>(
-                              stream: _followService.canChatStream(_currentUid, widget.uid),
-                              builder: (context, chatSnap) {
-                                final canChat = chatSnap.data ?? false;
-
-                                return Container(
-                                  constraints: const BoxConstraints(maxWidth: 440),
-                                  child: Row(
-                                    children: [
-                                      // Main Link Toggle Button
-                                      Expanded(
-                                        flex: 5,
-                                        child: _LinkActionButton(
-                                          status: status,
-                                          loading: _actionLoading,
-                                          onPressed: () => _handleLinkToggle(status, displayName),
-                                        ),
-                                      ),
-
-                                      // Direct Message (available if linked / canChat)
-                                      if (canChat) ...[
-                                        const SizedBox(width: 8),
-                                        Expanded(
-                                          flex: 4,
-                                          child: _MessageActionButton(
-                                            onPressed: () => _openChat(userData),
-                                          ),
-                                        ),
-                                      ],
-
-                                      // Friendly Wave Button
-                                      const SizedBox(width: 8),
-                                      _WaveActionButton(
-                                        hasWaved: _hasWavedRecently,
-                                        loading: _waving,
-                                        onWave: _handleWave,
-                                      ),
-                                    ],
-                                  ),
-                                );
-                              },
-                            );
-                          },
-                        )
-                      else
-                        Container(
-                          constraints: const BoxConstraints(maxWidth: 440),
-                          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
                           decoration: BoxDecoration(
-                            color: U.primary.withValues(alpha: 0.08),
-                            borderRadius: BorderRadius.circular(14),
+                            color: cs.surfaceContainer,
+                            borderRadius: M3Shapes.fullRadius,
                           ),
                           child: Row(
-                            mainAxisAlignment: MainAxisAlignment.center,
+                            mainAxisSize: MainAxisSize.min,
                             children: [
-                              Icon(Icons.visibility_outlined, size: 16, color: U.primary),
-                              const SizedBox(width: 8),
+                              Icon(
+                                Icons.visibility_outlined,
+                                size: 13,
+                                color: cs.onSurfaceVariant,
+                              ),
+                              const SizedBox(width: 5),
                               Text(
-                                'This is how other students see your profile',
-                                style: GoogleFonts.outfit(
-                                  color: U.primary,
-                                  fontSize: 12.5,
-                                  fontWeight: FontWeight.w600,
+                                'Preview',
+                                style: GoogleFonts.inter(
+                                  color: cs.onSurfaceVariant,
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w500,
                                 ),
                               ),
                             ],
                           ),
                         ),
-
-                      // ── 6. Community Stats (inline, no card) ──────────
-                      const SizedBox(height: 24),
-                      StreamBuilder<int>(
-                        stream: _followService.linksCountStream(widget.uid),
-                        builder: (context, linksSnap) {
-                          final linksCount = linksSnap.data ?? 0;
-
-                          return Row(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: [
-                              _InlineStat(
-                                count: linksCount,
-                                label: 'Links',
-                                onTap: () => _navigateToFollows(true, displayName),
-                              ),
-                              Padding(
-                                padding: const EdgeInsets.symmetric(horizontal: 24),
-                                child: Container(
-                                  width: 1,
-                                  height: 28,
-                                  color: U.border.withValues(alpha: 0.5),
-                                ),
-                              ),
-                              _InlineStat(
-                                count: wavesCount,
-                                label: 'Waves',
-                              ),
-                            ],
-                          );
-                        },
                       ),
-
-                      // ── Thin separator ──
-                      Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 24),
-                        child: Divider(height: 1, thickness: 0.5, color: U.border.withValues(alpha: 0.4)),
+                    )
+                  else
+                    IconButton(
+                      onPressed: () => showReportUserSheet(
+                        context,
+                        reportedUid: widget.uid,
+                        reportedName: displayName,
+                        reportedEmail:
+                            (userData['email'] ?? widget.email).toString(),
+                        reportedRollNumber: rollNumber,
+                        reportedUniversityId: (userData['selectedUniversityId'] ??
+                                userData['universityId'] ??
+                                university)
+                            .toString(),
+                        reportedPhotoUrl: photoUrl,
                       ),
+                      tooltip: 'Report user',
+                      icon: Icon(
+                        Icons.flag_outlined,
+                        size: 20,
+                        color: cs.onSurfaceVariant.withValues(alpha: 0.72),
+                      ),
+                    ),
+                ],
+              ),
 
-                      // ── 7. Academic Identity (flat rows, no card) ─────
-                      if (branch.isNotEmpty || (rollNumber.isNotEmpty && (_isOwnProfile || showRollNumber))) ...[
-                        _FlatInfoRow(
-                          icon: Icons.school_outlined,
-                          label: 'Branch',
-                          value: branch,
-                        ),
-                        if (rollNumber.isNotEmpty && (_isOwnProfile || showRollNumber))
-                          _FlatInfoRow(
-                            icon: Icons.numbers_rounded,
-                            label: 'Roll Number',
-                            value: _isOwnProfile && !showRollNumber
-                                ? '$rollNumber (Hidden)'
-                                : rollNumber,
+              SliverToBoxAdapter(
+                child: Center(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 560),
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(24, 10, 24, 56),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          // ── 1. Open Editorial Identity Header ──
+                          _ProfileIdentityHeader(
+                            displayName: displayName,
+                            userRole: userRole,
+                            branch: branch,
+                            university: university,
+                            photoUrl: photoUrl,
+                            heroTag: _avatarHeroTag,
+                            onAvatarTap: photoUrl != null && photoUrl.isNotEmpty
+                                ? () => _openPhotoViewer(photoUrl)
+                                : null,
                           ),
-                        const SizedBox(height: 8),
-                      ],
 
-                      // ── 7.8. Projects Showcase Section ──
-                      _UserProjectsProfileSection(userId: widget.uid, isOwnProfile: _isOwnProfile),
-
-                      // ── 8. Active Campus Vibe (accent left-border strip) ──
-                      if (vibe != null) ...[
-                        const SizedBox(height: 20),
-                        Container(
-                          constraints: const BoxConstraints(maxWidth: 440),
-                          width: double.infinity,
-                          padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
-                          decoration: BoxDecoration(
-                            border: Border(
-                              left: BorderSide(
-                                color: U.primary.withValues(alpha: 0.6),
-                                width: 3,
+                          // ── 2. Bio ──
+                          if (bio.isNotEmpty) ...[
+                            const SizedBox(height: 16),
+                            Text(
+                              bio,
+                              style: GoogleFonts.inter(
+                                color: cs.onSurface.withValues(alpha: 0.88),
+                                fontSize: 15,
+                                fontWeight: FontWeight.w400,
+                                height: 1.5,
                               ),
                             ),
+                          ],
+
+                          // ── 2.5 Personal Website (right under bio) ──
+                          if (websiteUrl.isNotEmpty) ...[
+                            SizedBox(height: bio.isNotEmpty ? 8 : 14),
+                            WebsiteInlineLink(url: websiteUrl),
+                          ],
+
+                          // ── 3. Quiet Stats & Campus Metadata ──
+                          const SizedBox(height: 16),
+                          StreamBuilder<int>(
+                            stream: _followService.linksCountStream(widget.uid),
+                            builder: (context, linksSnap) {
+                              final linksCount = linksSnap.data ?? 0;
+                              return _ProfileMetaLines(
+                                linksCount: linksCount,
+                                wavesCount: wavesCount,
+                                onLinksTap: () =>
+                                    _navigateToFollows(true, displayName),
+                                rollNumber: showRollRow ? rollDisplay : '',
+                                joinedDate: joinedDate,
+                              );
+                            },
                           ),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Row(
-                                children: [
-                                  Text(vibe.emoji, style: const TextStyle(fontSize: 18)),
-                                  const SizedBox(width: 8),
-                                  Text(
-                                    'CAMPUS VIBE',
-                                    style: GoogleFonts.outfit(
-                                      color: U.sub,
-                                      fontSize: 10.5,
-                                      fontWeight: FontWeight.w700,
-                                      letterSpacing: 1.1,
-                                    ),
-                                  ),
-                                  const Spacer(),
-                                  Container(
-                                    width: 6,
-                                    height: 6,
-                                    decoration: BoxDecoration(
-                                      shape: BoxShape.circle,
-                                      color: U.teal,
-                                    ),
-                                  ),
-                                  const SizedBox(width: 4),
-                                  Text(
-                                    'Live',
-                                    style: GoogleFonts.outfit(
-                                      color: U.teal,
-                                      fontSize: 10.5,
-                                      fontWeight: FontWeight.w700,
-                                    ),
-                                  ),
-                                ],
+
+                          // ── 4. Action Pills ──
+                          if (!_isOwnProfile) ...[
+                            const SizedBox(height: 20),
+                            StreamBuilder<LinkStatus>(
+                              stream: _followService.linkStatusStream(
+                                _currentUid,
+                                widget.uid,
                               ),
-                              if (vibe.text.isNotEmpty) ...[
-                                const SizedBox(height: 10),
-                                Text(
-                                  '"${vibe.text}"',
-                                  style: GoogleFonts.outfit(
-                                    color: U.text,
-                                    fontSize: 14,
-                                    fontWeight: FontWeight.w600,
-                                    height: 1.4,
+                              builder: (context, statusSnap) {
+                                final status =
+                                    statusSnap.data ?? LinkStatus.notLinked;
+                                return StreamBuilder<bool>(
+                                  stream: _followService.canChatStream(
+                                    _currentUid,
+                                    widget.uid,
                                   ),
-                                ),
-                              ],
-                              if (vibe.location != null || vibe.statusTag != null) ...[
-                                const SizedBox(height: 8),
-                                Wrap(
-                                  spacing: 10,
-                                  runSpacing: 6,
-                                  children: [
-                                    if (vibe.location != null)
-                                      Row(
-                                        mainAxisSize: MainAxisSize.min,
-                                        children: [
-                                          Icon(Icons.place_outlined, size: 12, color: U.sub),
-                                          const SizedBox(width: 3),
-                                          Text(
-                                            vibe.location!,
-                                            style: GoogleFonts.outfit(
-                                              color: U.sub,
-                                              fontSize: 11.5,
-                                              fontWeight: FontWeight.w500,
+                                  builder: (context, chatSnap) {
+                                    final canChat = chatSnap.data ?? false;
+                                    return Row(
+                                      children: [
+                                        Expanded(
+                                          child: _LinkActionButton(
+                                            status: status,
+                                            loading: _actionLoading,
+                                            onPressed: () => _handleLinkToggle(
+                                              status,
+                                              displayName,
+                                            ),
+                                          ),
+                                        ),
+                                        if (canChat) ...[
+                                          const SizedBox(width: 8),
+                                          Expanded(
+                                            child: _MessageActionButton(
+                                              onPressed: _openChat,
                                             ),
                                           ),
                                         ],
-                                      ),
-                                    if (vibe.statusTag != null)
-                                      Text(
-                                        vibe.statusTag!,
-                                        style: GoogleFonts.outfit(
-                                          color: U.sub,
-                                          fontSize: 11.5,
-                                          fontWeight: FontWeight.w500,
+                                        const SizedBox(width: 8),
+                                        _WaveActionButton(
+                                          hasWaved: _hasWavedRecently,
+                                          loading: _waving,
+                                          onWave: _handleWave,
                                         ),
-                                      ),
-                                  ],
-                                ),
-                              ],
-                            ],
-                          ),
-                        ),
-                      ],
-
-                      // ── 9. Social Badges (flat, no card) ──────────────
-                      if (hasSocialLinks) ...[
-                        const SizedBox(height: 20),
-                        Align(
-                          alignment: Alignment.centerLeft,
-                          child: Padding(
-                            padding: const EdgeInsets.only(bottom: 10),
-                            child: Text(
-                              'SOCIALS',
-                              style: GoogleFonts.outfit(
-                                color: U.dim,
-                                fontSize: 10.5,
-                                fontWeight: FontWeight.w700,
-                                letterSpacing: 1.1,
-                              ),
+                                      ],
+                                    );
+                                  },
+                                );
+                              },
                             ),
-                          ),
-                        ),
-                        Wrap(
-                          spacing: 8,
-                          runSpacing: 8,
-                          children: [
-                            if (instagramId.isNotEmpty)
-                              InstagramBadge(handle: instagramId),
-                            if (githubId.isNotEmpty)
-                              GithubBadge(handle: githubId),
-                            if (discordId.isNotEmpty)
-                              DiscordBadge(handle: discordId),
                           ],
-                        ),
-                      ],
-                    ],
+
+                          // ── 5. Quiet Social Handles (no boxes/borders) ──
+                          if (socialLinks.isNotEmpty) ...[
+                            const SizedBox(height: 26),
+                            Divider(
+                              height: 1,
+                              thickness: 0.6,
+                              color: cs.outlineVariant.withValues(alpha: 0.35),
+                            ),
+                            const SizedBox(height: 20),
+                            _ProfileSocialLinks(entries: socialLinks),
+                          ],
+
+                          // ── 6. Open Projects Section ──
+                          _UserProjectsProfileSection(
+                            userId: widget.uid,
+                            isOwnProfile: _isOwnProfile,
+                            showTopDivider: socialLinks.isEmpty,
+                          ),
+                        ],
+                      ),
+                    ),
                   ),
                 ),
               ),
@@ -885,49 +729,235 @@ class _UserProfileScreenState extends State<UserProfileScreen> {
   }
 }
 
-// ─── Sub-widgets ─────────────────────────────────────────────────────────────
+// ─── Profile Header & Metadata Widgets ───────────────────────────────────────
 
-/// Inline stat — just a number + label, no card
-class _InlineStat extends StatelessWidget {
-  final int count;
-  final String label;
-  final VoidCallback? onTap;
-
-  const _InlineStat({
-    required this.count,
-    required this.label,
-    this.onTap,
+class _ProfileIdentityHeader extends StatelessWidget {
+  const _ProfileIdentityHeader({
+    required this.displayName,
+    required this.userRole,
+    required this.branch,
+    required this.university,
+    required this.photoUrl,
+    required this.heroTag,
+    required this.onAvatarTap,
   });
 
-  String _fmt(int n) {
+  final String displayName;
+  final AppUserRole userRole;
+  final String branch;
+  final String university;
+  final String? photoUrl;
+  final String heroTag;
+  final VoidCallback? onAvatarTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final hasPhoto = photoUrl != null && photoUrl!.isNotEmpty;
+    final subtitleParts = <String>[
+      if (branch.isNotEmpty) branch,
+      if (university.isNotEmpty) university,
+    ];
+
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Expanded(
+          child: Padding(
+            padding: const EdgeInsets.only(top: 2),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.center,
+                  children: [
+                    Flexible(
+                      child: Text(
+                        displayName,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: GoogleFonts.inter(
+                          color: cs.onSurface,
+                          fontSize: 26,
+                          fontWeight: FontWeight.w700,
+                          letterSpacing: -0.7,
+                          height: 1.15,
+                        ),
+                      ),
+                    ),
+                    if (userRole != AppUserRole.user) ...[
+                      const SizedBox(width: 6),
+                      RoleBadge(role: userRole, size: 18),
+                    ],
+                  ],
+                ),
+                if (subtitleParts.isNotEmpty) ...[
+                  const SizedBox(height: 6),
+                  Text(
+                    subtitleParts.join(' · '),
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: GoogleFonts.inter(
+                      color: cs.onSurfaceVariant,
+                      fontSize: 14,
+                      fontWeight: FontWeight.w400,
+                      height: 1.38,
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(width: 18),
+        GestureDetector(
+          onTap: onAvatarTap,
+          child: Hero(
+            tag: heroTag,
+            child: CircleAvatar(
+              radius: 36,
+              backgroundColor: cs.primaryContainer,
+              backgroundImage:
+                  hasPhoto ? CachedNetworkImageProvider(photoUrl!) : null,
+              child: !hasPhoto
+                  ? Text(
+                      displayName.trim().isEmpty
+                          ? 'U'
+                          : displayName.trim()[0].toUpperCase(),
+                      style: GoogleFonts.inter(
+                        color: cs.onPrimaryContainer,
+                        fontSize: 25,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    )
+                  : null,
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _ProfileMetaLines extends StatelessWidget {
+  const _ProfileMetaLines({
+    required this.linksCount,
+    required this.wavesCount,
+    required this.onLinksTap,
+    required this.rollNumber,
+    required this.joinedDate,
+  });
+
+  final int linksCount;
+  final int wavesCount;
+  final VoidCallback onLinksTap;
+  final String rollNumber;
+  final DateTime? joinedDate;
+
+  String _formatCount(int n) {
     if (n >= 1000000) return '${(n / 1000000).toStringAsFixed(1)}M';
     if (n >= 1000) return '${(n / 1000).toStringAsFixed(1)}K';
     return '$n';
   }
 
+  String _formatJoined(DateTime dt) {
+    const months = [
+      'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+      'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+    ];
+    return 'Joined ${months[dt.month - 1]} ${dt.year}';
+  }
+
   @override
   Widget build(BuildContext context) {
-    return GestureDetector(
-      onTap: onTap,
-      behavior: HitTestBehavior.opaque,
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
+    final cs = Theme.of(context).colorScheme;
+    final muted = cs.onSurfaceVariant;
+    final dotColor = cs.onSurfaceVariant.withValues(alpha: 0.45);
+    final secondaryMeta = <String>[
+      if (rollNumber.isNotEmpty) rollNumber,
+      if (joinedDate != null) _formatJoined(joinedDate!),
+    ];
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Wrap(
+          crossAxisAlignment: WrapCrossAlignment.center,
+          spacing: 8,
+          runSpacing: 4,
+          children: [
+            InkWell(
+              onTap: onLinksTap,
+              borderRadius: BorderRadius.circular(6),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 2),
+                child: _InlineStatText(
+                  count: _formatCount(linksCount),
+                  label: linksCount == 1 ? 'link' : 'links',
+                ),
+              ),
+            ),
+            Text(
+              '·',
+              style: GoogleFonts.inter(
+                color: dotColor,
+                fontSize: 14,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 2),
+              child: _InlineStatText(
+                count: _formatCount(wavesCount),
+                label: wavesCount == 1 ? 'wave' : 'waves',
+              ),
+            ),
+          ],
+        ),
+        if (secondaryMeta.isNotEmpty) ...[
+          const SizedBox(height: 4),
           Text(
-            _fmt(count),
-            style: GoogleFonts.outfit(
-              color: U.text,
-              fontSize: 22,
-              fontWeight: FontWeight.w800,
+            secondaryMeta.join(' · '),
+            style: GoogleFonts.inter(
+              color: muted.withValues(alpha: 0.72),
+              fontSize: 12.5,
+              fontWeight: FontWeight.w400,
+              fontFeatures: const [FontFeature.tabularFigures()],
             ),
           ),
-          const SizedBox(height: 2),
-          Text(
-            label,
-            style: GoogleFonts.outfit(
-              color: U.sub,
-              fontSize: 12,
-              fontWeight: FontWeight.w500,
+        ],
+      ],
+    );
+  }
+}
+
+class _InlineStatText extends StatelessWidget {
+  const _InlineStatText({required this.count, required this.label});
+
+  final String count;
+  final String label;
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    return Text.rich(
+      TextSpan(
+        children: [
+          TextSpan(
+            text: count,
+            style: GoogleFonts.inter(
+              color: cs.onSurface,
+              fontSize: 13.5,
+              fontWeight: FontWeight.w600,
+              fontFeatures: const [FontFeature.tabularFigures()],
+            ),
+          ),
+          TextSpan(
+            text: ' $label',
+            style: GoogleFonts.inter(
+              color: cs.onSurfaceVariant,
+              fontSize: 13.5,
+              fontWeight: FontWeight.w400,
             ),
           ),
         ],
@@ -936,59 +966,73 @@ class _InlineStat extends StatelessWidget {
   }
 }
 
-/// Flat label → value row with hairline divider below
-class _FlatInfoRow extends StatelessWidget {
-  final IconData icon;
-  final String label;
-  final String value;
+// ─── Plain Social Links ──────────────────────────────────────────────────────
 
-  const _FlatInfoRow({
+class _SocialLinkEntry {
+  const _SocialLinkEntry({
     required this.icon,
-    required this.label,
-    required this.value,
+    required this.displayHandle,
+    required this.onTap,
   });
+
+  final Widget icon;
+  final String displayHandle;
+  final VoidCallback onTap;
+}
+
+class _ProfileSocialLinks extends StatelessWidget {
+  const _ProfileSocialLinks({required this.entries});
+
+  final List<_SocialLinkEntry> entries;
 
   @override
   Widget build(BuildContext context) {
-    return Column(
+    final cs = Theme.of(context).colorScheme;
+
+    return Wrap(
+      spacing: 16,
+      runSpacing: 10,
       children: [
-        Padding(
-          padding: const EdgeInsets.symmetric(vertical: 12),
-          child: Row(
-            children: [
-              Icon(icon, size: 18, color: U.sub),
-              const SizedBox(width: 12),
-              Text(
-                label,
-                style: GoogleFonts.outfit(
-                  color: U.sub,
-                  fontSize: 13,
-                  fontWeight: FontWeight.w500,
+        for (final entry in entries)
+          Material(
+            color: Colors.transparent,
+            child: InkWell(
+              onTap: entry.onTap,
+              borderRadius: BorderRadius.circular(10),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 4,
+                  vertical: 4,
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    entry.icon,
+                    const SizedBox(width: 7),
+                    Flexible(
+                      child: Text(
+                        entry.displayHandle,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: GoogleFonts.inter(
+                          color: cs.onSurface,
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w500,
+                          letterSpacing: -0.1,
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
               ),
-              const Spacer(),
-              Flexible(
-                child: Text(
-                  value,
-                  textAlign: TextAlign.end,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: GoogleFonts.outfit(
-                    color: U.text,
-                    fontSize: 13.5,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-              ),
-            ],
+            ),
           ),
-        ),
-        Divider(height: 1, thickness: 0.4, color: U.border.withValues(alpha: 0.3)),
       ],
     );
   }
 }
 
+// ─── Action Buttons ──────────────────────────────────────────────────────────
 
 class _LinkActionButton extends StatelessWidget {
   const _LinkActionButton({
@@ -1003,94 +1047,98 @@ class _LinkActionButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    String label;
-    IconData icon;
-    Color bg;
-    Color fg;
-    bool outlined = false;
+    final cs = Theme.of(context).colorScheme;
+    final String label;
+    final IconData icon;
+    final bool isPrimaryFilled;
 
     switch (status) {
       case LinkStatus.notLinked:
         label = 'Link Up';
         icon = Icons.link_rounded;
-        bg = U.primary;
-        fg = U.getContrastColor(U.primary);
+        isPrimaryFilled = true;
         break;
       case LinkStatus.requested:
         label = 'Requested';
         icon = Icons.schedule_rounded;
-        bg = U.card;
-        fg = U.sub;
-        outlined = true;
+        isPrimaryFilled = false;
         break;
       case LinkStatus.hasIncomingRequest:
         label = 'Accept Link';
         icon = Icons.check_rounded;
-        bg = U.primary;
-        fg = U.getContrastColor(U.primary);
+        isPrimaryFilled = true;
         break;
       case LinkStatus.linked:
         label = 'Linked';
-        icon = Icons.link_rounded;
-        bg = U.card;
-        fg = U.text;
-        outlined = true;
+        icon = Icons.check_rounded;
+        isPrimaryFilled = false;
         break;
     }
 
+    final Color fg = isPrimaryFilled
+        ? cs.onPrimary
+        : (status == LinkStatus.requested ? cs.onSurfaceVariant : cs.onSurface);
+
     if (loading) {
       return Container(
-        height: 42,
+        height: 40,
         decoration: BoxDecoration(
-          color: U.card,
-          borderRadius: BorderRadius.circular(14),
-          border: Border.all(color: U.border),
+          borderRadius: M3Shapes.fullRadius,
+          border: Border.all(
+            color: cs.outlineVariant.withValues(alpha: 0.5),
+            width: 0.9,
+          ),
         ),
         child: Center(
           child: SizedBox(
-            width: 16,
-            height: 16,
+            width: 15,
+            height: 15,
             child: CircularProgressIndicator(
               strokeWidth: 2,
-              color: U.primary,
+              color: cs.primary,
             ),
           ),
         ),
       );
     }
 
-    return Material(
-      color: Colors.transparent,
-      child: InkWell(
-        onTap: onPressed,
-        borderRadius: BorderRadius.circular(14),
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 200),
-          height: 42,
-          decoration: BoxDecoration(
-            color: outlined ? U.card : bg,
-            borderRadius: BorderRadius.circular(14),
-            border: Border.all(
-              color: outlined ? U.border : Colors.transparent,
-              width: 0.9,
-            ),
-          ),
-          child: Center(
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(icon, size: 16, color: fg),
-                const SizedBox(width: 6),
-                Text(
+    return M3Pressable(
+      onTap: onPressed,
+      scaleFactor: 0.97,
+      borderRadius: M3Shapes.fullRadius,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 180),
+        height: 40,
+        padding: const EdgeInsets.symmetric(horizontal: 14),
+        decoration: BoxDecoration(
+          color: isPrimaryFilled ? cs.primary : Colors.transparent,
+          borderRadius: M3Shapes.fullRadius,
+          border: isPrimaryFilled
+              ? null
+              : Border.all(
+                  color: cs.outlineVariant.withValues(alpha: 0.65),
+                  width: 0.9,
+                ),
+        ),
+        child: Center(
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(icon, size: 15, color: fg),
+              const SizedBox(width: 6),
+              Flexible(
+                child: Text(
                   label,
-                  style: GoogleFonts.outfit(
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: GoogleFonts.inter(
                     color: fg,
                     fontSize: 13.5,
-                    fontWeight: FontWeight.w700,
+                    fontWeight: FontWeight.w600,
                   ),
                 ),
-              ],
-            ),
+              ),
+            ],
           ),
         ),
       ),
@@ -1104,34 +1152,45 @@ class _MessageActionButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Material(
-      color: Colors.transparent,
-      child: InkWell(
-        onTap: onPressed,
-        borderRadius: BorderRadius.circular(14),
-        child: Container(
-          height: 42,
-          decoration: BoxDecoration(
-            color: U.card,
-            borderRadius: BorderRadius.circular(14),
-            border: Border.all(color: U.border, width: 0.9),
+    final cs = Theme.of(context).colorScheme;
+    return M3Pressable(
+      onTap: onPressed,
+      scaleFactor: 0.97,
+      borderRadius: M3Shapes.fullRadius,
+      child: Container(
+        height: 40,
+        padding: const EdgeInsets.symmetric(horizontal: 14),
+        decoration: BoxDecoration(
+          color: Colors.transparent,
+          borderRadius: M3Shapes.fullRadius,
+          border: Border.all(
+            color: cs.outlineVariant.withValues(alpha: 0.65),
+            width: 0.9,
           ),
-          child: Center(
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(Icons.chat_bubble_outline_rounded, size: 15, color: U.text),
-                const SizedBox(width: 6),
-                Text(
+        ),
+        child: Center(
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                Icons.chat_bubble_outline_rounded,
+                size: 14,
+                color: cs.onSurface,
+              ),
+              const SizedBox(width: 6),
+              Flexible(
+                child: Text(
                   'Message',
-                  style: GoogleFonts.outfit(
-                    color: U.text,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: GoogleFonts.inter(
+                    color: cs.onSurface,
                     fontSize: 13.5,
-                    fontWeight: FontWeight.w700,
+                    fontWeight: FontWeight.w600,
                   ),
                 ),
-              ],
-            ),
+              ),
+            ],
           ),
         ),
       ),
@@ -1152,362 +1211,336 @@ class _WaveActionButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Material(
-      color: Colors.transparent,
-      child: InkWell(
-        onTap: hasWaved ? null : onWave,
-        borderRadius: BorderRadius.circular(14),
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 220),
-          height: 42,
-          padding: const EdgeInsets.symmetric(horizontal: 14),
-          decoration: BoxDecoration(
-            color: hasWaved ? U.peach.withValues(alpha: 0.12) : U.card,
-            borderRadius: BorderRadius.circular(14),
-            border: Border.all(
-              color: hasWaved ? U.peach.withValues(alpha: 0.4) : U.border,
-              width: 0.9,
-            ),
-          ),
-          child: Center(
-            child: loading
-                ? SizedBox(
-                    width: 15,
-                    height: 15,
-                    child: CircularProgressIndicator(strokeWidth: 2, color: U.peach),
-                  )
-                : Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      const Text('👋', style: TextStyle(fontSize: 15)),
-                      const SizedBox(width: 5),
-                      Text(
-                        hasWaved ? 'Waved' : 'Wave',
-                        style: GoogleFonts.outfit(
-                          color: hasWaved ? U.peach : U.text,
-                          fontSize: 13,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                    ],
+    final cs = Theme.of(context).colorScheme;
+    final fg = hasWaved ? cs.onPrimaryContainer : cs.onSurface;
+
+    return M3Pressable(
+      onTap: hasWaved ? null : onWave,
+      scaleFactor: 0.96,
+      borderRadius: M3Shapes.fullRadius,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 200),
+        height: 40,
+        padding: const EdgeInsets.symmetric(horizontal: 14),
+        decoration: BoxDecoration(
+          color: hasWaved ? cs.primaryContainer : Colors.transparent,
+          borderRadius: M3Shapes.fullRadius,
+          border: hasWaved
+              ? null
+              : Border.all(
+                  color: cs.outlineVariant.withValues(alpha: 0.65),
+                  width: 0.9,
+                ),
+        ),
+        child: Center(
+          child: loading
+              ? SizedBox(
+                  width: 14,
+                  height: 14,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    color: cs.primary,
                   ),
-          ),
+                )
+              : Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      hasWaved
+                          ? Icons.waving_hand_rounded
+                          : Icons.waving_hand_outlined,
+                      size: 15,
+                      color: fg,
+                    ),
+                    const SizedBox(width: 5),
+                    Text(
+                      hasWaved ? 'Waved' : 'Wave',
+                      style: GoogleFonts.inter(
+                        color: fg,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ],
+                ),
         ),
       ),
     );
   }
 }
 
+// ─── Open Projects Showcase Section ──────────────────────────────────────────
 
-/// Profile Section displaying projects authored or contributed to by this user.
-class _UserProjectsProfileSection extends StatefulWidget {
-  final String userId;
-  final bool isOwnProfile;
-
+class _UserProjectsProfileSection extends StatelessWidget {
   const _UserProjectsProfileSection({
     required this.userId,
-    this.isOwnProfile = false,
+    required this.isOwnProfile,
+    required this.showTopDivider,
   });
 
-  @override
-  State<_UserProjectsProfileSection> createState() => _UserProjectsProfileSectionState();
-}
-
-class _UserProjectsProfileSectionState extends State<_UserProjectsProfileSection> {
-  late bool _isExpanded;
-
-  @override
-  void initState() {
-    super.initState();
-    _isExpanded = !widget.isOwnProfile;
-  }
+  final String userId;
+  final bool isOwnProfile;
+  final bool showTopDivider;
 
   @override
   Widget build(BuildContext context) {
-    if (widget.userId.isEmpty) return const SizedBox.shrink();
+    if (userId.isEmpty) return const SizedBox.shrink();
+    final cs = Theme.of(context).colorScheme;
 
     return StreamBuilder<List<ProjectModel>>(
-      stream: ProjectService().getUserProjectsStream(widget.userId),
+      stream: ProjectService().getUserProjectsStream(userId),
       builder: (context, snapshot) {
         final projects = snapshot.data ?? [];
 
-        if (projects.isEmpty && !widget.isOwnProfile) {
+        if (projects.isEmpty && !isOwnProfile) {
           return const SizedBox.shrink();
         }
 
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            // ── Section header — flat, no card ──
-            GestureDetector(
-              onTap: () => setState(() => _isExpanded = !_isExpanded),
-              behavior: HitTestBehavior.opaque,
-              child: Padding(
-                padding: const EdgeInsets.symmetric(vertical: 8),
-                child: Row(
-                  children: [
-                    Icon(Icons.rocket_launch_rounded, color: U.dim, size: 16),
-                    const SizedBox(width: 8),
-                    Text(
-                      'PROJECTS',
-                      style: GoogleFonts.outfit(
-                        fontSize: 10.5,
-                        fontWeight: FontWeight.w700,
-                        letterSpacing: 1.1,
-                        color: U.dim,
+            const SizedBox(height: 24),
+            if (showTopDivider) ...[
+              Divider(
+                height: 1,
+                thickness: 0.6,
+                color: cs.outlineVariant.withValues(alpha: 0.35),
+              ),
+              const SizedBox(height: 22),
+            ],
+            Row(
+              children: [
+                Text(
+                  'Projects',
+                  style: GoogleFonts.inter(
+                    color: cs.onSurfaceVariant,
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                    letterSpacing: 0.1,
+                  ),
+                ),
+                if (projects.isNotEmpty) ...[
+                  const SizedBox(width: 6),
+                  Text(
+                    '${projects.length}',
+                    style: GoogleFonts.inter(
+                      color: cs.onSurfaceVariant.withValues(alpha: 0.6),
+                      fontSize: 13,
+                      fontWeight: FontWeight.w500,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
+                  ),
+                ],
+                const Spacer(),
+                if (isOwnProfile)
+                  InkWell(
+                    onTap: () {
+                      Navigator.of(context).push(
+                        MaterialPageRoute(
+                          builder: (_) => const CreateProjectScreen(),
+                        ),
+                      );
+                    },
+                    borderRadius: BorderRadius.circular(8),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 6,
+                        vertical: 4,
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(Icons.add_rounded, size: 15, color: cs.primary),
+                          const SizedBox(width: 3),
+                          Text(
+                            'Add',
+                            style: GoogleFonts.inter(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w600,
+                              color: cs.primary,
+                            ),
+                          ),
+                        ],
                       ),
                     ),
-                    if (projects.isNotEmpty) ...[
-                      const SizedBox(width: 6),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            if (projects.isEmpty)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 16),
+                child: Text(
+                  'No projects showcased yet.',
+                  style: GoogleFonts.inter(
+                    fontSize: 13.5,
+                    color: cs.onSurfaceVariant.withValues(alpha: 0.75),
+                  ),
+                ),
+              )
+            else
+              Column(
+                children: [
+                  for (int i = 0; i < projects.length; i++) ...[
+                    _ProjectRow(
+                      project: projects[i],
+                      profileUserId: userId,
+                    ),
+                    if (i < projects.length - 1)
+                      Divider(
+                        height: 1,
+                        thickness: 0.6,
+                        color: cs.outlineVariant.withValues(alpha: 0.22),
+                      ),
+                  ],
+                ],
+              ),
+          ],
+        );
+      },
+    );
+  }
+}
+
+class _ProjectRow extends StatelessWidget {
+  const _ProjectRow({
+    required this.project,
+    required this.profileUserId,
+  });
+
+  final ProjectModel project;
+  final String profileUserId;
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final isOwner = project.ownerId == profileUserId;
+    final role = isOwner
+        ? 'Owner'
+        : (project.contributors
+                .firstWhere(
+                  (c) => c.userId == profileUserId,
+                  orElse: () => ProjectContributor(
+                    userId: profileUserId,
+                    name: '',
+                    role: 'Contributor',
+                  ),
+                )
+                .role ??
+            'Contributor');
+
+    final metaParts = <String>[
+      project.category.label,
+      role,
+      if (project.likesCount > 0)
+        '${project.likesCount} ${project.likesCount == 1 ? 'like' : 'likes'}',
+    ];
+
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: () {
+          Navigator.of(context).push(
+            MaterialPageRoute(
+              builder: (_) => ProjectDetailScreen(
+                projectId: project.id,
+                initialProject: project,
+              ),
+            ),
+          );
+        },
+        borderRadius: BorderRadius.circular(14),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 13, horizontal: 2),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              ClipRRect(
+                borderRadius: BorderRadius.circular(12),
+                child: Container(
+                  width: 50,
+                  height: 50,
+                  color: cs.surfaceContainer,
+                  child: project.coverImage.isNotEmpty
+                      ? CachedNetworkImage(
+                          imageUrl: project.coverImage,
+                          fit: BoxFit.cover,
+                          placeholder: (context, url) => Center(
+                            child: SizedBox(
+                              width: 14,
+                              height: 14,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 1.5,
+                                color: cs.primary,
+                              ),
+                            ),
+                          ),
+                          errorWidget: (context, url, error) => Icon(
+                            Icons.code_rounded,
+                            color: cs.onSurfaceVariant,
+                            size: 20,
+                          ),
+                        )
+                      : Icon(
+                          Icons.layers_outlined,
+                          color: cs.onSurfaceVariant,
+                          size: 20,
+                        ),
+                ),
+              ),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      project.title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: GoogleFonts.inter(
+                        fontSize: 15,
+                        fontWeight: FontWeight.w600,
+                        color: cs.onSurface,
+                        letterSpacing: -0.2,
+                      ),
+                    ),
+                    if (project.tagline.isNotEmpty) ...[
+                      const SizedBox(height: 2),
                       Text(
-                        '${projects.length}',
-                        style: GoogleFonts.outfit(
-                          fontSize: 10.5,
-                          fontWeight: FontWeight.w800,
-                          color: U.sub,
+                        project.tagline,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: GoogleFonts.inter(
+                          fontSize: 13,
+                          color: cs.onSurfaceVariant,
                         ),
                       ),
                     ],
-                    const Spacer(),
-                    if (widget.isOwnProfile)
-                      GestureDetector(
-                        onTap: () {
-                          Navigator.of(context).push(
-                            MaterialPageRoute(builder: (_) => const CreateProjectScreen()),
-                          );
-                        },
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(Icons.add_rounded, size: 14, color: U.primary),
-                            const SizedBox(width: 2),
-                            Text(
-                              'Add',
-                              style: GoogleFonts.outfit(
-                                fontSize: 11.5,
-                                fontWeight: FontWeight.w700,
-                                color: U.primary,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    const SizedBox(width: 8),
-                    AnimatedRotation(
-                      turns: _isExpanded ? 0.5 : 0,
-                      duration: const Duration(milliseconds: 200),
-                      child: Icon(
-                        Icons.keyboard_arrow_down_rounded,
-                        color: U.dim,
-                        size: 20,
+                    const SizedBox(height: 3),
+                    Text(
+                      metaParts.join(' · '),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: GoogleFonts.inter(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w400,
+                        color: cs.onSurfaceVariant.withValues(alpha: 0.72),
+                        fontFeatures: const [FontFeature.tabularFigures()],
                       ),
                     ),
                   ],
                 ),
               ),
-            ),
-
-            // ── Content ──
-            AnimatedCrossFade(
-              firstChild: const SizedBox.shrink(),
-              secondChild: Padding(
-                padding: const EdgeInsets.only(top: 4),
-                child: projects.isEmpty
-                    ? Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 16),
-                        child: Center(
-                          child: Text(
-                            'No projects showcased yet',
-                            style: GoogleFonts.outfit(
-                              fontSize: 13,
-                              color: U.sub,
-                              fontWeight: FontWeight.w500,
-                            ),
-                          ),
-                        ),
-                      )
-                    : Column(
-                        children: [
-                          for (int i = 0; i < projects.length; i++) ...[
-                            _buildProjectItem(projects[i]),
-                            if (i < projects.length - 1)
-                              Divider(
-                                height: 1,
-                                thickness: 0.4,
-                                color: U.border.withValues(alpha: 0.3),
-                              ),
-                          ],
-                        ],
-                      ),
+              const SizedBox(width: 8),
+              Icon(
+                Icons.chevron_right_rounded,
+                size: 18,
+                color: cs.onSurfaceVariant.withValues(alpha: 0.45),
               ),
-              crossFadeState: _isExpanded
-                  ? CrossFadeState.showSecond
-                  : CrossFadeState.showFirst,
-              duration: const Duration(milliseconds: 200),
-            ),
-          ],
-        );
-      },
-    );
-  }
-
-  Widget _buildProjectItem(ProjectModel p) {
-    final isOwner = p.ownerId == widget.userId;
-    final role = isOwner
-        ? 'Owner'
-        : (p.contributors.firstWhere(
-            (c) => c.userId == widget.userId,
-            orElse: () => ProjectContributor(
-              userId: widget.userId,
-              name: '',
-              role: 'Contributor',
-            ),
-          ).role ?? 'Contributor');
-
-    return M3Pressable(
-      onTap: () {
-        Navigator.of(context).push(
-          MaterialPageRoute(
-            builder: (_) => ProjectDetailScreen(projectId: p.id, initialProject: p),
+            ],
           ),
-        );
-      },
-      scaleFactor: 0.98,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 14),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            // Cover thumbnail
-            ClipRRect(
-              borderRadius: BorderRadius.circular(10),
-              child: Container(
-                width: 52,
-                height: 52,
-                color: U.primary.withValues(alpha: 0.06),
-                child: p.coverImage.isNotEmpty
-                    ? CachedNetworkImage(
-                        imageUrl: p.coverImage,
-                        fit: BoxFit.cover,
-                        placeholder: (context, url) => Center(
-                          child: SizedBox(
-                            width: 14,
-                            height: 14,
-                            child: CircularProgressIndicator(
-                              strokeWidth: 1.5,
-                              color: U.primary,
-                            ),
-                          ),
-                        ),
-                        errorWidget: (context, url, error) =>
-                            Icon(Icons.code_rounded, color: U.sub, size: 22),
-                      )
-                    : Icon(Icons.palette_outlined, color: U.sub, size: 22),
-              ),
-            ),
-            const SizedBox(width: 14),
-
-            // Text content
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  // Title
-                  Text(
-                    p.title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: GoogleFonts.outfit(
-                      fontSize: 14.5,
-                      fontWeight: FontWeight.w700,
-                      color: U.text,
-                    ),
-                  ),
-
-                  // Tagline
-                  if (p.tagline.isNotEmpty) ...[
-                    const SizedBox(height: 2),
-                    Text(
-                      p.tagline,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: GoogleFonts.outfit(
-                        fontSize: 12,
-                        color: U.sub,
-                        fontWeight: FontWeight.w400,
-                        height: 1.3,
-                      ),
-                    ),
-                  ],
-
-                  const SizedBox(height: 6),
-
-                  // Metadata row: category · role · likes
-                  Row(
-                    children: [
-                      // Category
-                      Text(
-                        p.category.label,
-                        style: GoogleFonts.outfit(
-                          fontSize: 10.5,
-                          fontWeight: FontWeight.w600,
-                          color: U.primary,
-                        ),
-                      ),
-                      Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 6),
-                        child: Text(
-                          '·',
-                          style: TextStyle(color: U.dim, fontSize: 10),
-                        ),
-                      ),
-                      // Role
-                      Text(
-                        role,
-                        style: GoogleFonts.outfit(
-                          fontSize: 10.5,
-                          fontWeight: FontWeight.w600,
-                          color: isOwner ? U.text : U.sub,
-                        ),
-                      ),
-                      if (p.likesCount > 0) ...[
-                        Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 6),
-                          child: Text(
-                            '·',
-                            style: TextStyle(color: U.dim, fontSize: 10),
-                          ),
-                        ),
-                        Icon(Icons.favorite_rounded, size: 11, color: U.red),
-                        const SizedBox(width: 3),
-                        Text(
-                          '${p.likesCount}',
-                          style: GoogleFonts.outfit(
-                            fontSize: 10.5,
-                            color: U.sub,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ],
-                    ],
-                  ),
-                ],
-              ),
-            ),
-
-            // Chevron
-            Padding(
-              padding: const EdgeInsets.only(top: 4),
-              child: Icon(
-                Icons.arrow_forward_ios_rounded,
-                size: 11,
-                color: U.dim,
-              ),
-            ),
-          ],
         ),
       ),
     );
   }
 }
-

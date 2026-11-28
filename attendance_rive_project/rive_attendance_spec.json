@@ -1,0 +1,142 @@
+{
+  "name": "Utopia Attendance Rive Project",
+  "version": "1.0.0",
+  "generator": "Utopia Design Labs",
+  "description": "Interactive minimal Rive UI animation system for Utopia Student Attendance Screen",
+  "targetPlatform": ["Flutter", "Web", "iOS", "Android"],
+  "artboards": [
+    {
+      "name": "AttendanceHeroVessel",
+      "width": 380,
+      "height": 280,
+      "backgroundColor": "transparent",
+      "description": "Minimal organic liquid glass vessel visualizing aggregate attendance with fluid dynamics, reactive color states, and threshold meniscus.",
+      "stateMachine": {
+        "name": "SM_AttendanceHero",
+        "inputs": [
+          { "name": "AttendancePct", "type": "Number", "default": 78.4, "range": [0, 100], "description": "Current overall attendance percentage" },
+          { "name": "TargetPct", "type": "Number", "default": 75.0, "range": [50, 90], "description": "University target threshold (default 75%, relaxed 65%)" },
+          { "name": "TiltX", "type": "Number", "default": 0.0, "range": [-1.0, 1.0], "description": "Device gyroscope tilt or cursor drag X for fluid slosh" },
+          { "name": "TiltY", "type": "Number", "default": 0.0, "range": [-1.0, 1.0], "description": "Device gyroscope tilt or cursor drag Y" },
+          { "name": "IsSyncing", "type": "Boolean", "default": false, "description": "True when pulling live attendance from college portal" },
+          { "name": "PortalDown", "type": "Boolean", "default": false, "description": "True when college portal is unreachable" },
+          { "name": "IsHovered", "type": "Boolean", "default": false, "description": "User is hovering over the hero card" },
+          { "name": "TriggerTap", "type": "Trigger", "description": "Fires ripple burst and haptic feedback" }
+        ],
+        "layers": [
+          {
+            "name": "AmbientGlowLayer",
+            "states": [
+              { "name": "SafeGlow", "color": "#10B981", "opacity": 0.22, "blur": 48 },
+              { "name": "WarningGlow", "color": "#F59E0B", "opacity": 0.26, "blur": 52 },
+              { "name": "CriticalGlow", "color": "#EF4444", "opacity": 0.32, "blur": 60 }
+            ],
+            "transitions": [
+              { "from": "SafeGlow", "to": "WarningGlow", "condition": "AttendancePct < TargetPct && AttendancePct >= 65" },
+              { "from": "WarningGlow", "to": "CriticalGlow", "condition": "AttendancePct < 65" },
+              { "from": "CriticalGlow", "to": "SafeGlow", "condition": "AttendancePct >= TargetPct" }
+            ]
+          },
+          {
+            "name": "FluidSurfacePhysicsLayer",
+            "states": [
+              { "name": "CalmWave", "amplitude": 6.0, "frequency": 0.035, "phaseSpeed": 1.4 },
+              { "name": "SloshTurbulent", "amplitude": 18.0, "frequency": 0.05, "phaseSpeed": 3.8 },
+              { "name": "SyncVortex", "amplitude": 12.0, "frequency": 0.08, "phaseSpeed": 5.2 }
+            ],
+            "transitions": [
+              { "from": "CalmWave", "to": "SloshTurbulent", "condition": "Math.abs(TiltX) > 0.25" },
+              { "from": "SloshTurbulent", "to": "CalmWave", "condition": "Math.abs(TiltX) <= 0.25", "exitTime": 450 },
+              { "from": "Any", "to": "SyncVortex", "condition": "IsSyncing == true" }
+            ]
+          },
+          {
+            "name": "TargetThresholdLayer",
+            "description": "Renders glowing dotted meniscus line at Y = TargetPct height with safe/danger indicator",
+            "states": [
+              { "name": "ThresholdVisible", "lineDash": [4, 4], "strokeWidth": 1.5, "opacity": 0.6 }
+            ]
+          },
+          {
+            "name": "ExpressiveGlyphLayer",
+            "description": "Micro mascot / status glyph that smiles when safe, blinks cautiously when near target, sweats when critical",
+            "states": [
+              { "name": "ZenHappy", "animation": "mascot_zen_float" },
+              { "name": "AttentiveBlink", "animation": "mascot_blink_cautious" },
+              { "name": "AlertSweat", "animation": "mascot_alarm_pulse" }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "WhatIfSimulatorDial",
+      "width": 380,
+      "height": 220,
+      "backgroundColor": "transparent",
+      "description": "Tactile dynamic simulator widget where students scrub simulated bunks or attends to preview resulting percentage in real-time.",
+      "stateMachine": {
+        "name": "SM_WhatIfDial",
+        "inputs": [
+          { "name": "BunkCount", "type": "Number", "default": 0, "range": [0, 30] },
+          { "name": "AttendCount", "type": "Number", "default": 0, "range": [0, 30] },
+          { "name": "BasePercentage", "type": "Number", "default": 78.4 },
+          { "name": "TargetPercentage", "type": "Number", "default": 75.0 },
+          { "name": "ScrubActive", "type": "Boolean", "default": false },
+          { "name": "ResetTrigger", "type": "Trigger" }
+        ],
+        "layers": [
+          {
+            "name": "ProjectionArcLayer",
+            "states": [
+              { "name": "NeutralArc", "arcSweep": "base" },
+              { "name": "PositiveDeltaArc", "arcColor": "#10B981", "glow": true },
+              { "name": "NegativeDeltaArc", "arcColor": "#EF4444", "glow": true }
+            ]
+          },
+          {
+            "name": "DynamicSpringThumb",
+            "states": [
+              { "name": "IdleThumb", "scale": 1.0 },
+              { "name": "PressedThumb", "scale": 1.25, "elasticSpring": true }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "SubjectAttendanceCard",
+      "width": 360,
+      "height": 96,
+      "backgroundColor": "transparent",
+      "description": "Individual subject tile with circular mini-radial meter, recovery badge, and micro-interaction on tap.",
+      "stateMachine": {
+        "name": "SM_SubjectCard",
+        "inputs": [
+          { "name": "Percentage", "type": "Number", "default": 84.0 },
+          { "name": "Attended", "type": "Number", "default": 21 },
+          { "name": "TotalHeld", "type": "Number", "default": 25 },
+          { "name": "IsTargetReached", "type": "Boolean", "default": true },
+          { "name": "IsHovered", "type": "Boolean", "default": false },
+          { "name": "TapTrigger", "type": "Trigger" }
+        ]
+      }
+    },
+    {
+      "name": "LiquidDockNavBar",
+      "width": 320,
+      "height": 64,
+      "backgroundColor": "transparent",
+      "description": "Tactile floating M3 Expressive dock with fluid magnetic squircle indicator.",
+      "stateMachine": {
+        "name": "SM_LiquidDock",
+        "inputs": [
+          { "name": "ActiveTab", "type": "Number", "default": 0, "range": [0, 2] },
+          { "name": "Tab0Trigger", "type": "Trigger" },
+          { "name": "Tab1Trigger", "type": "Trigger" },
+          { "name": "Tab2Trigger", "type": "Trigger" }
+        ]
+      }
+    }
+  ]
+}

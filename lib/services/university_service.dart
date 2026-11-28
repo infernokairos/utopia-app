@@ -147,16 +147,16 @@ class UniversityService {
     }, SetOptions(merge: true));
 
     await CacheService().saveAppSetting('cached_university_id', cleanId);
-    U.cachedUniversityId = cleanId;
-
     if (cleanName.isNotEmpty) {
       await CacheService().saveAppSetting('cached_university_name', cleanName);
-      U.cachedUniversityName = cleanName;
     }
+    U.setCachedUniversity(
+      cleanId,
+      cleanName.isNotEmpty ? cleanName : U.cachedUniversityName,
+    );
   }
 
-  /// Clear the user's selected university in Firestore and local cache,
-  /// causing the app to fall back to the university selection screen.
+  /// Clear the user's selected university in Firestore and local cache.
   Future<void> clearUserSelectedUniversity(String uid) async {
     try {
       await _firestore.collection('users').doc(uid).update({
@@ -176,7 +176,6 @@ class UniversityService {
 
     await CacheService().saveAppSetting('cached_university_id', '');
     await CacheService().saveAppSetting('cached_university_name', '');
-    U.cachedUniversityId = '';
-    U.cachedUniversityName = '';
+    U.clearCachedUniversity();
   }
 }

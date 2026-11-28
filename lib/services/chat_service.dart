@@ -174,12 +174,40 @@ class ChatService {
     }
   }
 
+  String _buildPreviewText({
+    required String text,
+    String? mediaUrl,
+    String? mediaType,
+    String? fileName,
+  }) {
+    final trimmed = text.trim();
+    final isMedia = mediaUrl != null && mediaUrl.isNotEmpty;
+    if (!isMedia) return trimmed;
+
+    switch (mediaType) {
+      case 'gif':
+        return '👾 GIF';
+      case 'sticker':
+        return '🎨 Sticker';
+      case 'image':
+        return trimmed.isNotEmpty ? '📷 $trimmed' : '📷 Photo';
+      case 'file':
+        final cleanName = (fileName ?? '').trim();
+        return cleanName.isNotEmpty ? '📎 $cleanName' : '📎 File';
+      default:
+        return trimmed.isNotEmpty ? trimmed : 'Media';
+    }
+  }
+
   Future<void> sendMessage({
     required String otherUserId,
     required String text,
     Map<String, dynamic>? replyTo,
     String? mediaUrl,
     String? mediaType,
+    String? fileName,
+    int? fileSizeBytes,
+    String? fileSizeLabel,
   }) async {
     final user = FirebaseAuth.instance.currentUser;
     final trimmed = text.trim();
@@ -192,9 +220,12 @@ class ChatService {
     final chatRef = _firestore.collection('chats').doc(chatId);
     final messageRef = chatRef.collection('messages').doc();
     final sentAt = Timestamp.now();
-    final previewText = isMedia
-        ? (mediaType == 'gif' ? '👾 GIF' : (mediaType == 'sticker' ? '🎨 Sticker' : 'Media'))
-        : trimmed;
+    final previewText = _buildPreviewText(
+      text: trimmed,
+      mediaUrl: mediaUrl,
+      mediaType: mediaType,
+      fileName: fileName,
+    );
 
     try {
       final batch = _firestore.batch();
@@ -207,6 +238,19 @@ class ChatService {
       if (isMedia) {
         messageData['mediaUrl'] = mediaUrl;
         messageData['mediaType'] = mediaType ?? 'gif';
+        if (trimmed.isNotEmpty &&
+            (mediaType == 'image' || mediaType == 'file')) {
+          messageData['caption'] = trimmed;
+        }
+      }
+      if (fileName != null && fileName.isNotEmpty) {
+        messageData['fileName'] = fileName;
+      }
+      if (fileSizeBytes != null) {
+        messageData['fileSizeBytes'] = fileSizeBytes;
+      }
+      if (fileSizeLabel != null && fileSizeLabel.isNotEmpty) {
+        messageData['fileSizeLabel'] = fileSizeLabel;
       }
       if (replyTo != null) {
         messageData['replyTo'] = replyTo;
@@ -218,12 +262,16 @@ class ChatService {
         'participants': [user.uid, otherUserId]..sort(),
         'lastMessageRaw': previewText,
         'lastMessage': previewText,
+        'lastMessageSenderId': user.uid,
+        'lastMessageRead': false,
         'lastMessageTime': sentAt,
         'unreadCount_${user.uid}': 0,
         'unreadCount_$otherUserId': FieldValue.increment(1),
       }, SetOptions(merge: true));
       await batch.commit();
-      debugPrint('[CHAT] Message committed to Firestore: chatId=$chatId, sender=${user.uid}, recipient=$otherUserId, text="$previewText"');
+      debugPrint(
+        '[CHAT] Message committed to Firestore: chatId=$chatId, sender=${user.uid}, recipient=$otherUserId, text="$previewText"',
+      );
     } catch (e) {
       debugPrint('[CHAT] Error in sendMessage: $e');
       rethrow;
@@ -234,16 +282,81 @@ class ChatService {
     required String otherUserId,
     required String mediaUrl,
     required String mediaType,
+    String? caption,
+    String? fileName,
+    int? fileSizeBytes,
+    String? fileSizeLabel,
     Map<String, dynamic>? replyTo,
   }) async {
-    final preview = mediaType == 'gif' ? '👾 GIF' : '🎨 Sticker';
     return sendMessage(
       otherUserId: otherUserId,
-      text: preview,
+      text: caption ?? '',
       replyTo: replyTo,
       mediaUrl: mediaUrl,
       mediaType: mediaType,
+      fileName: fileName,
+      fileSizeBytes: fileSizeBytes,
+      fileSizeLabel: fileSizeLabel,
     );
+  }
+
+  /// Sends a rich academic resource card into a DM chat.
+  Future<void> sendAcademicResourceShare({
+    required String otherUserId,
+    required String resourceId,
+    required String title,
+    required String resourceType,
+    required String branch,
+    required int semester,
+    required String subject,
+    required String uploaderName,
+    String? thumbnailUrl,
+  }) async {
+    final user = FirebaseAuth.instance.currentUser;
+    if (user == null || otherUserId.trim().isEmpty || otherUserId == user.uid) {
+      return;
+    }
+
+    final chatId = chatIdFor(user.uid, otherUserId);
+    final chatRef = _firestore.collection('chats').doc(chatId);
+    final messageRef = chatRef.collection('messages').doc();
+    final sentAt = Timestamp.now();
+    final previewText = '📚 $title';
+
+    try {
+      final batch = _firestore.batch();
+      batch.set(messageRef, {
+        'senderId': user.uid,
+        'text': previewText,
+        'timestamp': sentAt,
+        'read': false,
+        'type': 'academic_resource',
+        'academicResource': {
+          'resourceId': resourceId,
+          'title': title,
+          'resourceType': resourceType,
+          'branch': branch,
+          'semester': semester,
+          'subject': subject,
+          'uploaderName': uploaderName,
+          if (thumbnailUrl != null && thumbnailUrl.isNotEmpty)
+            'thumbnailUrl': thumbnailUrl,
+        },
+      });
+      batch.set(chatRef, {
+        'participants': [user.uid, otherUserId]..sort(),
+        'lastMessageRaw': previewText,
+        'lastMessage': previewText,
+        'lastMessageSenderId': user.uid,
+        'lastMessageRead': false,
+        'lastMessageTime': sentAt,
+        'unreadCount_${user.uid}': 0,
+        'unreadCount_$otherUserId': FieldValue.increment(1),
+      }, SetOptions(merge: true));
+      await batch.commit();
+    } catch (e) {
+      rethrow;
+    }
   }
 
   Future<void> sendNoteShare({
@@ -288,6 +401,8 @@ class ChatService {
         'participants': [user.uid, otherUserId]..sort(),
         'lastMessageRaw': previewText,
         'lastMessage': previewText,
+        'lastMessageSenderId': user.uid,
+        'lastMessageRead': false,
         'lastMessageTime': sentAt,
         'unreadCount_${user.uid}': 0,
         'unreadCount_$otherUserId': FieldValue.increment(1),
@@ -318,13 +433,32 @@ class ChatService {
           .where('read', isEqualTo: false)
           .get();
 
+      final chatSnap = await chatRef.get();
+      final chatData = chatSnap.data();
+      final currentUnread =
+          (chatData?['unreadCount_${user.uid}'] as num?)?.toInt() ?? 0;
+      final lastSender = (chatData?['lastMessageSenderId'] ?? '').toString();
+      final lastRead = chatData?['lastMessageRead'] == true;
+
+      final needsLastReadUpdate =
+          chatSnap.exists && lastSender == otherUserId && !lastRead;
+      if (unreadMessages.docs.isEmpty &&
+          currentUnread == 0 &&
+          !needsLastReadUpdate) {
+        return;
+      }
+
       final batch = _firestore.batch();
       for (final doc in unreadMessages.docs) {
         batch.update(doc.reference, {'read': true});
       }
-      batch.set(chatRef, {
+      final chatUpdate = <String, dynamic>{
         'unreadCount_${user.uid}': 0,
-      }, SetOptions(merge: true));
+      };
+      if (needsLastReadUpdate) {
+        chatUpdate['lastMessageRead'] = true;
+      }
+      batch.set(chatRef, chatUpdate, SetOptions(merge: true));
 
       await batch.commit();
     } catch (e) {
@@ -339,8 +473,8 @@ class ChatService {
     }
 
     final chatId = chatIdFor(user.uid, otherUserId);
-    final messagesRef =
-        _firestore.collection('chats').doc(chatId).collection('messages');
+    final chatRef = _firestore.collection('chats').doc(chatId);
+    final messagesRef = chatRef.collection('messages');
 
     DocumentSnapshot? cursor;
     while (true) {
@@ -366,6 +500,16 @@ class ChatService {
 
       cursor = snapshot.docs.last;
     }
+
+    await chatRef.set({
+      'lastMessage': '',
+      'lastMessageRaw': '',
+      'lastMessageTime': FieldValue.delete(),
+      'lastMessageSenderId': FieldValue.delete(),
+      'lastMessageRead': FieldValue.delete(),
+      'unreadCount_${user.uid}': 0,
+      'unreadCount_$otherUserId': 0,
+    }, SetOptions(merge: true));
   }
 
   Future<void> setTypingState({
@@ -462,8 +606,13 @@ class ChatService {
         'edited': false,
         'editedAt': FieldValue.delete(),
         'noteShare': FieldValue.delete(),
+        'academicResource': FieldValue.delete(),
         'mediaUrl': FieldValue.delete(),
         'mediaType': FieldValue.delete(),
+        'fileName': FieldValue.delete(),
+        'fileSizeBytes': FieldValue.delete(),
+        'fileSizeLabel': FieldValue.delete(),
+        'caption': FieldValue.delete(),
       });
       await _refreshChatMeta(chatId);
     } catch (e) {
@@ -480,20 +629,29 @@ class ChatService {
         'lastMessage': '',
         'lastMessageRaw': '',
         'lastMessageTime': FieldValue.delete(),
+        'lastMessageSenderId': FieldValue.delete(),
+        'lastMessageRead': FieldValue.delete(),
       }, SetOptions(merge: true));
       return;
     }
 
     final latestTimestamp = latest['timestamp'];
+    final mediaUrl = latest['mediaUrl'] as String?;
     final mediaType = latest['mediaType'] as String?;
-    final rawText = (latest['text'] ?? '').toString();
-    final previewText = mediaType != null && mediaType.isNotEmpty
-        ? (mediaType == 'gif' ? '👾 GIF' : (mediaType == 'sticker' ? '🎨 Sticker' : 'Media'))
-        : rawText;
+    final rawText = (latest['caption'] ?? latest['text'] ?? '').toString();
+    final fileName = latest['fileName'] as String?;
+    final previewText = _buildPreviewText(
+      text: rawText,
+      mediaUrl: mediaUrl,
+      mediaType: mediaType,
+      fileName: fileName,
+    );
 
     await chatRef.set({
       'lastMessageRaw': previewText,
       'lastMessage': previewText,
+      'lastMessageSenderId': (latest['senderId'] ?? '').toString(),
+      'lastMessageRead': latest['read'] == true,
       'lastMessageTime': latestTimestamp,
     }, SetOptions(merge: true));
   }

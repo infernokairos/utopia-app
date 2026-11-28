@@ -7,24 +7,20 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_animate/flutter_animate.dart';
 import 'package:google_fonts/google_fonts.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 
 import '../main.dart';
 import '../services/follow_service.dart';
 import '../services/people_interaction_service.dart';
+import '../services/role_service.dart';
 import '../widgets/app_motion.dart';
-import '../widgets/chat_media_picker.dart';
 import '../widgets/instagram_badge.dart';
+import '../widgets/report_user_sheet.dart';
 import '../widgets/superuser_badge.dart';
-import '../widgets/utopia_loader.dart';
 import '../widgets/utopia_snackbar.dart';
-import '../widgets/thought_cloud_badge.dart';
 import '../widgets/utopia_wave_button.dart';
 import '../widgets/wave_count_badge.dart';
 import 'chat_screen.dart';
 import 'friends_screen.dart';
-import 'link_graph_screen.dart';
-import 'projects_feed_screen.dart';
 import 'user_profile_screen.dart';
 import '../theme/m3_expressive_theme.dart';
 
@@ -46,8 +42,6 @@ const List<String> kBTechBranches = [
   'Petroleum Tech',
 ];
 
-enum PeopleViewMode { grid, list }
-
 class PeopleScreen extends StatefulWidget {
   const PeopleScreen({super.key});
 
@@ -62,24 +56,24 @@ class _PeopleScreenState extends State<PeopleScreen> {
   final PeopleInteractionService _interactionService = PeopleInteractionService();
   final FollowService _followService = FollowService();
 
-  PeopleViewMode _viewMode = PeopleViewMode.list;
-  String _selectedFilter = 'All'; // 'All', 'My Branch', 'Active', or Branch name
+  String _selectedFilter = 'All'; // 'All', 'Verified', 'My Branch', or Branch name
   String _selectedBranch = 'All';
+
+  bool get _isSpecificBranchSelected =>
+      _selectedFilter != 'All' &&
+      _selectedFilter != 'Verified' &&
+      _selectedFilter != 'My Branch';
   bool _hasAutoPromptedBranch = false;
   bool _isSearchFocused = false;
-  bool _isShowcaseMinimized = false;
   bool _showScrollToTop = false;
 
   late final Stream<QuerySnapshot<Map<String, dynamic>>> _usersStream;
 
   String get _currentUid => FirebaseAuth.instance.currentUser?.uid ?? '';
-  String get _currentUserName => FirebaseAuth.instance.currentUser?.displayName ?? 'Student';
-  String? get _currentUserPhoto => FirebaseAuth.instance.currentUser?.photoURL;
 
   @override
   void initState() {
     super.initState();
-    _loadViewMode();
     _usersStream = FirebaseFirestore.instance
         .collection('users')
         .orderBy('displayName')
@@ -107,22 +101,6 @@ class _PeopleScreenState extends State<PeopleScreen> {
     _searchController.addListener(() {
       if (mounted) setState(() {});
     });
-  }
-
-  Future<void> _loadViewMode() async {
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      final mode = prefs.getString('people_view_mode');
-      final isMin = prefs.getBool('showcase_card_minimized') ?? false;
-      if (mounted) {
-        setState(() {
-          if (mode != null) {
-            _viewMode = mode == 'grid' ? PeopleViewMode.grid : PeopleViewMode.list;
-          }
-          _isShowcaseMinimized = isMin;
-        });
-      }
-    } catch (_) {}
   }
 
   void _scrollToTop() {
@@ -170,53 +148,7 @@ class _PeopleScreenState extends State<PeopleScreen> {
     );
   }
 
-  void _openSetStatusSheet(CampusVibe? currentVibe) {
-    _searchFocusNode.unfocus();
-    showModalBottomSheet(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: Colors.transparent,
-      builder: (ctx) => _SetStatusSheet(
-        initialVibe: currentVibe,
-        currentUserName: _currentUserName,
-        currentUserPhoto: _currentUserPhoto,
-        onStatusSaved: (emoji, text, location, durationHours, mediaUrl) async {
-          await _interactionService.setUserVibe(
-            emoji: emoji,
-            text: text,
-            location: location,
-            durationHours: durationHours,
-            mediaUrl: mediaUrl,
-          );
-          if (mounted) {
-            setState(() {});
-            final hoursText = durationHours >= 24 ? '24h' : '${durationHours}h';
-            final hasMedia = mediaUrl != null && mediaUrl.isNotEmpty;
-            showUtopiaSnackBar(
-              context,
-              message: hasMedia
-                  ? '$emoji Media status updated ($hoursText)'
-                  : '$emoji Status updated ($hoursText)',
-              tone: UtopiaSnackBarTone.success,
-            );
-          }
-        },
-        onStatusCleared: () async {
-          await _interactionService.clearUserVibe();
-          if (mounted) {
-            setState(() {});
-            showUtopiaSnackBar(
-              context,
-              message: 'Status cleared',
-              tone: UtopiaSnackBarTone.info,
-            );
-          }
-        },
-      ),
-    );
-  }
-
-  void _openQuickPeekSheet(Map<String, dynamic> user, CampusVibe? vibe) {
+  void _openQuickPeekSheet(Map<String, dynamic> user) {
     _searchFocusNode.unfocus();
     showModalBottomSheet(
       context: context,
@@ -224,7 +156,6 @@ class _PeopleScreenState extends State<PeopleScreen> {
       backgroundColor: Colors.transparent,
       builder: (ctx) => _QuickPeekProfileSheet(
         user: user,
-        vibe: vibe,
         currentUid: _currentUid,
         interactionService: _interactionService,
         followService: _followService,
@@ -277,9 +208,13 @@ class _PeopleScreenState extends State<PeopleScreen> {
             final myBranch = (currentUserDoc['branch'] ?? '').toString().trim();
             final hasSelectedBranch = myBranch.isNotEmpty;
 
-            // Calculate branch member counts
+            // Calculate branch member counts and verified count
             final branchCounts = <String, int>{};
+            int verifiedCount = 0;
             for (final u in allUsers) {
+              if (RoleService.parseRoleFromUserData(u) != AppUserRole.user) {
+                verifiedCount++;
+              }
               final b = (u['branch'] ?? '').toString().trim();
               if (b.isNotEmpty) {
                 branchCounts[b] = (branchCounts[b] ?? 0) + 1;
@@ -296,37 +231,20 @@ class _PeopleScreenState extends State<PeopleScreen> {
               });
             }
 
-            // Map of active vibes / statuses
-            final activeVibesMap = <String, CampusVibe>{};
-            for (final u in allUsers) {
-              if (u['vibe'] != null) {
-                try {
-                  final vibe = CampusVibe.fromMap(u['uid'].toString(), u);
-                  if ((vibe.text.isNotEmpty || (vibe.mediaUrl != null && vibe.mediaUrl!.isNotEmpty)) && !vibe.isExpired) {
-                    activeVibesMap[vibe.uid] = vibe;
-                  }
-                } catch (_) {}
-              }
-            }
-
-            final currentUserVibe = activeVibesMap[_currentUid];
-
             // Filter logic
             final filteredUsers = allUsers.where((u) {
-              final uid = u['uid'].toString();
               final branch = (u['branch'] ?? '').toString().trim();
               final bio = (u['bio'] ?? '').toString().toLowerCase();
-              final hasVibe = activeVibesMap.containsKey(uid);
 
-              if (_selectedFilter == 'Active' && !hasVibe) {
-                return false;
+              if (_selectedFilter == 'Verified') {
+                if (RoleService.parseRoleFromUserData(u) == AppUserRole.user) {
+                  return false;
+                }
               } else if (_selectedFilter == 'My Branch') {
                 if (myBranch.isEmpty || branch.toLowerCase() != myBranch.toLowerCase()) {
                   return false;
                 }
-              } else if (_selectedFilter != 'All' &&
-                  _selectedFilter != 'Active' &&
-                  _selectedFilter != 'My Branch') {
+              } else if (_selectedFilter != 'All') {
                 if (branch != _selectedFilter) return false;
               }
 
@@ -337,7 +255,8 @@ class _PeopleScreenState extends State<PeopleScreen> {
               final insta = (u['instagramId'] ?? '').toString().toLowerCase();
               final gh = (u['githubId'] ?? u['githubUsername'] ?? '').toString().toLowerCase();
               final dc = (u['discordId'] ?? u['discordUsername'] ?? '').toString().toLowerCase();
-              final vibeText = activeVibesMap[uid]?.text.toLowerCase() ?? '';
+              final lb = (u['letterboxdId'] ?? u['letterboxdUsername'] ?? '').toString().toLowerCase();
+              final web = (u['website'] ?? u['websiteUrl'] ?? '').toString().toLowerCase();
 
               return name.contains(query) ||
                   email.contains(query) ||
@@ -345,15 +264,21 @@ class _PeopleScreenState extends State<PeopleScreen> {
                   insta.contains(query) ||
                   gh.contains(query) ||
                   dc.contains(query) ||
-                  bio.contains(query) ||
-                  vibeText.contains(query);
+                  lb.contains(query) ||
+                  web.contains(query) ||
+                  bio.contains(query);
             }).toList()
               ..sort((a, b) {
-                // Priority: users with active status first, then alphabetical
-                final hasVibeA = activeVibesMap.containsKey(a['uid']);
-                final hasVibeB = activeVibesMap.containsKey(b['uid']);
-                if (hasVibeA && !hasVibeB) return -1;
-                if (!hasVibeA && hasVibeB) return 1;
+                if (_selectedFilter == 'Verified') {
+                  final levelA = RoleService.roleLevel(
+                    RoleService.parseRoleFromUserData(a),
+                  );
+                  final levelB = RoleService.roleLevel(
+                    RoleService.parseRoleFromUserData(b),
+                  );
+                  final levelCmp = levelA.compareTo(levelB);
+                  if (levelCmp != 0) return levelCmp;
+                }
                 final nameA = (a['displayName'] ?? '').toString().toLowerCase();
                 final nameB = (b['displayName'] ?? '').toString().toLowerCase();
                 return nameA.compareTo(nameB);
@@ -452,130 +377,10 @@ class _PeopleScreenState extends State<PeopleScreen> {
                               );
                             },
                           ),
-
-                          // View Switcher (Grid vs List)
-                          IconButton(
-                            onPressed: () {
-                              HapticFeedback.selectionClick();
-                              _searchFocusNode.unfocus();
-                              setState(() {
-                                _viewMode = _viewMode == PeopleViewMode.grid
-                                    ? PeopleViewMode.list
-                                    : PeopleViewMode.grid;
-                              });
-                              SharedPreferences.getInstance().then((prefs) {
-                                prefs.setString(
-                                  'people_view_mode',
-                                  _viewMode == PeopleViewMode.grid
-                                      ? 'grid'
-                                      : 'list',
-                                );
-                              }).catchError((_) {});
-                            },
-                            icon: Icon(
-                              _viewMode == PeopleViewMode.grid
-                                  ? Icons.view_agenda_outlined
-                                  : Icons.grid_view_outlined,
-                            ),
-                            color: cs.onSurfaceVariant,
-                            iconSize: 22,
-                            tooltip: 'Switch view',
-                          ),
-
-                          // Link Graph button
-                          IconButton(
-                            onPressed: () {
-                              HapticFeedback.selectionClick();
-                              _searchFocusNode.unfocus();
-                              Navigator.of(context).push(
-                                buildGraphCrossfadeRoute(
-                                  const LinkGraphScreen(),
-                                ),
-                              );
-                            },
-                            icon: const Icon(Icons.hub_outlined),
-                            color: cs.onSurfaceVariant,
-                            iconSize: 22,
-                            tooltip: 'Link Graph View',
-                          ),
                         ],
                       ),
                     ),
                   ),
-
-                  // ── 1.5. Clean Stroke-free Projects Banner (Aditya colleges only) ──
-                  if (U.isAditya && !_isShowcaseMinimized)
-                    SliverToBoxAdapter(
-                      child: Padding(
-                        padding: const EdgeInsets.fromLTRB(20, 4, 20, 12),
-                        child: Material(
-                          color: Colors.transparent,
-                          child: InkWell(
-                            onTap: () {
-                              _searchFocusNode.unfocus();
-                              Navigator.of(context).push(
-                                MaterialPageRoute(
-                                  builder: (_) => const ProjectsFeedScreen(),
-                                ),
-                              );
-                            },
-                            borderRadius: BorderRadius.circular(20),
-                            child: Ink(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 18,
-                                vertical: 14,
-                              ),
-                              decoration: BoxDecoration(
-                                color: cs.surfaceContainer,
-                                borderRadius: BorderRadius.circular(20),
-                              ),
-                              child: Row(
-                                children: [
-                                  Icon(
-                                    Icons.rocket_launch_outlined,
-                                    color: cs.primary,
-                                    size: 22,
-                                  ),
-                                  const SizedBox(width: 14),
-                                  Expanded(
-                                    child: Column(
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.start,
-                                      children: [
-                                        Text(
-                                          'Projects',
-                                          style: GoogleFonts.inter(
-                                            color: cs.onSurface,
-                                            fontSize: 16,
-                                            fontWeight: FontWeight.w700,
-                                            letterSpacing: -0.3,
-                                          ),
-                                        ),
-                                        const SizedBox(height: 1),
-                                        Text(
-                                          'Explore campus builds',
-                                          style: GoogleFonts.inter(
-                                            color: cs.onSurfaceVariant
-                                                .withValues(alpha: 0.7),
-                                            fontSize: 12.5,
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                  Icon(
-                                    Icons.chevron_right_rounded,
-                                    color: cs.onSurfaceVariant
-                                        .withValues(alpha: 0.6),
-                                    size: 20,
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
 
                   // ── 2. Search Bar (Preserved Pill Style with Interceptor Tokens) ──
                   SliverToBoxAdapter(
@@ -698,31 +503,7 @@ class _PeopleScreenState extends State<PeopleScreen> {
                     ),
                   ),
 
-                  // ── 3. Campus Vibe Story Capsules (Fluid Horizontal Row) ─────────
-                  SliverToBoxAdapter(
-                    child: _CampusStatusRow(
-                      currentUid: _currentUid,
-                      currentUserName: _currentUserName,
-                      currentUserPhoto: _currentUserPhoto,
-                      currentUserVibe: currentUserVibe,
-                      activeVibes: activeVibesMap.values.toList(),
-                      onSetStatusTap: () => _openSetStatusSheet(currentUserVibe),
-                      onStatusTap: (vibe) {
-                        final targetUser = allUsers.firstWhere(
-                          (u) => u['uid'] == vibe.uid,
-                          orElse: () => {
-                            'uid': vibe.uid,
-                            'displayName': vibe.displayName,
-                            'photoUrl': vibe.photoUrl,
-                            'branch': vibe.branch,
-                          },
-                        );
-                        _openQuickPeekSheet(targetUser, vibe);
-                      },
-                    ),
-                  ),
-
-                  // ── 5. Hyper Material 3 Filter Chips ────────────────────────────
+                  // ── 3. Filter Chips ────────────────────────────
                   SliverToBoxAdapter(
                     child: Padding(
                       padding: const EdgeInsets.fromLTRB(0, 4, 0, 12),
@@ -748,13 +529,6 @@ class _PeopleScreenState extends State<PeopleScreen> {
                               ),
                               const SizedBox(width: 8),
                             ],
-                            _buildFilterPill(
-                              id: 'Active',
-                              label: 'Active Status',
-                              count: activeVibesMap.length,
-                              showLiveDot: true,
-                            ),
-                            const SizedBox(width: 8),
                             // Branch selector dropdown chip
                             Material(
                               color: Colors.transparent,
@@ -767,9 +541,7 @@ class _PeopleScreenState extends State<PeopleScreen> {
                                   alignment: Alignment.center,
                                   padding: const EdgeInsets.symmetric(horizontal: 14),
                                   decoration: BoxDecoration(
-                                    color: _selectedFilter != 'All' &&
-                                            _selectedFilter != 'Active' &&
-                                            _selectedFilter != 'My Branch'
+                                    color: _isSpecificBranchSelected
                                         ? cs.primaryContainer
                                         : cs.surfaceContainer,
                                     borderRadius: M3Shapes.fullRadius,
@@ -781,30 +553,22 @@ class _PeopleScreenState extends State<PeopleScreen> {
                                       Icon(
                                         Icons.tune_rounded,
                                         size: 14,
-                                        color: _selectedFilter != 'All' &&
-                                                _selectedFilter != 'Active' &&
-                                                _selectedFilter != 'My Branch'
+                                        color: _isSpecificBranchSelected
                                             ? cs.onPrimaryContainer
                                             : cs.onSurfaceVariant,
                                       ),
                                       const SizedBox(width: 6),
                                       Text(
-                                        _selectedBranch == 'All' ||
-                                                _selectedFilter == 'All' ||
-                                                _selectedFilter == 'Active' ||
-                                                _selectedFilter == 'My Branch'
+                                        !_isSpecificBranchSelected ||
+                                                _selectedBranch == 'All'
                                             ? 'Branches'
                                             : _selectedBranch,
                                         style: GoogleFonts.inter(
-                                          color: _selectedFilter != 'All' &&
-                                                  _selectedFilter != 'Active' &&
-                                                  _selectedFilter != 'My Branch'
+                                          color: _isSpecificBranchSelected
                                               ? cs.onPrimaryContainer
                                               : cs.onSurfaceVariant,
                                           fontSize: 12.5,
-                                          fontWeight: _selectedFilter != 'All' &&
-                                                  _selectedFilter != 'Active' &&
-                                                  _selectedFilter != 'My Branch'
+                                          fontWeight: _isSpecificBranchSelected
                                               ? FontWeight.w600
                                               : FontWeight.w500,
                                         ),
@@ -813,9 +577,7 @@ class _PeopleScreenState extends State<PeopleScreen> {
                                       Icon(
                                         Icons.keyboard_arrow_down_rounded,
                                         size: 16,
-                                        color: _selectedFilter != 'All' &&
-                                                _selectedFilter != 'Active' &&
-                                                _selectedFilter != 'My Branch'
+                                        color: _isSpecificBranchSelected
                                             ? cs.onPrimaryContainer
                                             : cs.onSurfaceVariant,
                                       ),
@@ -824,13 +586,20 @@ class _PeopleScreenState extends State<PeopleScreen> {
                                 ),
                               ),
                             ),
+                            const SizedBox(width: 8),
+                            _buildFilterPill(
+                              id: 'Verified',
+                              label: 'Verified',
+                              icon: Icons.verified_rounded,
+                              count: verifiedCount,
+                            ),
                           ],
                         ),
                       ),
                     ),
                   ),
 
-                  // ── 6. Main List or Grid Content (Fluid Animated Switcher) ───────
+                  // ── 4. Main List Content ──────────────────────────────────────
                   if (userSnap.connectionState == ConnectionState.waiting)
                     const SliverToBoxAdapter(child: _PeopleSkeleton())
                   else if (userSnap.hasError)
@@ -850,76 +619,10 @@ class _PeopleScreenState extends State<PeopleScreen> {
                         title: 'No members found',
                         subtitle: query.isNotEmpty
                             ? 'Try searching with another name, branch, or skill.'
-                            : 'Try changing your branch filter or be the first to set a status!',
+                            : (_selectedFilter == 'Verified'
+                                ? 'No verified members found.'
+                                : 'Try changing your branch filter.'),
                       ).animate().fadeIn(duration: 250.ms).scaleXY(begin: 0.9, end: 1.0, curve: Curves.easeOutBack),
-                    )
-                  else if (_viewMode == PeopleViewMode.grid)
-                    SliverPadding(
-                      padding: const EdgeInsets.fromLTRB(20, 4, 20, 28),
-                      sliver: SliverGrid(
-                        key: ValueKey('grid-$_selectedFilter-${query.isNotEmpty}'),
-                        gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                          crossAxisCount: 2,
-                          childAspectRatio: 0.77,
-                          crossAxisSpacing: 12,
-                          mainAxisSpacing: 12,
-                        ),
-                        delegate: SliverChildBuilderDelegate(
-                          (context, index) {
-                            final user = filteredUsers[index];
-                            final uid = user['uid'].toString();
-                            final vibe = activeVibesMap[uid];
-                            final cleanName = UtopiaApp.sanitizeDisplayName(
-                              (user['displayName'] ?? 'Student').toString(),
-                            );
-
-                            final card = _PeerGridCard(
-                              key: ValueKey('peer-grid-$uid'),
-                              user: user,
-                              vibe: vibe,
-                              currentUid: _currentUid,
-                              interactionService: _interactionService,
-                              followService: _followService,
-                              onTap: () {
-                                Navigator.of(context).push(
-                                  buildForwardRoute(
-                                    UserProfileScreen(
-                                      uid: uid,
-                                      displayName: cleanName,
-                                      email: (user['email'] ?? '').toString(),
-                                      photoUrl: user['photoUrl']?.toString(),
-                                    ),
-                                  ),
-                                );
-                              },
-                              onLongPress: () => _openQuickPeekSheet(user, vibe),
-                            );
-
-                            // Staggered fast pop-in animation on filter switch
-                            if (index < 12) {
-                              return card
-                                  .animate(key: ValueKey('anim-grid-$uid-$_selectedFilter'))
-                                  .fadeIn(duration: 220.ms, curve: Curves.easeOut)
-                                  .scaleXY(
-                                    begin: 0.92,
-                                    end: 1.0,
-                                    duration: 240.ms,
-                                    delay: (index * 20).ms,
-                                    curve: Curves.easeOutBack,
-                                  )
-                                  .slideY(
-                                    begin: 0.08,
-                                    end: 0,
-                                    duration: 240.ms,
-                                    delay: (index * 20).ms,
-                                    curve: Curves.easeOutCubic,
-                                  );
-                            }
-                            return card;
-                          },
-                          childCount: filteredUsers.length,
-                        ),
-                      ),
                     )
                   else
                     SliverPadding(
@@ -930,7 +633,6 @@ class _PeopleScreenState extends State<PeopleScreen> {
                           (context, index) {
                             final user = filteredUsers[index];
                             final uid = user['uid'].toString();
-                            final vibe = activeVibesMap[uid];
                             final cleanName = UtopiaApp.sanitizeDisplayName(
                               (user['displayName'] ?? 'Student').toString(),
                             );
@@ -938,9 +640,7 @@ class _PeopleScreenState extends State<PeopleScreen> {
                             final tile = _PeerListTile(
                               key: ValueKey('peer-list-$uid'),
                               user: user,
-                              vibe: vibe,
                               currentUid: _currentUid,
-                              interactionService: _interactionService,
                               followService: _followService,
                               onTap: () {
                                 Navigator.of(context).push(
@@ -954,25 +654,18 @@ class _PeopleScreenState extends State<PeopleScreen> {
                                   ),
                                 );
                               },
-                              onLongPress: () => _openQuickPeekSheet(user, vibe),
+                              onLongPress: () => _openQuickPeekSheet(user),
                             );
 
                             if (index < 12) {
                               return tile
                                   .animate(key: ValueKey('anim-list-$uid-$_selectedFilter'))
-                                  .fadeIn(duration: 200.ms, curve: Curves.easeOut)
-                                  .scaleXY(
-                                    begin: 0.94,
-                                    end: 1.0,
-                                    duration: 220.ms,
-                                    delay: (index * 18).ms,
-                                    curve: Curves.easeOutBack,
-                                  )
+                                  .fadeIn(duration: 180.ms, curve: Curves.easeOut)
                                   .slideY(
-                                    begin: 0.06,
+                                    begin: 0.04,
                                     end: 0,
-                                    duration: 220.ms,
-                                    delay: (index * 18).ms,
+                                    duration: 200.ms,
+                                    delay: (index * 15).ms,
                                     curve: Curves.easeOutCubic,
                                   );
                             }
@@ -1031,7 +724,6 @@ class _PeopleScreenState extends State<PeopleScreen> {
     required String id,
     required String label,
     int? count,
-    bool showLiveDot = false,
     IconData? icon,
   }) {
     final cs = Theme.of(context).colorScheme;
@@ -1044,7 +736,7 @@ class _PeopleScreenState extends State<PeopleScreen> {
           _searchFocusNode.unfocus();
           setState(() {
             _selectedFilter = id;
-            if (id == 'All') _selectedBranch = 'All';
+            if (id == 'All' || id == 'Verified') _selectedBranch = 'All';
           });
         },
         borderRadius: M3Shapes.fullRadius,
@@ -1061,10 +753,7 @@ class _PeopleScreenState extends State<PeopleScreen> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.center,
             children: [
-              if (showLiveDot && !isSelected) ...[
-                const _RadarPingDot(),
-                const SizedBox(width: 5),
-              ] else if (icon != null && !isSelected) ...[
+              if (icon != null && !isSelected) ...[
                 Icon(icon, size: 14, color: cs.onSurfaceVariant),
                 const SizedBox(width: 5),
               ],
@@ -1100,730 +789,20 @@ class _PeopleScreenState extends State<PeopleScreen> {
 }
 
 // ────────────────────────────────────────────────────────────────────────────
-// RADAR PING DOT (Live Animated Indicator)
-// ────────────────────────────────────────────────────────────────────────────
-class _RadarPingDot extends StatelessWidget {
-  const _RadarPingDot();
-
-  @override
-  Widget build(BuildContext context) {
-    return SizedBox(
-      width: 12,
-      height: 12,
-      child: Stack(
-        alignment: Alignment.center,
-        children: [
-          Container(
-            width: 12,
-            height: 12,
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              color: U.primary.withValues(alpha: 0.35),
-            ),
-          ).animate(onPlay: (c) => c.repeat()).scaleXY(begin: 0.6, end: 1.5, duration: 1100.ms, curve: Curves.easeOut).fadeOut(duration: 1100.ms),
-          Container(
-            width: 6.5,
-            height: 6.5,
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              color: U.primary,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-// ────────────────────────────────────────────────────────────────────────────
-// CAMPUS STATUS ROW (Material 3 Expressive Story Capsules)
-// ────────────────────────────────────────────────────────────────────────────
-class _CampusStatusRow extends StatelessWidget {
-  const _CampusStatusRow({
-    required this.currentUid,
-    required this.currentUserName,
-    required this.currentUserPhoto,
-    required this.currentUserVibe,
-    required this.activeVibes,
-    required this.onSetStatusTap,
-    required this.onStatusTap,
-  });
-
-  final String currentUid;
-  final String currentUserName;
-  final String? currentUserPhoto;
-  final CampusVibe? currentUserVibe;
-  final List<CampusVibe> activeVibes;
-  final VoidCallback onSetStatusTap;
-  final ValueChanged<CampusVibe> onStatusTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final otherVibes = activeVibes.where((v) => v.uid != currentUid).toList();
-
-    return Container(
-      height: 106,
-      margin: const EdgeInsets.only(bottom: 6),
-      child: ListView(
-        scrollDirection: Axis.horizontal,
-        physics: const BouncingScrollPhysics(),
-        padding: const EdgeInsets.symmetric(horizontal: 16),
-        children: [
-          // Current User Status Capsule
-          M3Pressable(
-            onTap: onSetStatusTap,
-            scaleFactor: 0.93,
-            borderRadius: BorderRadius.circular(20),
-            child: Container(
-              width: 76,
-              margin: const EdgeInsets.symmetric(horizontal: 4),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Stack(
-                    clipBehavior: Clip.none,
-                    children: [
-                      if (currentUserVibe != null &&
-                          currentUserVibe!.mediaUrl != null &&
-                          currentUserVibe!.mediaUrl!.isNotEmpty) ...[
-                        // Squircle status media container
-                        Container(
-                          width: 60,
-                          height: 60,
-                          decoration: BoxDecoration(
-                            color: U.surfaceContainerHighest,
-                            borderRadius: BorderRadius.circular(20),
-                            border: Border.all(
-                              color: U.primary,
-                              width: 2.2,
-                            ),
-                          ),
-                          child: ClipRRect(
-                            borderRadius: BorderRadius.circular(18),
-                            child: CachedNetworkImage(
-                              imageUrl: currentUserVibe!.mediaUrl!,
-                              fit: BoxFit.cover,
-                              placeholder: (context, url) => Container(
-                                color: U.surface,
-                                alignment: Alignment.center,
-                                child: SizedBox(
-                                  width: 16,
-                                  height: 16,
-                                  child: CircularProgressIndicator(
-                                    strokeWidth: 1.8,
-                                    valueColor: AlwaysStoppedAnimation<Color>(U.primary),
-                                  ),
-                                ),
-                              ),
-                              errorWidget: (context, url, error) => Icon(Icons.broken_image_rounded, size: 18, color: U.sub),
-                            ),
-                          ),
-                        ),
-                        // Reduced-size profile icon overlay
-                        Positioned(
-                          right: -2,
-                          bottom: -2,
-                          child: Container(
-                            decoration: BoxDecoration(
-                              shape: BoxShape.circle,
-                              border: Border.all(color: U.surface, width: 2),
-                            ),
-                            child: CircleAvatar(
-                              radius: 10,
-                              backgroundColor: U.surfaceContainerHigh,
-                              backgroundImage: currentUserPhoto != null && currentUserPhoto!.isNotEmpty
-                                  ? CachedNetworkImageProvider(currentUserPhoto!)
-                                  : null,
-                              child: currentUserPhoto == null || currentUserPhoto!.isEmpty
-                                  ? Text(
-                                      currentUserName.isEmpty ? 'U' : currentUserName[0].toUpperCase(),
-                                      style: GoogleFonts.robotoFlex(
-                                        color: U.primary,
-                                        fontSize: 9,
-                                        fontWeight: FontWeight.w800,
-                                      ),
-                                    )
-                                  : null,
-                            ),
-                          ),
-                        ),
-                        Positioned(
-                          top: -6,
-                          right: -8,
-                          child: ThoughtCloudBadge(
-                            vibe: currentUserVibe,
-                            avatarRadius: 30,
-                            compact: true,
-                          ),
-                        ),
-                      ] else ...[
-                        Container(
-                          width: 60,
-                          height: 60,
-                          decoration: BoxDecoration(
-                            color: U.surfaceContainerHigh,
-                            borderRadius: BorderRadius.circular(20),
-                            border: Border.all(
-                              color: currentUserVibe != null ? U.primary : U.outlineVariant.withValues(alpha: 0.45),
-                              width: currentUserVibe != null ? 2.2 : 1.2,
-                            ),
-                          ),
-                          padding: const EdgeInsets.all(3.5),
-                          child: ClipRRect(
-                            borderRadius: BorderRadius.circular(16),
-                            child: currentUserPhoto != null && currentUserPhoto!.isNotEmpty
-                                ? CachedNetworkImage(
-                                    imageUrl: currentUserPhoto!,
-                                    fit: BoxFit.cover,
-                                  )
-                                : Container(
-                                    color: U.primary.withValues(alpha: 0.14),
-                                    alignment: Alignment.center,
-                                    child: Text(
-                                      currentUserName.isEmpty ? 'U' : currentUserName[0].toUpperCase(),
-                                      style: GoogleFonts.robotoFlex(
-                                        color: U.primary,
-                                        fontSize: 22,
-                                        fontWeight: FontWeight.w800,
-                                      ),
-                                    ),
-                                  ),
-                          ),
-                        ),
-                        if (currentUserVibe != null)
-                          Positioned(
-                            top: -6,
-                            right: -8,
-                            child: ThoughtCloudBadge(
-                              vibe: currentUserVibe,
-                              avatarRadius: 30,
-                              compact: true,
-                            ),
-                          )
-                        else
-                          Positioned(
-                            right: -2,
-                            bottom: -2,
-                            child: Container(
-                              padding: const EdgeInsets.all(4),
-                              decoration: BoxDecoration(
-                                color: U.primary,
-                                shape: BoxShape.circle,
-                                border: Border.all(color: U.surface, width: 2),
-                              ),
-                              child: Icon(Icons.add_rounded, size: 12, color: U.getContrastColor(U.primary)),
-                            ).animate(onPlay: (c) => c.repeat(reverse: true)).scaleXY(begin: 0.95, end: 1.15, duration: 900.ms, curve: Curves.easeInOut),
-                          ),
-                      ],
-                    ],
-                  ),
-                  const SizedBox(height: 5),
-                  Text(
-                    currentUserVibe != null ? 'Your Vibe' : 'Set Status',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    textAlign: TextAlign.center,
-                    style: GoogleFonts.robotoFlex(
-                      color: currentUserVibe != null ? U.primary : U.sub,
-                      fontSize: 11.5,
-                      fontWeight: currentUserVibe != null ? FontWeight.w800 : FontWeight.w600,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-
-          // Subtle divider if others have active status
-          if (otherVibes.isNotEmpty)
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 16),
-              child: VerticalDivider(width: 1, color: U.outlineVariant.withValues(alpha: 0.35)),
-            ),
-
-          // Other active peers with fluid spring entrance
-          ...otherVibes.asMap().entries.map((entry) {
-            final idx = entry.key;
-            final vibe = entry.value;
-            final hasVibeMedia = vibe.mediaUrl != null && vibe.mediaUrl!.isNotEmpty;
-
-            final item = M3Pressable(
-              onTap: () => onStatusTap(vibe),
-              scaleFactor: 0.93,
-              borderRadius: BorderRadius.circular(20),
-              child: Container(
-                width: 76,
-                margin: const EdgeInsets.symmetric(horizontal: 4),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Stack(
-                      clipBehavior: Clip.none,
-                      children: [
-                        if (hasVibeMedia) ...[
-                          Container(
-                            width: 60,
-                            height: 60,
-                            decoration: BoxDecoration(
-                              color: U.surfaceContainerHighest,
-                              borderRadius: BorderRadius.circular(20),
-                              border: Border.all(
-                                color: U.primary,
-                                width: 2.2,
-                              ),
-                            ),
-                            child: ClipRRect(
-                              borderRadius: BorderRadius.circular(18),
-                              child: CachedNetworkImage(
-                                imageUrl: vibe.mediaUrl!,
-                                fit: BoxFit.cover,
-                                placeholder: (context, url) => Container(
-                                  color: U.surface,
-                                  alignment: Alignment.center,
-                                  child: SizedBox(
-                                    width: 16,
-                                    height: 16,
-                                    child: CircularProgressIndicator(
-                                      strokeWidth: 1.8,
-                                      valueColor: AlwaysStoppedAnimation<Color>(U.primary),
-                                    ),
-                                  ),
-                                ),
-                                errorWidget: (context, url, error) => Icon(Icons.broken_image_rounded, size: 18, color: U.sub),
-                              ),
-                            ),
-                          ),
-                          Positioned(
-                            right: -2,
-                            bottom: -2,
-                            child: Container(
-                              decoration: BoxDecoration(
-                                shape: BoxShape.circle,
-                                border: Border.all(color: U.surface, width: 2),
-                              ),
-                              child: CircleAvatar(
-                                radius: 10,
-                                backgroundColor: U.surfaceContainerHigh,
-                                backgroundImage: vibe.photoUrl != null && vibe.photoUrl!.isNotEmpty
-                                    ? CachedNetworkImageProvider(vibe.photoUrl!)
-                                    : null,
-                                child: vibe.photoUrl == null || vibe.photoUrl!.isEmpty
-                                    ? Text(
-                                        vibe.displayName.isEmpty ? 'U' : vibe.displayName[0].toUpperCase(),
-                                        style: GoogleFonts.robotoFlex(
-                                          color: U.primary,
-                                          fontSize: 9,
-                                          fontWeight: FontWeight.w800,
-                                        ),
-                                      )
-                                    : null,
-                              ),
-                            ),
-                          ),
-                          Positioned(
-                            top: -6,
-                            right: -8,
-                            child: ThoughtCloudBadge(
-                              vibe: vibe,
-                              avatarRadius: 30,
-                              compact: true,
-                            ),
-                          ),
-                        ] else ...[
-                          Container(
-                            width: 60,
-                            height: 60,
-                            decoration: BoxDecoration(
-                              color: U.surfaceContainerHigh,
-                              borderRadius: BorderRadius.circular(20),
-                              border: Border.all(
-                                color: U.primary,
-                                width: 2.2,
-                              ),
-                            ),
-                            padding: const EdgeInsets.all(3.5),
-                            child: ClipRRect(
-                              borderRadius: BorderRadius.circular(16),
-                              child: vibe.photoUrl != null && vibe.photoUrl!.isNotEmpty
-                                  ? CachedNetworkImage(
-                                      imageUrl: vibe.photoUrl!,
-                                      fit: BoxFit.cover,
-                                    )
-                                  : Container(
-                                      color: U.primary.withValues(alpha: 0.14),
-                                      alignment: Alignment.center,
-                                      child: Text(
-                                        vibe.displayName.isEmpty ? 'U' : vibe.displayName[0].toUpperCase(),
-                                        style: GoogleFonts.robotoFlex(
-                                          color: U.primary,
-                                          fontSize: 22,
-                                          fontWeight: FontWeight.w800,
-                                        ),
-                                      ),
-                                    ),
-                            ),
-                          ),
-                          Positioned(
-                            top: -6,
-                            right: -8,
-                            child: ThoughtCloudBadge(
-                              vibe: vibe,
-                              avatarRadius: 30,
-                              compact: true,
-                            ),
-                          ),
-                        ],
-                      ],
-                    ),
-                    const SizedBox(height: 5),
-                    Text(
-                      vibe.displayName.split(' ')[0],
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      textAlign: TextAlign.center,
-                      style: GoogleFonts.robotoFlex(
-                        color: U.text,
-                        fontSize: 11.5,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            );
-
-            if (idx < 8) {
-              return item
-                  .animate()
-                  .fadeIn(duration: 250.ms, delay: (idx * 25).ms)
-                  .scaleXY(begin: 0.88, end: 1.0, duration: 260.ms, curve: Curves.easeOutBack);
-            }
-            return item;
-          }),
-        ],
-      ),
-    );
-  }
-}
-
-// ────────────────────────────────────────────────────────────────────────────
-// PEER GRID CARD (Material 3 Expressive)
-// ────────────────────────────────────────────────────────────────────────────
-class _PeerGridCard extends StatefulWidget {
-  const _PeerGridCard({
-    super.key,
-    required this.user,
-    required this.vibe,
-    required this.currentUid,
-    required this.interactionService,
-    required this.followService,
-    required this.onTap,
-    required this.onLongPress,
-  });
-
-  final Map<String, dynamic> user;
-  final CampusVibe? vibe;
-  final String currentUid;
-  final PeopleInteractionService interactionService;
-  final FollowService followService;
-  final VoidCallback onTap;
-  final VoidCallback onLongPress;
-
-  @override
-  State<_PeerGridCard> createState() => _PeerGridCardState();
-}
-
-class _PeerGridCardState extends State<_PeerGridCard> {
-  bool _hasWaved = false;
-
-  @override
-  void initState() {
-    super.initState();
-    widget.interactionService.hasWavedRecently(widget.user['uid'].toString()).then((waved) {
-      if (mounted) setState(() => _hasWaved = waved);
-    });
-  }
-
-  Future<void> _handleWave() async {
-    if (_hasWaved) return;
-    setState(() => _hasWaved = true);
-    await widget.interactionService.sendWave(widget.user['uid'].toString());
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final uid = widget.user['uid'].toString();
-    final displayName = UtopiaApp.sanitizeDisplayName(
-      (widget.user['displayName'] ?? 'Student').toString(),
-    );
-    final firstName = displayName.split(' ').first;
-    final photoUrl = widget.user['photoUrl']?.toString();
-    final branch = (widget.user['branch'] ?? '').toString().trim();
-    final isSuperuser = widget.user['role'] == 'superuser';
-    final isMe = uid == widget.currentUid;
-
-    final cs = Theme.of(context).colorScheme;
-    return M3Pressable(
-      onTap: widget.onTap,
-      scaleFactor: 0.96,
-      borderRadius: BorderRadius.circular(20),
-      child: Container(
-        clipBehavior: Clip.antiAlias,
-        decoration: BoxDecoration(
-          color: cs.surfaceContainer,
-          borderRadius: BorderRadius.circular(20),
-        ),
-        padding: EdgeInsets.zero,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.center,
-          children: [
-            const SizedBox(height: 12),
-            // Content with inner padding
-            Expanded(
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.center,
-                  children: [
-            // Squircle Avatar / Status Container
-            Stack(
-              clipBehavior: Clip.none,
-              children: [
-                if (widget.vibe != null &&
-                    widget.vibe!.mediaUrl != null &&
-                    widget.vibe!.mediaUrl!.isNotEmpty) ...[
-                  // Squircle status media container
-                  Container(
-                    width: 74,
-                    height: 74,
-                    decoration: BoxDecoration(
-                      color: U.surfaceContainerHighest,
-                      borderRadius: BorderRadius.circular(22),
-                      border: Border.all(
-                        color: U.primary,
-                        width: 2.2,
-                      ),
-                    ),
-                    child: ClipRRect(
-                      borderRadius: BorderRadius.circular(20),
-                      child: CachedNetworkImage(
-                        imageUrl: widget.vibe!.mediaUrl!,
-                        fit: BoxFit.cover,
-                        placeholder: (context, url) => Container(
-                          color: U.surface,
-                          alignment: Alignment.center,
-                          child: SizedBox(
-                            width: 20,
-                            height: 20,
-                            child: CircularProgressIndicator(
-                              strokeWidth: 2,
-                              valueColor: AlwaysStoppedAnimation<Color>(U.primary),
-                            ),
-                          ),
-                        ),
-                        errorWidget: (context, url, error) => Icon(Icons.broken_image_rounded, size: 22, color: U.sub),
-                      ),
-                    ),
-                  ),
-                  // Small profile icon overlay
-                  Positioned(
-                    right: -3,
-                    bottom: -3,
-                    child: Container(
-                      decoration: BoxDecoration(
-                        shape: BoxShape.circle,
-                        border: Border.all(color: U.surface, width: 2),
-                      ),
-                      child: CircleAvatar(
-                        radius: 11,
-                        backgroundColor: U.surfaceContainerHigh,
-                        backgroundImage: photoUrl != null && photoUrl.isNotEmpty
-                            ? CachedNetworkImageProvider(photoUrl)
-                            : null,
-                        child: photoUrl == null || photoUrl.isEmpty
-                            ? Text(
-                                displayName.isNotEmpty ? displayName[0].toUpperCase() : 'U',
-                                style: GoogleFonts.robotoFlex(
-                                  color: U.primary,
-                                  fontSize: 10,
-                                  fontWeight: FontWeight.w800,
-                                ),
-                              )
-                            : null,
-                      ),
-                    ),
-                  ),
-                  Positioned(
-                    top: -6,
-                    right: -8,
-                    child: ThoughtCloudBadge(
-                      vibe: widget.vibe,
-                      avatarRadius: 37,
-                    ),
-                  ),
-                ] else ...[
-                  Container(
-                    width: 74,
-                    height: 74,
-                    decoration: BoxDecoration(
-                      color: U.surfaceContainerHigh,
-                      borderRadius: BorderRadius.circular(22),
-                      border: Border.all(
-                        color: widget.vibe != null
-                            ? U.primary
-                            : U.outlineVariant.withValues(alpha: 0.35),
-                        width: widget.vibe != null ? 2.2 : 1.0,
-                      ),
-                    ),
-                    padding: const EdgeInsets.all(3.5),
-                    child: ClipRRect(
-                      borderRadius: BorderRadius.circular(18),
-                      child: photoUrl != null && photoUrl.isNotEmpty
-                          ? CachedNetworkImage(
-                              imageUrl: photoUrl,
-                              fit: BoxFit.cover,
-                            )
-                          : Container(
-                              color: U.primary.withValues(alpha: 0.14),
-                              alignment: Alignment.center,
-                              child: Text(
-                                displayName.isNotEmpty
-                                    ? displayName[0].toUpperCase()
-                                    : 'U',
-                                style: GoogleFonts.robotoFlex(
-                                  color: U.primary,
-                                  fontSize: 26,
-                                  fontWeight: FontWeight.w800,
-                                ),
-                              ),
-                            ),
-                    ),
-                  ),
-                  // Vibe thought cloud top-right
-                  if (widget.vibe != null)
-                    Positioned(
-                      top: -6,
-                      right: -8,
-                      child: ThoughtCloudBadge(
-                        vibe: widget.vibe,
-                        avatarRadius: 37,
-                      ),
-                    ),
-                ],
-              ],
-            ),
-
-            const SizedBox(height: 10),
-
-            // Name row
-            Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Flexible(
-                  child: Text(
-                    firstName,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    textAlign: TextAlign.center,
-                    style: GoogleFonts.robotoFlex(
-                      color: U.text,
-                      fontSize: 14.5,
-                      fontWeight: FontWeight.w800,
-                    ),
-                  ),
-                ),
-                if (isSuperuser) ...[
-                  const SizedBox(width: 3),
-                  const SuperUserBadge(size: 13),
-                ],
-              ],
-            ),
-
-            // Branch text pill
-            if (branch.isNotEmpty) ...[
-              const SizedBox(height: 3),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                decoration: BoxDecoration(
-                  color: U.surfaceContainerHighest,
-                  borderRadius: M3Shapes.fullRadius,
-                ),
-                child: Text(
-                  branch,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  textAlign: TextAlign.center,
-                  style: GoogleFonts.robotoFlex(
-                    color: U.sub,
-                    fontSize: 10.5,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-              ),
-            ],
-
-            const Spacer(),
-
-            // Wave button (or "You" container for current user)
-            if (!isMe)
-              UtopiaWaveButton(
-                hasWaved: _hasWaved,
-                onWave: _handleWave,
-                variant: WaveButtonVariant.standard,
-              )
-            else
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.symmetric(vertical: 6.5),
-                decoration: BoxDecoration(
-                  color: U.surfaceContainerHighest,
-                  borderRadius: M3Shapes.fullRadius,
-                  border: Border.all(color: U.outlineVariant.withValues(alpha: 0.35), width: 0.8),
-                ),
-                child: Center(
-                  child: Text(
-                    'You',
-                    style: GoogleFonts.robotoFlex(
-                      color: U.primary,
-                      fontSize: 11.5,
-                      fontWeight: FontWeight.w800,
-                    ),
-                  ),
-                ),
-              ),
-                  ],
-                ),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-// ────────────────────────────────────────────────────────────────────────────
-// PEER LIST TILE (Material 3 Expressive Card)
+// PEER LIST TILE (Clean Instagram-style profile row, borderless & unboxed)
 // ────────────────────────────────────────────────────────────────────────────
 class _PeerListTile extends StatefulWidget {
   const _PeerListTile({
     super.key,
     required this.user,
-    required this.vibe,
     required this.currentUid,
-    required this.interactionService,
     required this.followService,
     required this.onTap,
     required this.onLongPress,
   });
 
   final Map<String, dynamic> user;
-  final CampusVibe? vibe;
   final String currentUid;
-  final PeopleInteractionService interactionService;
   final FollowService followService;
   final VoidCallback onTap;
   final VoidCallback onLongPress;
@@ -1959,250 +938,111 @@ class _PeerListTileState extends State<_PeerListTile> {
       (widget.user['displayName'] ?? 'Student').toString(),
     );
     final photoUrl = widget.user['photoUrl']?.toString();
-    final bio = (widget.user['bio'] ?? '').toString().trim();
     final branch = (widget.user['branch'] ?? '').toString().trim();
-    final isSuperuser = widget.user['role'] == 'superuser';
+    final roleBadge = RoleBadge.fromUserData(widget.user, size: 13);
     final isMe = uid == widget.currentUid;
 
     final cs = Theme.of(context).colorScheme;
-    return M3Pressable(
-      onTap: widget.onTap,
-      scaleFactor: 0.98,
-      borderRadius: BorderRadius.circular(20),
-      child: Container(
-        margin: const EdgeInsets.fromLTRB(20, 0, 20, 10),
-        clipBehavior: Clip.antiAlias,
-        decoration: BoxDecoration(
-          color: cs.surfaceContainer,
-          borderRadius: BorderRadius.circular(20),
-        ),
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: widget.onTap,
+        onLongPress: widget.onLongPress,
+        splashColor: cs.onSurface.withValues(alpha: 0.04),
+        highlightColor: cs.onSurface.withValues(alpha: 0.03),
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
           child: Row(
             children: [
-              // Squircle Avatar + Status Badge
-              Stack(
-                clipBehavior: Clip.none,
-                children: [
-                if (widget.vibe != null &&
-                    widget.vibe!.mediaUrl != null &&
-                    widget.vibe!.mediaUrl!.isNotEmpty) ...[
-                  // Squircle status media container
-                  Container(
-                    width: 56,
-                    height: 56,
-                    decoration: BoxDecoration(
-                      color: U.surfaceContainerHighest,
-                      borderRadius: BorderRadius.circular(18),
-                      border: Border.all(
-                        color: U.primary,
-                        width: 2.0,
-                      ),
-                    ),
-                    child: ClipRRect(
-                      borderRadius: BorderRadius.circular(16),
-                      child: CachedNetworkImage(
-                        imageUrl: widget.vibe!.mediaUrl!,
-                        fit: BoxFit.cover,
-                        placeholder: (context, url) => Container(
-                          color: U.surface,
-                          alignment: Alignment.center,
-                          child: SizedBox(
-                            width: 16,
-                            height: 16,
-                            child: CircularProgressIndicator(
-                              strokeWidth: 1.8,
-                              valueColor: AlwaysStoppedAnimation<Color>(U.primary),
-                            ),
-                          ),
+              CircleAvatar(
+                radius: 25,
+                backgroundColor: cs.primaryContainer,
+                backgroundImage: photoUrl != null && photoUrl.isNotEmpty
+                    ? CachedNetworkImageProvider(photoUrl)
+                    : null,
+                child: (photoUrl == null || photoUrl.isEmpty)
+                    ? Text(
+                        displayName.isNotEmpty
+                            ? displayName[0].toUpperCase()
+                            : 'U',
+                        style: GoogleFonts.inter(
+                          color: cs.onPrimaryContainer,
+                          fontSize: 18,
+                          fontWeight: FontWeight.w600,
                         ),
-                        errorWidget: (context, url, error) => Icon(Icons.broken_image_rounded, size: 18, color: U.sub),
-                      ),
-                    ),
-                  ),
-                  // Small profile icon overlay
-                  Positioned(
-                    right: -2,
-                    bottom: -2,
-                    child: Container(
-                      decoration: BoxDecoration(
-                        shape: BoxShape.circle,
-                        border: Border.all(color: U.surface, width: 1.8),
-                      ),
-                      child: CircleAvatar(
-                        radius: 9,
-                        backgroundColor: U.surfaceContainerHigh,
-                        backgroundImage: photoUrl != null && photoUrl.isNotEmpty
-                            ? CachedNetworkImageProvider(photoUrl)
-                            : null,
-                        child: photoUrl == null || photoUrl.isEmpty
-                            ? Text(
-                                displayName.isNotEmpty ? displayName[0].toUpperCase() : 'U',
-                                style: GoogleFonts.robotoFlex(
-                                  color: U.primary,
-                                  fontSize: 8.5,
-                                  fontWeight: FontWeight.w800,
-                                ),
-                              )
-                            : null,
-                      ),
-                    ),
-                  ),
-                  Positioned(
-                    top: -6,
-                    right: -8,
-                    child: ThoughtCloudBadge(
-                      vibe: widget.vibe,
-                      avatarRadius: 28,
-                      compact: true,
-                    ),
-                  ),
-                ] else ...[
-                  Container(
-                    width: 56,
-                    height: 56,
-                    decoration: BoxDecoration(
-                      color: U.surfaceContainerHigh,
-                      borderRadius: BorderRadius.circular(18),
-                      border: Border.all(
-                        color: widget.vibe != null
-                            ? U.primary
-                            : U.outlineVariant.withValues(alpha: 0.35),
-                        width: widget.vibe != null ? 2.0 : 0.8,
-                      ),
-                    ),
-                    padding: const EdgeInsets.all(2.5),
-                    child: ClipRRect(
-                      borderRadius: BorderRadius.circular(15),
-                      child: photoUrl != null && photoUrl.isNotEmpty
-                          ? CachedNetworkImage(
-                              imageUrl: photoUrl,
-                              fit: BoxFit.cover,
-                            )
-                          : Container(
-                              color: U.primary.withValues(alpha: 0.14),
-                              alignment: Alignment.center,
-                              child: Text(
-                                displayName.isNotEmpty
-                                    ? displayName[0].toUpperCase()
-                                    : 'U',
-                                style: GoogleFonts.robotoFlex(
-                                  color: U.primary,
-                                  fontSize: 20,
-                                  fontWeight: FontWeight.w800,
-                                ),
-                              ),
-                            ),
-                    ),
-                  ),
-                  if (widget.vibe != null)
-                    Positioned(
-                      top: -6,
-                      right: -8,
-                      child: ThoughtCloudBadge(
-                        vibe: widget.vibe,
-                        avatarRadius: 28,
-                        compact: true,
-                      ),
-                    ),
-                ],
-              ],
-            ),
-            const SizedBox(width: 14),
+                      )
+                    : null,
+              ),
+              const SizedBox(width: 14),
 
-            // Info Column
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      Flexible(
-                        child: Text(
-                          displayName,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: GoogleFonts.robotoFlex(
-                            color: U.text,
-                            fontSize: 14.5,
-                            fontWeight: FontWeight.w800,
+              // Profile info
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Row(
+                      children: [
+                        Flexible(
+                          child: Text(
+                            displayName,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: GoogleFonts.inter(
+                              color: cs.onSurface,
+                              fontSize: 14.5,
+                              fontWeight: FontWeight.w600,
+                              letterSpacing: -0.2,
+                            ),
                           ),
                         ),
-                      ),
-                      if (isSuperuser) ...[
-                        const SizedBox(width: 4),
-                        const SuperUserBadge(size: 13),
+                        if (roleBadge is! SizedBox) ...[
+                          const SizedBox(width: 4),
+                          roleBadge,
+                        ],
                       ],
-                    ],
-                  ),
-                  const SizedBox(height: 3),
-                  if (branch.isNotEmpty)
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
-                      decoration: BoxDecoration(
-                        color: U.surfaceContainerHighest,
-                        borderRadius: M3Shapes.fullRadius,
-                      ),
-                      child: Text(
+                    ),
+                    if (branch.isNotEmpty) ...[
+                      const SizedBox(height: 2),
+                      Text(
                         branch,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: GoogleFonts.robotoFlex(
-                          color: U.sub,
-                          fontSize: 10,
-                          fontWeight: FontWeight.w600,
+                        style: GoogleFonts.inter(
+                          color: cs.onSurfaceVariant,
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w400,
                         ),
                       ),
-                    ),
-                  if (widget.vibe != null) ...[
-                    const SizedBox(height: 3),
-                    Text(
-                      '${widget.vibe!.emoji} ${widget.vibe!.text}',
-                      style: GoogleFonts.robotoFlex(
-                        color: U.primary,
-                        fontSize: 12,
-                        fontWeight: FontWeight.w700,
-                      ),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ] else if (bio.isNotEmpty) ...[
-                    const SizedBox(height: 3),
-                    Text(
-                      bio,
-                      style: GoogleFonts.robotoFlex(color: U.sub, fontSize: 12),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
+                    ],
                   ],
-                ],
+                ),
               ),
-            ),
-            const SizedBox(width: 10),
+              const SizedBox(width: 12),
 
-            // Actions
-            if (!isMe)
-              StreamBuilder<FollowStatus>(
-                stream: widget.followService.followStatusStream(widget.currentUid, uid),
-                builder: (context, statusSnap) {
-                  final status = statusSnap.data ?? FollowStatus.notFollowing;
-                  return _InlineFollowButton(
-                    status: status,
-                    loading: _loadingFollow,
-                    onTap: () => _handleFollow(status),
-                  );
-                },
-              ),
-          ],
+              // Action button
+              if (!isMe)
+                StreamBuilder<FollowStatus>(
+                  stream: widget.followService.followStatusStream(widget.currentUid, uid),
+                  builder: (context, statusSnap) {
+                    final status = statusSnap.data ?? FollowStatus.notFollowing;
+                    return _InlineFollowButton(
+                      status: status,
+                      loading: _loadingFollow,
+                      onTap: () => _handleFollow(status),
+                    );
+                  },
+                ),
+            ],
+          ),
         ),
       ),
-    ),
     );
   }
 }
 
 // ────────────────────────────────────────────────────────────────────────────
-// INLINE FOLLOW BUTTON (Material 3 Expressive Pill)
+// INLINE FOLLOW BUTTON (Clean Instagram-style compact pill)
 // ────────────────────────────────────────────────────────────────────────────
 class _InlineFollowButton extends StatelessWidget {
   const _InlineFollowButton({
@@ -2217,63 +1057,66 @@ class _InlineFollowButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    String label;
-    Color bg;
-    Color fg;
-    bool bordered;
+    final cs = Theme.of(context).colorScheme;
+    final String label;
+    final Color bg;
+    final Color fg;
 
     switch (status) {
       case LinkStatus.notLinked:
-        label = 'Link Up';
-        bg = U.primary;
-        fg = U.getContrastColor(U.primary);
-        bordered = false;
+        label = 'Link';
+        bg = cs.primary;
+        fg = cs.onPrimary;
         break;
       case LinkStatus.requested:
         label = 'Requested';
-        bg = U.surfaceContainerHigh;
-        fg = U.sub;
-        bordered = true;
+        bg = cs.surfaceContainerHigh;
+        fg = cs.onSurfaceVariant;
         break;
       case LinkStatus.hasIncomingRequest:
         label = 'Accept';
-        bg = U.primary;
-        fg = U.getContrastColor(U.primary);
-        bordered = false;
+        bg = cs.primary;
+        fg = cs.onPrimary;
         break;
       case LinkStatus.linked:
         label = 'Linked';
-        bg = U.surfaceContainerHigh;
-        fg = U.sub;
-        bordered = true;
+        bg = cs.surfaceContainerHigh;
+        fg = cs.onSurface;
         break;
     }
 
     return M3Pressable(
       onTap: onTap,
-      scaleFactor: 0.92,
-      borderRadius: M3Shapes.fullRadius,
+      scaleFactor: 0.94,
+      borderRadius: BorderRadius.circular(10),
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 180),
         curve: Curves.easeOutCubic,
-        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
+        height: 32,
+        constraints: const BoxConstraints(minWidth: 78),
+        padding: const EdgeInsets.symmetric(horizontal: 14),
         decoration: BoxDecoration(
           color: bg,
-          borderRadius: M3Shapes.fullRadius,
-          border: bordered
-              ? Border.all(color: U.outlineVariant.withValues(alpha: 0.4), width: 0.8)
-              : null,
+          borderRadius: BorderRadius.circular(10),
         ),
         child: Center(
           child: loading
-              ? const UtopiaLoader(scale: 0.22)
+              ? SizedBox(
+                  width: 14,
+                  height: 14,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    color: fg,
+                  ),
+                )
               : Text(
                   label,
                   maxLines: 1,
-                  style: GoogleFonts.robotoFlex(
+                  style: GoogleFonts.inter(
                     color: fg,
-                    fontSize: 11.5,
-                    fontWeight: FontWeight.w800,
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w600,
+                    letterSpacing: -0.1,
                   ),
                 ),
         ),
@@ -2283,873 +1126,17 @@ class _InlineFollowButton extends StatelessWidget {
 }
 
 // ────────────────────────────────────────────────────────────────────────────
-// SET CAMPUS STATUS BOTTOM SHEET (Material 3 Expressive)
-// ────────────────────────────────────────────────────────────────────────────
-class _SetStatusSheet extends StatefulWidget {
-  const _SetStatusSheet({
-    required this.initialVibe,
-    required this.currentUserName,
-    required this.currentUserPhoto,
-    required this.onStatusSaved,
-    required this.onStatusCleared,
-  });
-
-  final CampusVibe? initialVibe;
-  final String currentUserName;
-  final String? currentUserPhoto;
-  final void Function(
-    String emoji,
-    String text,
-    String? location,
-    int durationHours,
-    String? mediaUrl,
-  ) onStatusSaved;
-  final VoidCallback onStatusCleared;
-
-  @override
-  State<_SetStatusSheet> createState() => _SetStatusSheetState();
-}
-
-class _SetStatusSheetState extends State<_SetStatusSheet> {
-  late final TextEditingController _textController;
-  late String _selectedEmoji;
-  String? _selectedLocation;
-  int _selectedDurationHours = 24;
-  String? _selectedMediaUrl;
-
-  static const List<String> _emojis = [
-    '📚', '🏛️', '🫠', '☕', '💻', '🏃', '🔋', '✍️',
-    '🎧', '📖', '🔬', '🥪', '🤝', '🏠', '💡', '✨',
-  ];
-
-  static const List<String> _spots = [
-    'Library', 'Canteen', 'Lab', 'Classroom', 'Hostel', 'Campus Grounds', 'Sports Complex',
-  ];
-
-  static const List<Map<String, String>> _presets = [
-    {'emoji': '📚', 'text': 'Studying (allegedly)'},
-    {'emoji': '🏛️', 'text': 'Here for the attendance'},
-    {'emoji': '🫠', 'text': 'Brain is buffering'},
-    {'emoji': '☕', 'text': 'Fueled by caffeine'},
-    {'emoji': '💻', 'text': 'Fighting runtime errors'},
-    {'emoji': '🏃', 'text': 'Sprinting to lecture'},
-    {'emoji': '🔋', 'text': 'Social battery at 1%'},
-    {'emoji': '✍️', 'text': 'Speedrunning assignments'},
-    {'emoji': '🎧', 'text': 'Focus mode'},
-    {'emoji': '📖', 'text': 'In the library'},
-    {'emoji': '🔬', 'text': 'In the lab'},
-    {'emoji': '🥪', 'text': 'Canteen run'},
-    {'emoji': '🤝', 'text': 'Group study'},
-    {'emoji': '🏠', 'text': 'Hibernating at hostel'},
-  ];
-
-  @override
-  void initState() {
-    super.initState();
-    _selectedEmoji = widget.initialVibe?.emoji ?? '📚';
-    _textController = TextEditingController(text: widget.initialVibe?.text ?? '');
-    _selectedLocation = widget.initialVibe?.location;
-    _selectedDurationHours = widget.initialVibe?.durationHours ?? 24;
-    _selectedMediaUrl = widget.initialVibe?.mediaUrl;
-    _textController.addListener(() {
-      if (mounted) setState(() {});
-    });
-  }
-
-  @override
-  void dispose() {
-    _textController.dispose();
-    super.dispose();
-  }
-
-  void _save() {
-    final text = _textController.text.trim();
-    if (text.isEmpty && (_selectedMediaUrl == null || _selectedMediaUrl!.isEmpty)) return;
-    HapticFeedback.selectionClick();
-    final hasMedia = _selectedMediaUrl != null && _selectedMediaUrl!.isNotEmpty;
-    widget.onStatusSaved(
-      hasMedia ? '' : _selectedEmoji,
-      text,
-      _selectedLocation,
-      _selectedDurationHours,
-      _selectedMediaUrl,
-    );
-    Navigator.pop(context);
-  }
-
-  void _clear() {
-    HapticFeedback.lightImpact();
-    widget.onStatusCleared();
-    Navigator.pop(context);
-  }
-
-  void _openMediaPicker() {
-    ChatMediaPickerSheet.show(
-      context,
-      onSelectGif: (url) {
-        setState(() => _selectedMediaUrl = url);
-      },
-      onSelectSticker: (url) {
-        setState(() => _selectedMediaUrl = url);
-      },
-      onSelectEmoji: (emoji) {
-        setState(() => _selectedEmoji = emoji);
-      },
-    );
-  }
-
-  void _openCustomEmojiDialog() {
-    final emojiController = TextEditingController();
-    showDialog(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDialogState) {
-          final currentInput = emojiController.text.trim();
-          final previewEmoji = currentInput.isNotEmpty
-              ? currentInput.characters.first
-              : _selectedEmoji;
-
-          return AlertDialog(
-            backgroundColor: U.surfaceContainerHigh,
-            shape: RoundedRectangleBorder(borderRadius: M3Shapes.extraLargeRadius),
-            title: Row(
-              children: [
-                Icon(Icons.emoji_emotions_outlined, color: U.primary, size: 22),
-                const SizedBox(width: 8),
-                Text(
-                  'Choose Emoji',
-                  style: GoogleFonts.robotoFlex(color: U.text, fontWeight: FontWeight.w800, fontSize: 17),
-                ),
-              ],
-            ),
-            content: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    'Pick a quick emoji or type any from your keyboard',
-                    style: GoogleFonts.robotoFlex(color: U.sub, fontSize: 12.5),
-                  ),
-                  const SizedBox(height: 14),
-                  Container(
-                    width: 64,
-                    height: 64,
-                    alignment: Alignment.center,
-                    decoration: BoxDecoration(
-                      color: U.surfaceContainerLowest,
-                      shape: BoxShape.circle,
-                      border: Border.all(color: U.primary, width: 1.5),
-                    ),
-                    child: Text(
-                      previewEmoji,
-                      style: const TextStyle(fontSize: 30),
-                    ),
-                  ).animate().scale(curve: Curves.easeOutBack, duration: 250.ms),
-                  const SizedBox(height: 14),
-                  Wrap(
-                    spacing: 6,
-                    runSpacing: 6,
-                    alignment: WrapAlignment.center,
-                    children: _emojis.map((e) {
-                      return GestureDetector(
-                        onTap: () {
-                          HapticFeedback.selectionClick();
-                          emojiController.text = e;
-                          setDialogState(() {});
-                        },
-                        child: AnimatedContainer(
-                          duration: const Duration(milliseconds: 150),
-                          width: 36,
-                          height: 36,
-                          alignment: Alignment.center,
-                          decoration: BoxDecoration(
-                            color: previewEmoji == e
-                                ? U.primary.withValues(alpha: 0.18)
-                                : U.surfaceContainerLowest,
-                            borderRadius: BorderRadius.circular(10),
-                            border: Border.all(
-                              color: previewEmoji == e
-                                  ? U.primary
-                                  : U.outlineVariant.withValues(alpha: 0.35),
-                              width: 0.8,
-                            ),
-                          ),
-                          child: Text(e, style: const TextStyle(fontSize: 18)),
-                        ),
-                      );
-                    }).toList(),
-                  ),
-                  const SizedBox(height: 14),
-                  TextField(
-                    controller: emojiController,
-                    autofocus: false,
-                    textAlign: TextAlign.center,
-                    style: const TextStyle(fontSize: 20),
-                    decoration: InputDecoration(
-                      hintText: 'Or type any emoji...',
-                      hintStyle: GoogleFonts.robotoFlex(color: U.sub, fontSize: 13),
-                      filled: true,
-                      fillColor: U.surfaceContainerLowest,
-                      contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                      border: OutlineInputBorder(
-                        borderRadius: M3Shapes.mediumRadius,
-                        borderSide: BorderSide(color: U.outlineVariant.withValues(alpha: 0.35)),
-                      ),
-                      focusedBorder: OutlineInputBorder(
-                        borderRadius: M3Shapes.mediumRadius,
-                        borderSide: BorderSide(color: U.primary, width: 1.8),
-                      ),
-                    ),
-                    onChanged: (val) {
-                      setDialogState(() {});
-                    },
-                  ),
-                ],
-              ),
-            ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(ctx),
-                child: Text('Cancel', style: GoogleFonts.robotoFlex(color: U.sub, fontWeight: FontWeight.w700)),
-              ),
-              FilledButton(
-                style: FilledButton.styleFrom(
-                  backgroundColor: U.primary,
-                  foregroundColor: U.getContrastColor(U.primary),
-                  shape: RoundedRectangleBorder(borderRadius: M3Shapes.fullRadius),
-                  elevation: 0,
-                ),
-                onPressed: () {
-                  final text = emojiController.text.trim();
-                  if (text.isNotEmpty) {
-                    HapticFeedback.selectionClick();
-                    setState(() {
-                      _selectedEmoji = text.characters.first;
-                    });
-                  }
-                  Navigator.pop(ctx);
-                },
-                child: Text('Apply', style: GoogleFonts.robotoFlex(fontWeight: FontWeight.w800)),
-              ),
-            ],
-          );
-        },
-      ),
-    );
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final hasActive = widget.initialVibe != null;
-    final currentText = _textController.text.trim();
-    final hasMedia = _selectedMediaUrl != null && _selectedMediaUrl!.isNotEmpty;
-    final isEmpty = currentText.isEmpty && !hasMedia;
-
-    return Container(
-      decoration: BoxDecoration(
-        color: U.surfaceContainerHigh,
-        borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
-        border: Border.all(color: U.outlineVariant.withValues(alpha: 0.35), width: 0.8),
-      ),
-      padding: EdgeInsets.fromLTRB(20, 12, 20, MediaQuery.of(context).viewInsets.bottom + 20),
-      child: SafeArea(
-        top: false,
-        child: SingleChildScrollView(
-          physics: const BouncingScrollPhysics(),
-          keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              // M3 Drag Handle
-              Center(
-                child: Container(
-                  width: 36,
-                  height: 4,
-                  decoration: BoxDecoration(
-                    color: U.outlineVariant,
-                    borderRadius: M3Shapes.fullRadius,
-                  ),
-                ),
-              ),
-              const SizedBox(height: 12),
-
-              // Header Row
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        hasActive ? 'Update Status' : 'Set Campus Status',
-                        style: GoogleFonts.robotoFlex(
-                          color: U.text,
-                          fontSize: 18,
-                          fontWeight: FontWeight.w800,
-                          letterSpacing: -0.3,
-                        ),
-                      ),
-                      const SizedBox(height: 1),
-                      Text(
-                        'Share what you\'re up to with classmates',
-                        style: GoogleFonts.robotoFlex(color: U.sub, fontSize: 11.5),
-                      ),
-                    ],
-                  ),
-                  if (hasActive)
-                    TextButton.icon(
-                      onPressed: _clear,
-                      icon: Icon(Icons.delete_outline_rounded, size: 15, color: U.red),
-                      label: Text(
-                        'Clear',
-                        style: GoogleFonts.robotoFlex(
-                          color: U.red,
-                          fontSize: 13,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                      style: TextButton.styleFrom(
-                        backgroundColor: U.red.withValues(alpha: 0.08),
-                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                        minimumSize: Size.zero,
-                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                        shape: RoundedRectangleBorder(borderRadius: M3Shapes.fullRadius),
-                      ),
-                    ),
-                ],
-              ),
-              const SizedBox(height: 14),
-
-              // ── 1. Unified Status Composer Card ──
-              Container(
-                decoration: BoxDecoration(
-                  color: U.surfaceContainer,
-                  borderRadius: BorderRadius.circular(22),
-                  border: Border.all(
-                    color: !isEmpty ? U.primary.withValues(alpha: 0.5) : U.outlineVariant.withValues(alpha: 0.4),
-                    width: !isEmpty ? 1.4 : 0.8,
-                  ),
-                ),
-                padding: const EdgeInsets.all(12),
-                child: Column(
-                  children: [
-                    Row(
-                      crossAxisAlignment: CrossAxisAlignment.center,
-                      children: [
-                        // Emoji Avatar Button
-                        M3Pressable(
-                          onTap: _openCustomEmojiDialog,
-                          scaleFactor: 0.92,
-                          borderRadius: BorderRadius.circular(16),
-                          child: Stack(
-                            clipBehavior: Clip.none,
-                            children: [
-                              Container(
-                                width: 48,
-                                height: 48,
-                                alignment: Alignment.center,
-                                decoration: BoxDecoration(
-                                  color: U.primary.withValues(alpha: 0.12),
-                                  borderRadius: BorderRadius.circular(16),
-                                  border: Border.all(
-                                    color: U.primary.withValues(alpha: 0.25),
-                                    width: 1,
-                                  ),
-                                ),
-                                child: Text(
-                                  _selectedEmoji,
-                                  style: const TextStyle(fontSize: 24),
-                                ),
-                              ),
-                              Positioned(
-                                right: -2,
-                                bottom: -2,
-                                child: Container(
-                                  padding: const EdgeInsets.all(3),
-                                  decoration: BoxDecoration(
-                                    color: U.primary,
-                                    shape: BoxShape.circle,
-                                    border: Border.all(color: U.surfaceContainer, width: 1.5),
-                                  ),
-                                  child: Icon(
-                                    Icons.edit,
-                                    size: 8,
-                                    color: U.getContrastColor(U.primary),
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                        const SizedBox(width: 12),
-
-                        // Text Field
-                        Expanded(
-                          child: TextField(
-                            controller: _textController,
-                            autofocus: widget.initialVibe == null && !hasMedia,
-                            style: GoogleFonts.robotoFlex(
-                              color: U.text,
-                              fontSize: 15,
-                              fontWeight: FontWeight.w600,
-                            ),
-                            maxLength: 50,
-                            decoration: InputDecoration(
-                              hintText: hasMedia ? 'Add a caption (optional)...' : 'What\'s happening?',
-                              hintStyle: GoogleFonts.robotoFlex(
-                                color: U.sub.withValues(alpha: 0.7),
-                                fontSize: 14,
-                                fontWeight: FontWeight.w400,
-                              ),
-                              border: InputBorder.none,
-                              isDense: true,
-                              counterText: '',
-                              contentPadding: const EdgeInsets.symmetric(vertical: 8),
-                            ),
-                          ),
-                        ),
-
-                        // Clear text button
-                        if (_textController.text.isNotEmpty)
-                          IconButton(
-                            icon: Icon(Icons.cancel_rounded, size: 18, color: U.sub),
-                            padding: EdgeInsets.zero,
-                            constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
-                            onPressed: () {
-                              HapticFeedback.selectionClick();
-                              _textController.clear();
-                              setState(() {});
-                            },
-                          ),
-                      ],
-                    ),
-
-                    // Attached Media Preview
-                    if (hasMedia) ...[
-                      const SizedBox(height: 10),
-                      Container(
-                        padding: const EdgeInsets.all(8),
-                        decoration: BoxDecoration(
-                          color: U.surfaceContainerLowest,
-                          borderRadius: BorderRadius.circular(14),
-                          border: Border.all(color: U.primary.withValues(alpha: 0.35), width: 1),
-                        ),
-                        child: Row(
-                          children: [
-                            ClipRRect(
-                              borderRadius: BorderRadius.circular(10),
-                              child: CachedNetworkImage(
-                                imageUrl: _selectedMediaUrl!,
-                                width: 44,
-                                height: 44,
-                                fit: BoxFit.cover,
-                                placeholder: (context, url) => SizedBox(
-                                  width: 44,
-                                  height: 44,
-                                  child: Center(
-                                    child: SizedBox(
-                                      width: 16,
-                                      height: 16,
-                                      child: CircularProgressIndicator(strokeWidth: 2, valueColor: AlwaysStoppedAnimation<Color>(U.primary)),
-                                    ),
-                                  ),
-                                ),
-                                errorWidget: (context, url, error) => const Icon(Icons.broken_image_rounded, size: 20),
-                              ),
-                            ),
-                            const SizedBox(width: 10),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    'Attached Media',
-                                    style: GoogleFonts.robotoFlex(
-                                      color: U.primary,
-                                      fontSize: 12,
-                                      fontWeight: FontWeight.w700,
-                                    ),
-                                  ),
-                                  Text(
-                                    'Will show on your campus bubble',
-                                    style: GoogleFonts.robotoFlex(color: U.sub, fontSize: 10.5),
-                                  ),
-                                ],
-                              ),
-                            ),
-                            TextButton(
-                              onPressed: _openMediaPicker,
-                              style: TextButton.styleFrom(
-                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                                minimumSize: Size.zero,
-                              ),
-                              child: Text('Change', style: GoogleFonts.robotoFlex(fontSize: 11.5, fontWeight: FontWeight.w700, color: U.primary)),
-                            ),
-                            IconButton(
-                              icon: Icon(Icons.close_rounded, size: 16, color: U.red),
-                              padding: EdgeInsets.zero,
-                              constraints: const BoxConstraints(minWidth: 24, minHeight: 24),
-                              onPressed: () {
-                                HapticFeedback.lightImpact();
-                                setState(() => _selectedMediaUrl = null);
-                              },
-                            ),
-                          ],
-                        ),
-                      ).animate().fadeIn(duration: 200.ms).scale(curve: Curves.easeOutBack),
-                    ],
-
-                    const SizedBox(height: 8),
-                    Divider(height: 1, thickness: 0.5, color: U.outlineVariant.withValues(alpha: 0.3)),
-                    const SizedBox(height: 8),
-
-                    // Quick Action Badges (GIF, Location, Expiry)
-                    Row(
-                      children: [
-                        // GIF / Sticker Trigger
-                        M3Pressable(
-                          onTap: _openMediaPicker,
-                          scaleFactor: 0.94,
-                          borderRadius: M3Shapes.fullRadius,
-                          child: AnimatedContainer(
-                            duration: const Duration(milliseconds: 180),
-                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                            decoration: BoxDecoration(
-                              color: hasMedia ? U.primary.withValues(alpha: 0.14) : U.surfaceContainerHigh,
-                              borderRadius: M3Shapes.fullRadius,
-                              border: Border.all(
-                                color: hasMedia ? U.primary : U.outlineVariant.withValues(alpha: 0.35),
-                                width: 0.8,
-                              ),
-                            ),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Icon(Icons.gif_box_rounded, size: 14, color: hasMedia ? U.primary : U.sub),
-                                const SizedBox(width: 4),
-                                Text(
-                                  hasMedia ? 'GIF Added' : 'GIF / Sticker',
-                                  style: GoogleFonts.robotoFlex(
-                                    color: hasMedia ? U.primary : U.text,
-                                    fontSize: 11,
-                                    fontWeight: hasMedia ? FontWeight.w700 : FontWeight.w600,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 6),
-
-                        // Location Spot Pill
-                        if (_selectedLocation != null) ...[
-                          M3Pressable(
-                            onTap: () {
-                              HapticFeedback.selectionClick();
-                              setState(() => _selectedLocation = null);
-                            },
-                            scaleFactor: 0.94,
-                            borderRadius: M3Shapes.fullRadius,
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                              decoration: BoxDecoration(
-                                color: U.primary.withValues(alpha: 0.14),
-                                borderRadius: M3Shapes.fullRadius,
-                                border: Border.all(color: U.primary, width: 0.8),
-                              ),
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Icon(Icons.location_on_rounded, size: 13, color: U.primary),
-                                  const SizedBox(width: 3),
-                                  Text(
-                                    _selectedLocation!,
-                                    style: GoogleFonts.robotoFlex(
-                                      color: U.primary,
-                                      fontSize: 11,
-                                      fontWeight: FontWeight.w700,
-                                    ),
-                                  ),
-                                  const SizedBox(width: 3),
-                                  Icon(Icons.close_rounded, size: 11, color: U.primary),
-                                ],
-                              ),
-                            ),
-                          ).animate().scale(curve: Curves.easeOutBack, duration: 180.ms),
-                          const SizedBox(width: 6),
-                        ],
-
-                        const Spacer(),
-
-                        // Expiry Pill
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                          decoration: BoxDecoration(
-                            color: U.surfaceContainerLowest,
-                            borderRadius: M3Shapes.fullRadius,
-                            border: Border.all(color: U.outlineVariant.withValues(alpha: 0.3), width: 0.7),
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(Icons.timer_outlined, size: 12, color: U.sub),
-                              const SizedBox(width: 3),
-                              Text(
-                                _selectedDurationHours == 24 ? '24h' : '${_selectedDurationHours}h',
-                                style: GoogleFonts.robotoFlex(color: U.sub, fontSize: 10.5, fontWeight: FontWeight.w600),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 16),
-
-              // ── 2. Quick Vibes (Curated Horizontal Row) ──
-              Text(
-                'QUICK VIBES',
-                style: GoogleFonts.robotoFlex(
-                  color: U.sub,
-                  fontSize: 10.5,
-                  fontWeight: FontWeight.w800,
-                  letterSpacing: 1.0,
-                ),
-              ),
-              const SizedBox(height: 8),
-              SizedBox(
-                height: 34,
-                child: ListView.separated(
-                  scrollDirection: Axis.horizontal,
-                  physics: const BouncingScrollPhysics(),
-                  itemCount: _presets.length,
-                  separatorBuilder: (context, index) => const SizedBox(width: 6),
-                  itemBuilder: (context, index) {
-                    final p = _presets[index];
-                    final isSelected = _selectedEmoji == p['emoji'] && _textController.text == p['text'];
-                    return M3Pressable(
-                      onTap: () {
-                        HapticFeedback.selectionClick();
-                        setState(() {
-                          _selectedEmoji = p['emoji']!;
-                          _textController.text = p['text']!;
-                        });
-                      },
-                      scaleFactor: 0.94,
-                      borderRadius: M3Shapes.fullRadius,
-                      child: AnimatedContainer(
-                        duration: const Duration(milliseconds: 160),
-                        curve: Curves.easeOutCubic,
-                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                        decoration: BoxDecoration(
-                          color: isSelected ? U.primary.withValues(alpha: 0.16) : U.surfaceContainer,
-                          borderRadius: M3Shapes.fullRadius,
-                          border: Border.all(
-                            color: isSelected ? U.primary : U.outlineVariant.withValues(alpha: 0.35),
-                            width: isSelected ? 1.4 : 0.7,
-                          ),
-                        ),
-                        child: Text(
-                          '${p['emoji']} ${p['text']}',
-                          style: GoogleFonts.robotoFlex(
-                            color: isSelected ? U.primary : U.text,
-                            fontSize: 12,
-                            fontWeight: isSelected ? FontWeight.w800 : FontWeight.w600,
-                          ),
-                        ),
-                      ),
-                    );
-                  },
-                ),
-              ),
-              const SizedBox(height: 16),
-
-              // ── 3. Campus Location Spots (Horizontal Chips) ──
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Text(
-                    'CAMPUS SPOT',
-                    style: GoogleFonts.robotoFlex(
-                      color: U.sub,
-                      fontSize: 10.5,
-                      fontWeight: FontWeight.w800,
-                      letterSpacing: 1.0,
-                    ),
-                  ),
-                  if (_selectedLocation != null)
-                    GestureDetector(
-                      onTap: () {
-                        HapticFeedback.selectionClick();
-                        setState(() => _selectedLocation = null);
-                      },
-                      child: Text(
-                        'Clear',
-                        style: GoogleFonts.robotoFlex(color: U.primary, fontSize: 11, fontWeight: FontWeight.w700),
-                      ),
-                    ),
-                ],
-              ),
-              const SizedBox(height: 8),
-              SizedBox(
-                height: 34,
-                child: ListView.separated(
-                  scrollDirection: Axis.horizontal,
-                  physics: const BouncingScrollPhysics(),
-                  itemCount: _spots.length,
-                  separatorBuilder: (context, index) => const SizedBox(width: 6),
-                  itemBuilder: (context, index) {
-                    final spot = _spots[index];
-                    final isSelected = _selectedLocation == spot;
-                    return M3Pressable(
-                      onTap: () {
-                        HapticFeedback.selectionClick();
-                        setState(() => _selectedLocation = isSelected ? null : spot);
-                      },
-                      scaleFactor: 0.94,
-                      borderRadius: M3Shapes.fullRadius,
-                      child: AnimatedContainer(
-                        duration: const Duration(milliseconds: 160),
-                        curve: Curves.easeOutCubic,
-                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                        decoration: BoxDecoration(
-                          color: isSelected ? U.primary.withValues(alpha: 0.16) : U.surfaceContainer,
-                          borderRadius: M3Shapes.fullRadius,
-                          border: Border.all(
-                            color: isSelected ? U.primary : U.outlineVariant.withValues(alpha: 0.35),
-                            width: isSelected ? 1.4 : 0.7,
-                          ),
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(
-                              Icons.location_on_outlined,
-                              size: 13,
-                              color: isSelected ? U.primary : U.sub,
-                            ),
-                            const SizedBox(width: 4),
-                            Text(
-                              spot,
-                              style: GoogleFonts.robotoFlex(
-                                color: isSelected ? U.primary : U.text,
-                                fontSize: 11.5,
-                                fontWeight: isSelected ? FontWeight.w800 : FontWeight.w600,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    );
-                  },
-                ),
-              ),
-              const SizedBox(height: 16),
-
-              // ── 4. Expiry Duration (Material 3 Segmented Row) ──
-              Text(
-                'EXPIRES IN',
-                style: GoogleFonts.robotoFlex(
-                  color: U.sub,
-                  fontSize: 10.5,
-                  fontWeight: FontWeight.w800,
-                  letterSpacing: 1.0,
-                ),
-              ),
-              const SizedBox(height: 8),
-              Row(
-                children: [
-                  for (final dur in [2, 4, 8, 24]) ...[
-                    Expanded(
-                      child: M3Pressable(
-                        onTap: () {
-                          HapticFeedback.selectionClick();
-                          setState(() => _selectedDurationHours = dur);
-                        },
-                        scaleFactor: 0.94,
-                        borderRadius: M3Shapes.fullRadius,
-                        child: AnimatedContainer(
-                          duration: const Duration(milliseconds: 160),
-                          curve: Curves.easeOutCubic,
-                          padding: const EdgeInsets.symmetric(vertical: 8),
-                          alignment: Alignment.center,
-                          decoration: BoxDecoration(
-                            color: _selectedDurationHours == dur ? U.primary.withValues(alpha: 0.16) : U.surfaceContainer,
-                            borderRadius: M3Shapes.fullRadius,
-                            border: Border.all(
-                              color: _selectedDurationHours == dur ? U.primary : U.outlineVariant.withValues(alpha: 0.35),
-                              width: _selectedDurationHours == dur ? 1.4 : 0.7,
-                            ),
-                          ),
-                          child: Text(
-                            dur == 24 ? 'Today (24h)' : '${dur}h',
-                            style: GoogleFonts.robotoFlex(
-                              color: _selectedDurationHours == dur ? U.primary : U.text,
-                              fontSize: 12,
-                              fontWeight: _selectedDurationHours == dur ? FontWeight.w800 : FontWeight.w600,
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                    if (dur != 24) const SizedBox(width: 8),
-                  ],
-                ],
-              ),
-              const SizedBox(height: 20),
-
-              // ── 5. Primary Save Button ──
-              SizedBox(
-                width: double.infinity,
-                height: 48,
-                child: M3Pressable(
-                  onTap: isEmpty ? null : _save,
-                  scaleFactor: 0.96,
-                  borderRadius: M3Shapes.fullRadius,
-                  child: Container(
-                    decoration: BoxDecoration(
-                      color: isEmpty ? U.primary.withValues(alpha: 0.3) : U.primary,
-                      borderRadius: M3Shapes.fullRadius,
-                    ),
-                    alignment: Alignment.center,
-                    child: Text(
-                      hasActive ? 'Update Status' : 'Set Status',
-                      style: GoogleFonts.robotoFlex(
-                        fontSize: 14.5,
-                        fontWeight: FontWeight.w800,
-                        color: isEmpty
-                            ? U.getContrastColor(U.primary).withValues(alpha: 0.6)
-                            : U.getContrastColor(U.primary),
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-// ────────────────────────────────────────────────────────────────────────────
-// QUICK PEEK PROFILE SHEET (Material 3 Expressive)
+// QUICK PEEK PROFILE SHEET
 // ────────────────────────────────────────────────────────────────────────────
 class _QuickPeekProfileSheet extends StatefulWidget {
   const _QuickPeekProfileSheet({
     required this.user,
-    required this.vibe,
     required this.currentUid,
     required this.interactionService,
     required this.followService,
   });
 
   final Map<String, dynamic> user;
-  final CampusVibe? vibe;
   final String currentUid;
   final PeopleInteractionService interactionService;
   final FollowService followService;
@@ -3335,7 +1322,11 @@ class _QuickPeekProfileSheetState extends State<_QuickPeekProfileSheet> {
     final instagramId = (widget.user['instagramId'] ?? '').toString().trim();
     final githubId = (widget.user['githubId'] ?? widget.user['githubUsername'] ?? '').toString().trim();
     final discordId = (widget.user['discordId'] ?? widget.user['discordUsername'] ?? '').toString().trim();
-    final isSuperuser = widget.user['role'] == 'superuser';
+    final letterboxdId = (widget.user['letterboxdId'] ?? widget.user['letterboxdUsername'] ?? '').toString().trim();
+    final websiteUrl = WebsiteBadge.sanitizeUrl(
+      (widget.user['website'] ?? widget.user['websiteUrl'] ?? '').toString(),
+    );
+    final roleBadge = RoleBadge.fromUserData(widget.user, size: 15);
     final wavesCount = (widget.user['wavesReceivedCount'] as num?)?.toInt() ?? 0;
     final isMe = uid == widget.currentUid;
 
@@ -3364,335 +1355,117 @@ class _QuickPeekProfileSheetState extends State<_QuickPeekProfileSheet> {
             ),
             const SizedBox(height: 16),
 
-            // Profile Header Row & Status View
-            () {
-              final hasMediaVibe = widget.vibe != null &&
-                  widget.vibe!.mediaUrl != null &&
-                  widget.vibe!.mediaUrl!.isNotEmpty;
-
-              if (hasMediaVibe) {
-                return Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    // Compact Profile Header (Squircle)
-                    Row(
-                      children: [
-                        Container(
-                          width: 44,
-                          height: 44,
-                          decoration: BoxDecoration(
-                            color: U.surfaceContainerHigh,
-                            borderRadius: BorderRadius.circular(14),
+            // Profile Header Row
+            Row(
+              children: [
+                CircleAvatar(
+                  radius: 30,
+                  backgroundColor: Theme.of(context).colorScheme.primaryContainer,
+                  backgroundImage: photoUrl != null && photoUrl.isNotEmpty
+                      ? CachedNetworkImageProvider(photoUrl)
+                      : null,
+                  child: (photoUrl == null || photoUrl.isEmpty)
+                      ? Text(
+                          displayName.isEmpty ? 'U' : displayName[0].toUpperCase(),
+                          style: GoogleFonts.inter(
+                            color: Theme.of(context).colorScheme.onPrimaryContainer,
+                            fontSize: 22,
+                            fontWeight: FontWeight.w700,
                           ),
-                          child: ClipRRect(
-                            borderRadius: BorderRadius.circular(14),
-                            child: photoUrl != null && photoUrl.isNotEmpty
-                                ? CachedNetworkImage(imageUrl: photoUrl, fit: BoxFit.cover)
-                                : Center(
-                                    child: Text(
-                                      displayName.isEmpty ? 'U' : displayName[0].toUpperCase(),
-                                      style: GoogleFonts.robotoFlex(
-                                        color: U.primary,
-                                        fontSize: 16,
-                                        fontWeight: FontWeight.w800,
-                                      ),
-                                    ),
-                                  ),
-                          ),
-                        ),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Row(
-                                children: [
-                                  Flexible(
-                                    child: Text(
-                                      displayName,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: GoogleFonts.robotoFlex(
-                                        color: U.text,
-                                        fontSize: 15.5,
-                                        fontWeight: FontWeight.w800,
-                                      ),
-                                    ),
-                                  ),
-                                  if (isSuperuser) ...[
-                                    const SizedBox(width: 4),
-                                    const SuperUserBadge(size: 14),
-                                  ],
-                                ],
-                              ),
-                              if (branch.isNotEmpty)
-                                Text(
-                                  branch,
-                                  style: GoogleFonts.robotoFlex(color: U.sub, fontSize: 11, fontWeight: FontWeight.w600),
-                                ),
-                            ],
-                          ),
-                        ),
-                        if (instagramId.isNotEmpty)
-                          Padding(
-                            padding: const EdgeInsets.only(right: 6),
-                            child: InstagramBadge(handle: instagramId, iconSize: 13, compact: true),
-                          ),
-                        if (githubId.isNotEmpty)
-                          Padding(
-                            padding: const EdgeInsets.only(right: 6),
-                            child: GithubBadge(handle: githubId, iconSize: 13, compact: true),
-                          ),
-                        if (discordId.isNotEmpty)
-                          Padding(
-                            padding: const EdgeInsets.only(right: 6),
-                            child: DiscordBadge(handle: discordId, iconSize: 13, compact: true),
-                          ),
-                        if (wavesCount > 0)
-                          WaveCountBadge(count: wavesCount, compact: true),
-                      ],
-                    ),
-                    const SizedBox(height: 14),
-
-                    // Squared Status View-Mode Container
-                    Center(
-                      child: Container(
-                        constraints: BoxConstraints(
-                          maxWidth: (MediaQuery.of(context).size.width - 40).clamp(200.0, 260.0),
-                          maxHeight: (MediaQuery.of(context).size.width - 40).clamp(200.0, 260.0),
-                        ),
-                        decoration: BoxDecoration(
-                          color: U.surfaceContainerHigh,
-                          borderRadius: M3Shapes.cardRadius,
-                          border: Border.all(color: U.primary.withValues(alpha: 0.4), width: 1.5),
-                        ),
-                        child: ClipRRect(
-                          borderRadius: M3Shapes.cardRadius,
-                          child: AspectRatio(
-                            aspectRatio: 1.0,
-                            child: CachedNetworkImage(
-                              imageUrl: widget.vibe!.mediaUrl!,
-                              fit: BoxFit.contain,
-                              placeholder: (context, url) => Container(
-                                color: U.surfaceContainerLowest,
-                                alignment: Alignment.center,
-                                child: SizedBox(
-                                  width: 24,
-                                  height: 24,
-                                  child: CircularProgressIndicator(
-                                    strokeWidth: 2,
-                                    valueColor: AlwaysStoppedAnimation<Color>(U.primary),
-                                  ),
-                                ),
-                              ),
-                              errorWidget: (context, url, error) => Center(
-                                child: Icon(Icons.broken_image_rounded, size: 32, color: U.sub),
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-
-                    // Status Details / Caption
-                    if (widget.vibe!.text.isNotEmpty || widget.vibe!.location != null) ...[
-                      const SizedBox(height: 10),
-                      Container(
-                        width: double.infinity,
-                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                        decoration: BoxDecoration(
-                          color: U.surfaceContainerHigh,
-                          borderRadius: M3Shapes.mediumRadius,
-                          border: Border.all(color: U.primary.withValues(alpha: 0.25), width: 0.8),
-                        ),
-                        child: Row(
-                          children: [
-                            if (widget.vibe!.emoji.isNotEmpty && widget.vibe!.emoji != '✨') ...[
-                              Text(widget.vibe!.emoji, style: const TextStyle(fontSize: 16)),
-                              const SizedBox(width: 8),
-                            ],
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  if (widget.vibe!.text.isNotEmpty)
-                                    Text(
-                                      widget.vibe!.text,
-                                      style: GoogleFonts.robotoFlex(
-                                        color: U.primary,
-                                        fontSize: 12.5,
-                                        fontWeight: FontWeight.w800,
-                                      ),
-                                    ),
-                                  if (widget.vibe!.location != null)
-                                    Text(
-                                      '📍 ${widget.vibe!.location!}',
-                                      style: GoogleFonts.robotoFlex(color: U.sub, fontSize: 11),
-                                    ),
-                                ],
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ],
-                );
-              }
-
-              // Standard Profile Header Row
-              return Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
+                        )
+                      : null,
+                ),
+                const SizedBox(width: 14),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Stack(
-                        clipBehavior: Clip.none,
+                      Row(
                         children: [
-                          Container(
-                            width: 68,
-                            height: 68,
-                            decoration: BoxDecoration(
-                              color: U.surfaceContainerHigh,
-                              borderRadius: BorderRadius.circular(22),
-                              border: Border.all(
-                                color: widget.vibe != null
-                                    ? U.primary
-                                    : U.outlineVariant.withValues(alpha: 0.35),
-                                width: widget.vibe != null ? 2.0 : 1.0,
+                          Flexible(
+                            child: Text(
+                              displayName,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: GoogleFonts.inter(
+                                color: Theme.of(context).colorScheme.onSurface,
+                                fontSize: 17,
+                                fontWeight: FontWeight.w700,
+                                letterSpacing: -0.3,
                               ),
-                            ),
-                            padding: const EdgeInsets.all(3),
-                            child: ClipRRect(
-                              borderRadius: BorderRadius.circular(18),
-                              child: photoUrl != null && photoUrl.isNotEmpty
-                                  ? CachedNetworkImage(imageUrl: photoUrl, fit: BoxFit.cover)
-                                  : Container(
-                                      color: U.primary.withValues(alpha: 0.14),
-                                      alignment: Alignment.center,
-                                      child: Text(
-                                        displayName.isEmpty ? 'U' : displayName[0].toUpperCase(),
-                                        style: GoogleFonts.robotoFlex(
-                                          color: U.primary,
-                                          fontSize: 24,
-                                          fontWeight: FontWeight.w800,
-                                        ),
-                                      ),
-                                    ),
                             ),
                           ),
-                          if (widget.vibe != null)
-                            Positioned(
-                              top: -6,
-                              right: -8,
-                              child: ThoughtCloudBadge(
-                                vibe: widget.vibe,
-                                avatarRadius: 34,
-                              ),
-                            ),
+                          if (roleBadge is! SizedBox) ...[
+                            const SizedBox(width: 4),
+                            roleBadge,
+                          ],
                         ],
                       ),
-                      const SizedBox(width: 14),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Row(
-                              children: [
-                                Flexible(
-                                  child: Text(
-                                    displayName,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: GoogleFonts.robotoFlex(
-                                      color: U.text,
-                                      fontSize: 16.5,
-                                      fontWeight: FontWeight.w800,
-                                    ),
-                                  ),
+                      const SizedBox(height: 4),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 4,
+                        children: [
+                          if (branch.isNotEmpty)
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                              decoration: BoxDecoration(
+                                color: Theme.of(context).colorScheme.surfaceContainerHigh,
+                                borderRadius: M3Shapes.fullRadius,
+                              ),
+                              child: Text(
+                                branch,
+                                style: GoogleFonts.inter(
+                                  color: Theme.of(context).colorScheme.onSurfaceVariant,
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w600,
                                 ),
-                                if (isSuperuser) ...[
-                                  const SizedBox(width: 4),
-                                  const SuperUserBadge(size: 15),
-                                ],
-                              ],
+                              ),
                             ),
-                            const SizedBox(height: 4),
-                            Wrap(
-                              spacing: 6,
-                              runSpacing: 4,
-                              children: [
-                                if (branch.isNotEmpty)
-                                  Container(
-                                    padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                                    decoration: BoxDecoration(
-                                      color: U.surfaceContainerLowest,
-                                      borderRadius: M3Shapes.fullRadius,
-                                    ),
-                                    child: Text(
-                                      branch,
-                                      style: GoogleFonts.robotoFlex(color: U.sub, fontSize: 11, fontWeight: FontWeight.w600),
-                                    ),
-                                  ),
-                                if (instagramId.isNotEmpty)
-                                  InstagramBadge(handle: instagramId, iconSize: 13, compact: true),
-                                if (githubId.isNotEmpty)
-                                  GithubBadge(handle: githubId, iconSize: 13, compact: true),
-                                if (discordId.isNotEmpty)
-                                  DiscordBadge(handle: discordId, iconSize: 13, compact: true),
-                                if (wavesCount > 0)
-                                  WaveCountBadge(count: wavesCount, compact: true),
-                              ],
-                            ),
-                          ],
-                        ),
+                          if (instagramId.isNotEmpty)
+                            InstagramBadge(handle: instagramId, iconSize: 13, compact: true),
+                          if (githubId.isNotEmpty)
+                            GithubBadge(handle: githubId, iconSize: 13, compact: true),
+                          if (discordId.isNotEmpty)
+                            DiscordBadge(handle: discordId, iconSize: 13, compact: true),
+                          if (letterboxdId.isNotEmpty)
+                            LetterboxdBadge(handle: letterboxdId, iconSize: 13, compact: true),
+                          if (wavesCount > 0)
+                            WaveCountBadge(count: wavesCount, compact: true),
+                        ],
                       ),
                     ],
                   ),
-                  // Active Status Card (text only)
-                  if (widget.vibe != null) ...[
-                    const SizedBox(height: 14),
-                    Container(
-                      width: double.infinity,
-                      padding: const EdgeInsets.all(12),
-                      decoration: BoxDecoration(
-                        color: U.surfaceContainerHigh,
-                        borderRadius: M3Shapes.largeRadius,
-                        border: Border.all(color: U.primary.withValues(alpha: 0.3), width: 0.8),
-                      ),
-                      child: Row(
-                        children: [
-                          Text(widget.vibe!.emoji, style: const TextStyle(fontSize: 18)),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  widget.vibe!.text,
-                                  style: GoogleFonts.robotoFlex(
-                                    color: U.primary,
-                                    fontSize: 13,
-                                    fontWeight: FontWeight.w800,
-                                  ),
-                                ),
-                                if (widget.vibe!.location != null)
-                                  Text(
-                                    '📍 ${widget.vibe!.location!}',
-                                    style: GoogleFonts.robotoFlex(color: U.sub, fontSize: 11),
-                                  ),
-                              ],
-                            ),
-                          ),
-                        ],
-                      ),
+                ),
+                if (!isMe)
+                  IconButton(
+                    tooltip: 'Report user',
+                    onPressed: () => showReportUserSheet(
+                      context,
+                      reportedUid: uid,
+                      reportedName: displayName,
+                      reportedEmail: (widget.user['email'] ?? '').toString(),
+                      reportedRollNumber:
+                          (widget.user['rollNumber'] ?? widget.user['rollNo'] ?? '')
+                              .toString(),
+                      reportedUniversityId:
+                          (widget.user['selectedUniversityId'] ??
+                                  widget.user['universityId'] ??
+                                  '')
+                              .toString(),
+                      reportedPhotoUrl: photoUrl,
                     ),
-                  ],
-                ],
-              );
-            }(),
+                    icon: Icon(
+                      Icons.flag_outlined,
+                      size: 19,
+                      color: Theme.of(context)
+                          .colorScheme
+                          .onSurfaceVariant
+                          .withValues(alpha: 0.72),
+                    ),
+                  ),
+              ],
+            ),
 
             // Bio
             if (bio.isNotEmpty) ...[
@@ -3701,6 +1474,10 @@ class _QuickPeekProfileSheetState extends State<_QuickPeekProfileSheet> {
                 bio,
                 style: GoogleFonts.robotoFlex(color: U.text, fontSize: 13, height: 1.35),
               ),
+            ],
+            if (websiteUrl.isNotEmpty) ...[
+              SizedBox(height: bio.isNotEmpty ? 6 : 12),
+              WebsiteInlineLink(url: websiteUrl, fontSize: 13, iconSize: 14.5),
             ],
 
             const SizedBox(height: 18),
@@ -3747,7 +1524,7 @@ class _QuickPeekProfileSheetState extends State<_QuickPeekProfileSheet> {
 
                         final String label;
                         if (status == LinkStatus.notLinked) {
-                          label = 'Link Up';
+                          label = 'Link';
                         } else if (isRequested) {
                           label = 'Requested';
                         } else if (hasIncoming) {
@@ -4160,44 +1937,38 @@ class _PeopleSkeleton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-      child: GridView.builder(
-        shrinkWrap: true,
-        physics: const NeverScrollableScrollPhysics(),
-        gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-          crossAxisCount: 2,
-          childAspectRatio: 0.77,
-          crossAxisSpacing: 12,
-          mainAxisSpacing: 12,
-        ),
-        itemCount: 6,
-        itemBuilder: (context, index) {
-          return Container(
-            decoration: BoxDecoration(
-              color: U.surfaceContainerLow,
-              borderRadius: M3Shapes.cardRadius,
-              border: Border.all(color: U.outlineVariant.withValues(alpha: 0.35)),
-            ),
-            padding: const EdgeInsets.all(14),
-            child: Column(
-              children: const [
-                SkeletonBox(height: 74, width: 74, radius: 22),
-                SizedBox(height: 12),
-                SkeletonBox(height: 14, width: 85, radius: 6),
-                SizedBox(height: 6),
-                SkeletonBox(height: 10, width: 60, radius: 5),
-                Spacer(),
-                SkeletonBox(height: 32, width: double.infinity, radius: 999),
-              ],
-            ),
-          ).animate(onPlay: (c) => c.repeat(reverse: true)).fade(
-                begin: 0.3,
-                end: 0.8,
-                duration: 800.ms,
-              );
-        },
-      ),
+    return ListView.builder(
+      shrinkWrap: true,
+      physics: const NeverScrollableScrollPhysics(),
+      padding: const EdgeInsets.only(top: 4),
+      itemCount: 8,
+      itemBuilder: (context, index) {
+        return Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
+          child: Row(
+            children: const [
+              SkeletonBox(height: 50, width: 50, radius: 999),
+              SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    SkeletonBox(height: 13, width: 132, radius: 6),
+                    SizedBox(height: 6),
+                    SkeletonBox(height: 11, width: 88, radius: 5),
+                  ],
+                ),
+              ),
+              SizedBox(width: 12),
+              SkeletonBox(height: 32, width: 78, radius: 10),
+            ],
+          ),
+        ).animate(onPlay: (c) => c.repeat(reverse: true)).fade(
+              begin: 0.35,
+              end: 0.85,
+              duration: 800.ms,
+            );
+      },
     );
   }
 }
