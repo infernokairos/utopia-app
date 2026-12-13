@@ -22,7 +22,7 @@ import '../widgets/app_motion.dart';
 import '../widgets/chat_media_picker.dart';
 import '../widgets/superuser_badge.dart';
 import '../widgets/unread_indicator_dot.dart';
-import '../widgets/utopia_loader.dart';
+import '../widgets/m3_expressive_shape_loader.dart';
 import '../widgets/utopia_snackbar.dart';
 import 'note_viewer_screen.dart';
 import 'user_profile_screen.dart';
@@ -1109,13 +1109,10 @@ class _ChatScreenState extends State<ChatScreen> {
                     imageUrl: url,
                     fit: BoxFit.contain,
                     placeholder: (c, _) => const Center(
-                      child: SizedBox(
-                        width: 32,
-                        height: 32,
-                        child: CircularProgressIndicator(
-                          color: Colors.white,
-                          strokeWidth: 2.5,
-                        ),
+                      child: M3ExpressiveShapeLoader(
+                        size: 32,
+                        showContainer: false,
+                        color: Colors.white,
                       ),
                     ),
                     errorWidget: (c, _, error) => const Icon(
@@ -1214,13 +1211,21 @@ class _ChatScreenState extends State<ChatScreen> {
     try {
       await _chatService.clearChatHistory(widget.otherUserId);
       if (mounted) {
+        setState(() {
+          _replyTo = null;
+          _editingMessageId = null;
+          _pendingAttachment = null;
+          _activeReactionMessageId = null;
+          _lastSeenTopDocId = null;
+        });
         showUtopiaSnackBar(
           context,
           message: 'Chat cleared',
           tone: UtopiaSnackBarTone.info,
         );
       }
-    } catch (_) {
+    } catch (e) {
+      debugPrint('[CHAT] Failed to clear chat: $e');
       if (mounted) {
         showUtopiaSnackBar(
           context,
@@ -2193,7 +2198,9 @@ class _ChatScreenState extends State<ChatScreen> {
                         if (snapshot.connectionState ==
                                 ConnectionState.waiting &&
                             !snapshot.hasData) {
-                          return const Center(child: UtopiaLoader(scale: 0.7));
+                          return const Center(
+                            child: M3ExpressiveShapeLoader(size: 48),
+                          );
                         }
 
                         final allDocs = (snapshot.data?.docs ??
@@ -2722,12 +2729,11 @@ class _ChatScreenState extends State<ChatScreen> {
                       ),
                       if (_sending) ...[
                         const SizedBox(height: 8),
-                        ClipRRect(
-                          borderRadius: BorderRadius.circular(99),
-                          child: LinearProgressIndicator(
-                            minHeight: 2.5,
+                        Center(
+                          child: M3ExpressiveShapeLoader(
+                            size: 18,
+                            showContainer: false,
                             color: cs.primary,
-                            backgroundColor: cs.surfaceContainerHighest,
                           ),
                         ),
                       ],
@@ -2896,13 +2902,10 @@ class _ChatScreenState extends State<ChatScreen> {
                             ),
                             child: Center(
                               child: _sending
-                                  ? SizedBox(
-                                      width: 18,
-                                      height: 18,
-                                      child: CircularProgressIndicator(
-                                        color: cs.onPrimary,
-                                        strokeWidth: 2,
-                                      ),
+                                  ? M3ExpressiveShapeLoader(
+                                      size: 18,
+                                      showContainer: false,
+                                      color: cs.onPrimary,
                                     )
                                   : Icon(
                                       _editingMessageId != null
@@ -3081,15 +3084,10 @@ class _ChatScreenState extends State<ChatScreen> {
                         color: Colors.black.withValues(alpha: 0.52),
                         shape: BoxShape.circle,
                       ),
-                      child: SizedBox(
-                        width: 28,
-                        height: 28,
-                        child: CircularProgressIndicator(
-                          value: item.progress > 0.05 ? item.progress : null,
-                          strokeWidth: 2.5,
-                          color: Colors.white,
-                          backgroundColor: Colors.white24,
-                        ),
+                      child: const M3ExpressiveShapeLoader(
+                        size: 28,
+                        showContainer: false,
+                        color: Colors.white,
                       ),
                     ),
                 ],
@@ -3159,14 +3157,10 @@ class _ChatScreenState extends State<ChatScreen> {
                       visualDensity: VisualDensity.compact,
                     )
                   else
-                    SizedBox(
-                      width: 18,
-                      height: 18,
-                      child: CircularProgressIndicator(
-                        value: item.progress > 0.05 ? item.progress : null,
-                        strokeWidth: 2,
-                        color: sentTextColor,
-                      ),
+                    M3ExpressiveShapeLoader(
+                      size: 18,
+                      showContainer: false,
+                      color: sentTextColor,
                     ),
                 ],
               ),
@@ -3344,11 +3338,11 @@ class _ChatScreenState extends State<ChatScreen> {
                 child: CachedNetworkImage(
                   imageUrl: mediaUrl,
                   fit: BoxFit.contain,
-                  placeholder: (context, _) => const Center(
-                    child: SizedBox(
-                      width: 24,
-                      height: 24,
-                      child: CircularProgressIndicator(strokeWidth: 2),
+                  placeholder: (context, _) => Center(
+                    child: M3ExpressiveShapeLoader(
+                      size: 24,
+                      showContainer: false,
+                      color: cs.primary,
                     ),
                   ),
                   errorWidget: (context, _, error) =>
@@ -3390,11 +3384,11 @@ class _ChatScreenState extends State<ChatScreen> {
                     height: 140,
                     width: 200,
                     color: cs.surfaceContainer,
-                    child: const Center(
-                      child: SizedBox(
-                        width: 24,
-                        height: 24,
-                        child: CircularProgressIndicator(strokeWidth: 2),
+                    child: Center(
+                      child: M3ExpressiveShapeLoader(
+                        size: 24,
+                        showContainer: false,
+                        color: cs.primary,
                       ),
                     ),
                   ),
@@ -3463,13 +3457,10 @@ class _ChatScreenState extends State<ChatScreen> {
                             width: 220,
                             color: cs.surfaceContainerHigh,
                             child: Center(
-                              child: SizedBox(
-                                width: 22,
-                                height: 22,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 2,
-                                  color: cs.primary,
-                                ),
+                              child: M3ExpressiveShapeLoader(
+                                size: 22,
+                                showContainer: false,
+                                color: cs.primary,
                               ),
                             ),
                           ),
@@ -3614,13 +3605,10 @@ class _ChatScreenState extends State<ChatScreen> {
                             ),
                             const SizedBox(width: 10),
                             if (isDownloading)
-                              SizedBox(
-                                width: 18,
-                                height: 18,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 2,
-                                  color: isMe ? sentTextColor : cs.primary,
-                                ),
+                              M3ExpressiveShapeLoader(
+                                size: 18,
+                                showContainer: false,
+                                color: isMe ? sentTextColor : cs.primary,
                               )
                             else
                               Icon(

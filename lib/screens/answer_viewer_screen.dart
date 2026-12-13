@@ -4,6 +4,7 @@ import 'package:flutter_markdown/flutter_markdown.dart';
 import 'package:flutter_math_fork/flutter_math.dart';
 import '../main.dart';
 import '../services/ai_service.dart';
+import '../widgets/m3_expressive_shape_loader.dart';
 
 class AnswerViewerScreen extends StatefulWidget {
   final String question;
@@ -249,8 +250,9 @@ class _AnswerViewerScreenState extends State<AnswerViewerScreen> with SingleTick
                 color: U.primary.withValues(alpha: 0.05),
                 shape: BoxShape.circle,
               ),
-              child: CircularProgressIndicator(
-                strokeWidth: 2,
+              child: M3ExpressiveShapeLoader(
+                size: 20,
+                showContainer: false,
                 color: U.primary,
               ),
             ),

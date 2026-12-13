@@ -468,17 +468,26 @@ class ChatService {
 
   Future<void> clearChatHistory(String otherUserId) async {
     final user = FirebaseAuth.instance.currentUser;
-    if (user == null) {
+    final trimmedOtherId = otherUserId.trim();
+    if (user == null || trimmedOtherId.isEmpty) {
       return;
     }
 
-    final chatId = chatIdFor(user.uid, otherUserId);
+    final chatId = chatIdFor(user.uid, trimmedOtherId);
     final chatRef = _firestore.collection('chats').doc(chatId);
     final messagesRef = chatRef.collection('messages');
 
+    final chatSnap = await chatRef.get();
+    final chatExists = chatSnap.exists;
+
+    unawaited(NotificationService.clearChatNotification(chatId));
+
     DocumentSnapshot? cursor;
+    var useSoftDelete = false;
+
     while (true) {
-      Query query = messagesRef.orderBy('timestamp').limit(300);
+      Query<Map<String, dynamic>> query =
+          messagesRef.orderBy(FieldPath.documentId).limit(300);
       if (cursor != null) {
         query = query.startAfterDocument(cursor);
       }
@@ -488,11 +497,24 @@ class ChatService {
         break;
       }
 
-      final batch = _firestore.batch();
-      for (final doc in snapshot.docs) {
-        batch.delete(doc.reference);
+      if (!useSoftDelete) {
+        try {
+          final batch = _firestore.batch();
+          for (final doc in snapshot.docs) {
+            batch.delete(doc.reference);
+          }
+          await batch.commit();
+        } on FirebaseException catch (e) {
+          if (e.code != 'permission-denied') {
+            rethrow;
+          }
+          // Fall back to marking messages deleted when deployed rules disallow hard deletes.
+          useSoftDelete = true;
+          await _softDeleteMessageBatch(snapshot.docs);
+        }
+      } else {
+        await _softDeleteMessageBatch(snapshot.docs);
       }
-      await batch.commit();
 
       if (snapshot.docs.length < 300) {
         break;
@@ -501,15 +523,56 @@ class ChatService {
       cursor = snapshot.docs.last;
     }
 
-    await chatRef.set({
-      'lastMessage': '',
-      'lastMessageRaw': '',
-      'lastMessageTime': FieldValue.delete(),
-      'lastMessageSenderId': FieldValue.delete(),
-      'lastMessageRead': FieldValue.delete(),
-      'unreadCount_${user.uid}': 0,
-      'unreadCount_$otherUserId': 0,
-    }, SetOptions(merge: true));
+    if (chatExists) {
+      await chatRef.set({
+        'lastMessage': '',
+        'lastMessageRaw': '',
+        'lastMessageTime': FieldValue.delete(),
+        'lastMessageSenderId': FieldValue.delete(),
+        'lastMessageRead': FieldValue.delete(),
+        'unreadCount_${user.uid}': 0,
+        'unreadCount_$trimmedOtherId': 0,
+      }, SetOptions(merge: true));
+    }
+  }
+
+  Map<String, dynamic> _deletedMessagePayload({
+    bool clearInteractionMetadata = false,
+  }) {
+    return {
+      'deleted': true,
+      'deletedAt': FieldValue.serverTimestamp(),
+      'text': '',
+      'type': 'text',
+      'edited': false,
+      'editedAt': FieldValue.delete(),
+      'noteShare': FieldValue.delete(),
+      'academicResource': FieldValue.delete(),
+      'mediaUrl': FieldValue.delete(),
+      'mediaType': FieldValue.delete(),
+      'fileName': FieldValue.delete(),
+      'fileSizeBytes': FieldValue.delete(),
+      'fileSizeLabel': FieldValue.delete(),
+      'caption': FieldValue.delete(),
+      if (clearInteractionMetadata) ...{
+        'replyTo': FieldValue.delete(),
+        'reactions': FieldValue.delete(),
+      },
+    };
+  }
+
+  Future<void> _softDeleteMessageBatch(
+    List<QueryDocumentSnapshot<Map<String, dynamic>>> docs,
+  ) async {
+    final toUpdate = docs.where((d) => d.data()['deleted'] != true).toList();
+    if (toUpdate.isEmpty) return;
+
+    final batch = _firestore.batch();
+    final payload = _deletedMessagePayload(clearInteractionMetadata: true);
+    for (final doc in toUpdate) {
+      batch.update(doc.reference, payload);
+    }
+    await batch.commit();
   }
 
   Future<void> setTypingState({
@@ -598,22 +661,7 @@ class ChatService {
         return;
       }
 
-      await messageRef.update({
-        'deleted': true,
-        'deletedAt': FieldValue.serverTimestamp(),
-        'text': '',
-        'type': 'text',
-        'edited': false,
-        'editedAt': FieldValue.delete(),
-        'noteShare': FieldValue.delete(),
-        'academicResource': FieldValue.delete(),
-        'mediaUrl': FieldValue.delete(),
-        'mediaType': FieldValue.delete(),
-        'fileName': FieldValue.delete(),
-        'fileSizeBytes': FieldValue.delete(),
-        'fileSizeLabel': FieldValue.delete(),
-        'caption': FieldValue.delete(),
-      });
+      await messageRef.update(_deletedMessagePayload());
       await _refreshChatMeta(chatId);
     } catch (e) {
       rethrow;

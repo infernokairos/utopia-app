@@ -8,6 +8,7 @@ import '../models/project_model.dart';
 import '../services/project_service.dart';
 import '../theme/m3_expressive_theme.dart';
 import '../widgets/app_motion.dart';
+import '../widgets/m3_expressive_shape_loader.dart';
 import '../widgets/project_card.dart';
 import 'create_project_screen.dart';
 import 'project_detail_screen.dart';
@@ -180,7 +181,10 @@ class _ProjectsFeedScreenState extends State<ProjectsFeedScreen> {
                   builder: (context, snapshot) {
                     if (snapshot.connectionState == ConnectionState.waiting) {
                       return Center(
-                        child: CircularProgressIndicator(color: U.primary),
+                        child: M3ExpressiveShapeLoader(
+                          size: 48,
+                          color: U.primary,
+                        ),
                       );
                     }
 

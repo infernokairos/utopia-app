@@ -12,7 +12,7 @@ import '../models/sciwordle_model.dart';
 import '../services/sciwordle_service.dart';
 import '../services/sciwordle_dictionary_service.dart';
 import '../services/notification_service.dart';
-import '../widgets/utopia_loader.dart';
+import '../widgets/m3_expressive_shape_loader.dart';
 import '../widgets/utopia_snackbar.dart';
 import 'sciwordle_leaderboard.dart';
 import 'sciwordle_stats_screen.dart';
@@ -822,7 +822,7 @@ class _SciwordleScreenState extends State<SciwordleScreen>
       body: Stack(
         children: [
           _loading
-              ? const Center(child: UtopiaLoader(scale: 0.8))
+              ? const Center(child: M3ExpressiveShapeLoader(size: 48))
               : _error != null
                   ? _buildError()
                   : _question == null

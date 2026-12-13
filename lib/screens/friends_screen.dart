@@ -14,6 +14,7 @@ import '../services/chat_service.dart';
 import '../services/follow_service.dart';
 import '../theme/m3_expressive_theme.dart';
 import '../widgets/app_motion.dart';
+import '../widgets/m3_expressive_shape_loader.dart';
 import '../widgets/superuser_badge.dart';
 import '../widgets/utopia_snackbar.dart';
 import 'chat_screen.dart';
@@ -194,6 +195,8 @@ class _FriendsScreenState extends State<FriendsScreen> {
             '$_summaryCacheKeyPrefix$uid',
             json.encode(encodedSummaries),
           );
+        } else {
+          await prefs.remove('$_summaryCacheKeyPrefix$uid');
         }
         if (_userDataCache.isNotEmpty) {
           final safeUsers = _userDataCache.map(
@@ -259,6 +262,8 @@ class _FriendsScreenState extends State<FriendsScreen> {
               unreadCount: unread,
             );
           } else {
+            updatedSummaries.remove(otherUid);
+            _fallbackSummaries.remove(otherUid);
             final chatId = (meta['_docId'] ?? '').toString();
             if (chatId.isNotEmpty && !_backfilledChatIds.contains(chatId)) {
               _backfillChatPreviewIfNeeded(chatId, otherUid);
@@ -824,7 +829,8 @@ class _FriendsScreenState extends State<FriendsScreen> {
           tone: UtopiaSnackBarTone.info,
         );
       }
-    } catch (_) {
+    } catch (e) {
+      debugPrint('[FRIENDS] Could not clear chat: $e');
       if (mounted) {
         showUtopiaSnackBar(
           context,
@@ -880,7 +886,8 @@ class _FriendsScreenState extends State<FriendsScreen> {
           tone: UtopiaSnackBarTone.info,
         );
       }
-    } catch (_) {
+    } catch (e) {
+      debugPrint('[FRIENDS] Could not unlink friend: $e');
       if (mounted) {
         showUtopiaSnackBar(
           context,
@@ -1778,35 +1785,10 @@ class _FriendsSkeleton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return ListView.builder(
-      shrinkWrap: true,
-      physics: const NeverScrollableScrollPhysics(),
-      padding: const EdgeInsets.only(top: 4),
-      itemCount: 8,
-      itemBuilder: (_, _) => const Padding(
-        padding: EdgeInsets.symmetric(horizontal: 20, vertical: 12),
-        child: Row(
-          children: [
-            SkeletonBox(height: 52, width: 52, radius: 26),
-            SizedBox(width: 14),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      SkeletonBox(height: 15, width: 135, radius: 7),
-                      SkeletonBox(height: 11, width: 46, radius: 6),
-                    ],
-                  ),
-                  SizedBox(height: 8),
-                  SkeletonBox(height: 12, width: 200, radius: 6),
-                ],
-              ),
-            ),
-          ],
-        ),
+    return const Padding(
+      padding: EdgeInsets.symmetric(vertical: 80),
+      child: Center(
+        child: M3ExpressiveShapeLoader(size: 48),
       ),
     );
   }

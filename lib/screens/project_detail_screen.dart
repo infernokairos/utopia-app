@@ -9,6 +9,7 @@ import '../main.dart';
 import '../models/project_model.dart';
 import '../services/project_service.dart';
 import '../theme/m3_expressive_theme.dart';
+import '../widgets/m3_expressive_shape_loader.dart';
 import '../widgets/utopia_snackbar.dart';
 import 'create_project_screen.dart';
 import 'projects_feed_screen.dart';
@@ -130,7 +131,7 @@ class _ProjectDetailScreenState extends State<ProjectDetailScreen> with SingleTi
             appBar: AppBar(backgroundColor: U.bg),
             body: Center(
               child: snapshot.connectionState == ConnectionState.waiting
-                  ? CircularProgressIndicator(color: U.primary)
+                  ? M3ExpressiveShapeLoader(size: 48, color: U.primary)
                   : Text(
                       'Project not found or deleted.',
                       style: GoogleFonts.robotoFlex(color: U.sub, fontSize: 14),
@@ -202,7 +203,13 @@ class _ProjectDetailScreenState extends State<ProjectDetailScreen> with SingleTi
                             return CachedNetworkImage(
                               imageUrl: allImages[index],
                               fit: BoxFit.cover,
-                              placeholder: (context, url) => Center(child: CircularProgressIndicator(color: U.primary)),
+                              placeholder: (context, url) => Center(
+                                child: M3ExpressiveShapeLoader(
+                                  size: 36,
+                                  showContainer: false,
+                                  color: U.primary,
+                                ),
+                              ),
                               errorWidget: (context, url, error) => const Center(
                                 child: Icon(Icons.broken_image_rounded, size: 40),
                               ),

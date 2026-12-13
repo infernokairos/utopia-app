@@ -13,6 +13,7 @@ import '../services/project_service.dart';
 import '../services/role_service.dart';
 import '../theme/m3_expressive_theme.dart';
 import '../widgets/app_motion.dart';
+import '../widgets/m3_expressive_shape_loader.dart';
 import '../widgets/report_user_sheet.dart';
 import '../widgets/social_badge.dart';
 import '../widgets/superuser_badge.dart';
@@ -1090,13 +1091,10 @@ class _LinkActionButton extends StatelessWidget {
           ),
         ),
         child: Center(
-          child: SizedBox(
-            width: 15,
-            height: 15,
-            child: CircularProgressIndicator(
-              strokeWidth: 2,
-              color: cs.primary,
-            ),
+          child: M3ExpressiveShapeLoader(
+            size: 16,
+            showContainer: false,
+            color: cs.primary,
           ),
         ),
       );
@@ -1234,13 +1232,10 @@ class _WaveActionButton extends StatelessWidget {
         ),
         child: Center(
           child: loading
-              ? SizedBox(
-                  width: 14,
-                  height: 14,
-                  child: CircularProgressIndicator(
-                    strokeWidth: 2,
-                    color: cs.primary,
-                  ),
+              ? M3ExpressiveShapeLoader(
+                  size: 14,
+                  showContainer: false,
+                  color: cs.primary,
                 )
               : Row(
                   mainAxisSize: MainAxisSize.min,
@@ -1466,13 +1461,10 @@ class _ProjectRow extends StatelessWidget {
                           imageUrl: project.coverImage,
                           fit: BoxFit.cover,
                           placeholder: (context, url) => Center(
-                            child: SizedBox(
-                              width: 14,
-                              height: 14,
-                              child: CircularProgressIndicator(
-                                strokeWidth: 1.5,
-                                color: cs.primary,
-                              ),
+                            child: M3ExpressiveShapeLoader(
+                              size: 14,
+                              showContainer: false,
+                              color: cs.primary,
                             ),
                           ),
                           errorWidget: (context, url, error) => Icon(

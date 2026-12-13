@@ -1,6 +1,6 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
-import '../widgets/utopia_loader.dart';
+import '../widgets/m3_expressive_shape_loader.dart';
 import 'package:flutter_animate/flutter_animate.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:firebase_auth/firebase_auth.dart';
@@ -492,7 +492,7 @@ class _UniversityScreenState extends State<UniversityScreen> {
             if (_isLoading)
               const Expanded(
                 child: Center(
-                  child: UtopiaLoader(scale: 0.7),
+                  child: M3ExpressiveShapeLoader(size: 48),
                 ),
               )
             else

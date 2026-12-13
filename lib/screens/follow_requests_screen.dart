@@ -7,6 +7,7 @@ import '../main.dart';
 import '../services/follow_service.dart';
 import '../theme/m3_expressive_theme.dart';
 import '../widgets/app_motion.dart';
+import '../widgets/m3_expressive_shape_loader.dart';
 import '../widgets/superuser_badge.dart';
 import '../widgets/utopia_snackbar.dart';
 import 'user_profile_screen.dart';
@@ -357,10 +358,10 @@ class _ActionButton extends StatelessWidget {
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
           child: loading
-              ? SizedBox(
-                  width: 14,
-                  height: 14,
-                  child: CircularProgressIndicator(strokeWidth: 2, color: fg),
+              ? M3ExpressiveShapeLoader(
+                  size: 16,
+                  showContainer: false,
+                  color: fg,
                 )
               : Text(
                   label,
@@ -381,31 +382,8 @@ class _RequestsSkeleton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return ListView.builder(
-      itemCount: 6,
-      itemBuilder: (_, _) => const Padding(
-        padding: EdgeInsets.symmetric(horizontal: 20, vertical: 14),
-        child: Row(
-          children: [
-            SkeletonBox(height: 48, width: 48, radius: 24),
-            SizedBox(width: 14),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  SkeletonBox(height: 14, width: 130, radius: 7),
-                  SizedBox(height: 8),
-                  SkeletonBox(height: 11, width: 180, radius: 6),
-                ],
-              ),
-            ),
-            SizedBox(width: 10),
-            SkeletonBox(height: 32, width: 68, radius: 16),
-            SizedBox(width: 8),
-            SkeletonBox(height: 32, width: 64, radius: 16),
-          ],
-        ),
-      ),
+    return const Center(
+      child: M3ExpressiveShapeLoader(size: 48),
     );
   }
 }

@@ -5,7 +5,7 @@ import 'package:firebase_auth/firebase_auth.dart';
 import '../main.dart';
 import '../models/event_model.dart';
 import '../services/event_service.dart';
-import '../widgets/utopia_loader.dart';
+import '../widgets/m3_expressive_shape_loader.dart';
 import 'certificate_preview_screen.dart';
 
 const _kGold = Color(0xFFF59E0B);
@@ -73,7 +73,7 @@ class _EventCertificatesScreenState extends State<EventCertificatesScreen> {
         if (!_isLoading && _certificates.isNotEmpty) _buildSearchBar(),
         Expanded(
           child: _isLoading
-              ? const Center(child: UtopiaLoader(scale: 0.7))
+              ? const Center(child: M3ExpressiveShapeLoader(size: 48))
               : _certificates.isEmpty
                   ? _buildEmptyState()
                   : _filtered.isEmpty

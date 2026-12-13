@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../main.dart';
 import '../services/people_interaction_service.dart';
+import 'm3_expressive_shape_loader.dart';
 
 /// A fluidly animated, interactive Thought Cloud badge for active user statuses.
 ///
@@ -466,15 +467,10 @@ class _ThoughtCloudOverlayWidgetState extends State<_ThoughtCloudOverlayWidget>
                                 placeholder: (context, url) => Container(
                                   height: 80,
                                   alignment: Alignment.center,
-                                  child: SizedBox(
-                                    width: 18,
-                                    height: 18,
-                                    child: CircularProgressIndicator(
-                                      strokeWidth: 2,
-                                      valueColor: AlwaysStoppedAnimation<Color>(
-                                        U.primary,
-                                      ),
-                                    ),
+                                  child: M3ExpressiveShapeLoader(
+                                    size: 18,
+                                    showContainer: false,
+                                    color: U.primary,
                                   ),
                                 ),
                                 errorWidget: (context, url, error) => Container(

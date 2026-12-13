@@ -1515,12 +1515,9 @@ class _AcademicsScreenState extends State<AcademicsScreen> {
                                     ),
                                   ),
                                   if (_idLookupInProgress)
-                                    const SizedBox(
-                                      width: 18,
-                                      height: 18,
-                                      child: CircularProgressIndicator(
-                                        strokeWidth: 2,
-                                      ),
+                                    const M3ExpressiveShapeLoader(
+                                      size: 18,
+                                      showContainer: false,
                                     )
                                   else
                                     Icon(

@@ -9,6 +9,7 @@ import '../services/file_upload_service.dart';
 import '../main.dart';
 import '../models/event_model.dart';
 import '../services/event_service.dart';
+import '../widgets/m3_expressive_shape_loader.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 
 class CreateEventScreen extends StatefulWidget {
@@ -430,7 +431,7 @@ class _CreateEventScreenState extends State<CreateEventScreen> {
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  CircularProgressIndicator(color: U.primary),
+                  M3ExpressiveShapeLoader(size: 48, color: U.primary),
                   const SizedBox(height: 16),
                   Text('Publishing event...', style: GoogleFonts.outfit(color: U.sub, fontSize: 16)),
                 ],

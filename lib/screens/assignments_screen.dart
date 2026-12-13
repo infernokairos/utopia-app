@@ -6,7 +6,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../main.dart';
-import '../widgets/utopia_loader.dart';
+import '../widgets/m3_expressive_shape_loader.dart';
 import '../widgets/utopia_snackbar.dart';
 import '../services/file_upload_service.dart';
 import '../services/role_service.dart';
@@ -644,10 +644,10 @@ class _AssignmentsScreenState extends State<AssignmentsScreen> with SingleTicker
                             ),
                           ),
                           if (isUploadingFile)
-                            const SizedBox(
-                              width: 20,
-                              height: 20,
-                              child: CircularProgressIndicator(strokeWidth: 2, color: Colors.blue),
+                            const M3ExpressiveShapeLoader(
+                              size: 20,
+                              showContainer: false,
+                              color: Colors.blue,
                             )
                           else
                             IconButton(
@@ -683,7 +683,12 @@ class _AssignmentsScreenState extends State<AssignmentsScreen> with SingleTicker
                     width: double.infinity,
                     height: 52,
                     child: isSaving
-                        ? const Center(child: UtopiaLoader(scale: 0.5))
+                        ? const Center(
+                            child: M3ExpressiveShapeLoader(
+                              size: 24,
+                              showContainer: false,
+                            ),
+                          )
                         : FilledButton(
                             onPressed: isUploadingFile ? null : saveAssignment,
                             style: FilledButton.styleFrom(
@@ -980,7 +985,7 @@ class _AssignmentsScreenState extends State<AssignmentsScreen> with SingleTicker
       ),
       body: SafeArea(
         child: _isLoading
-            ? const Center(child: UtopiaLoader(scale: 0.7))
+            ? const Center(child: M3ExpressiveShapeLoader(size: 48))
             : (_rollNumber.isEmpty && !_isSuperUserOverride)
                 ? _buildLoginCard()
                 : Column(

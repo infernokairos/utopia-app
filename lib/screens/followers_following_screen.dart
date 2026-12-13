@@ -8,7 +8,7 @@ import '../main.dart';
 import '../services/follow_service.dart';
 import '../widgets/app_motion.dart';
 import '../widgets/superuser_badge.dart';
-import '../widgets/utopia_loader.dart';
+import '../widgets/m3_expressive_shape_loader.dart';
 import '../widgets/wave_count_badge.dart';
 import 'user_profile_screen.dart';
 
@@ -145,7 +145,7 @@ class _UserList extends StatelessWidget {
         }
 
         if (snap.connectionState == ConnectionState.waiting) {
-          return const Center(child: UtopiaLoader(scale: 0.8));
+          return const Center(child: M3ExpressiveShapeLoader(size: 48));
         }
 
         final uids = snap.data ?? [];
@@ -338,7 +338,9 @@ class _UserRowState extends State<_UserRow> {
         if (!snap.hasData) {
           return const SizedBox(
             height: 68,
-            child: Center(child: SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 1.5))),
+            child: Center(
+              child: M3ExpressiveShapeLoader(size: 20, showContainer: false),
+            ),
           );
         }
 
@@ -507,10 +509,9 @@ class _InlineLinkButton extends StatelessWidget {
           border: bordered ? Border.all(color: U.border) : null,
         ),
         child: loading
-            ? const SizedBox(
-                width: 12,
-                height: 12,
-                child: CircularProgressIndicator(strokeWidth: 1.5),
+            ? const M3ExpressiveShapeLoader(
+                size: 14,
+                showContainer: false,
               )
             : Row(
                 mainAxisSize: MainAxisSize.min,

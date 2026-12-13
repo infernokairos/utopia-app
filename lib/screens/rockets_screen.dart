@@ -17,7 +17,7 @@ import 'package:uuid/uuid.dart';
 
 import '../main.dart';
 import '../services/focus_supabase_service.dart';
-import '../widgets/utopia_loader.dart';
+import '../widgets/m3_expressive_shape_loader.dart';
 
 class RocketsStageTheme {
   final Color background;
@@ -1317,7 +1317,10 @@ class _RocketsScreenState extends State<RocketsScreen> {
               Expanded(
                 child: _isLoadingList
                     ? Center(
-                        child: CircularProgressIndicator(color: U.primary, strokeWidth: 2.5),
+                        child: M3ExpressiveShapeLoader(
+                          size: 48,
+                          color: U.primary,
+                        ),
                       )
                     : _buildBody(),
               ),
@@ -1809,10 +1812,10 @@ class _CreateRocketSheetState extends State<_CreateRocketSheet> {
                       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(4)),
                     ),
                     child: _loadingVoicePreview && _previewingVoice == _selectedVoice
-                        ? SizedBox(
-                            width: 12,
-                            height: 12,
-                            child: CircularProgressIndicator(strokeWidth: 1.5, color: U.primary),
+                        ? M3ExpressiveShapeLoader(
+                            size: 14,
+                            showContainer: false,
+                            color: U.primary,
                           )
                         : Text(
                             _previewingVoice == _selectedVoice ? 'Stop' : 'Preview',
@@ -1865,7 +1868,11 @@ class _CreateRocketSheetState extends State<_CreateRocketSheet> {
                   elevation: 0,
                 ),
                 child: _isCreating
-                    ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2))
+                    ? const M3ExpressiveShapeLoader(
+                        size: 20,
+                        showContainer: false,
+                        color: Colors.white,
+                      )
                     : Text(
                         'LAUNCH SPEECH READER',
                         style: GoogleFonts.outfit(
@@ -2574,7 +2581,11 @@ class _EmbeddedPlayerScreenState extends State<EmbeddedPlayerScreen> {
                      ),
                    ),
                    const SizedBox(height: 32),
-                   UtopiaLoader(scale: 1.2, color: stageTheme.wStrongColor),
+                   M3ExpressiveShapeLoader(
+                     size: 52,
+                     color: stageTheme.wStrongColor,
+                     showContainer: false,
+                   ),
                    const SizedBox(height: 32),
                    Text(
                      'Fueling "${widget.rocket['title'] ?? 'Speed Reader'}"',
@@ -3414,7 +3425,11 @@ class _RocketsSettingsSheetState extends State<_RocketsSettingsSheet> {
                       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
                     ),
                     child: _isSaving
-                        ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2))
+                        ? const M3ExpressiveShapeLoader(
+                            size: 20,
+                            showContainer: false,
+                            color: Colors.white,
+                          )
                         : Text(
                             'SAVE CONFIGURATIONS',
                             style: GoogleFonts.outfit(

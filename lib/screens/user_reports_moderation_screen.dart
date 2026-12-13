@@ -6,6 +6,7 @@ import 'package:google_fonts/google_fonts.dart';
 import '../services/moderation_service.dart';
 import '../theme/m3_expressive_theme.dart';
 import '../widgets/app_motion.dart';
+import '../widgets/m3_expressive_shape_loader.dart';
 import '../widgets/moderation_dialogs.dart';
 import '../widgets/utopia_snackbar.dart';
 import 'user_moderation_screen.dart';
@@ -129,7 +130,10 @@ class _UserReportsModerationScreenState
                       if (snap.connectionState == ConnectionState.waiting &&
                           !snap.hasData) {
                         return Center(
-                          child: CircularProgressIndicator(color: cs.primary),
+                          child: M3ExpressiveShapeLoader(
+                            size: 48,
+                            color: cs.primary,
+                          ),
                         );
                       }
 

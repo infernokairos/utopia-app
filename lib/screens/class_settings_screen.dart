@@ -5,6 +5,7 @@ import 'package:share_plus/share_plus.dart';
 import '../main.dart';
 import '../models/class_model.dart';
 import '../services/class_service.dart';
+import '../widgets/m3_expressive_shape_loader.dart';
 
 class ClassSettingsScreen extends StatefulWidget {
   final ClassModel classModel;
@@ -304,7 +305,7 @@ class _ClassSettingsScreenState extends State<ClassSettingsScreen> {
             border: Border.all(color: U.border.withValues(alpha: 0.5)),
           ),
           child: _loadingMembers
-              ? const Padding(padding: EdgeInsets.all(24), child: Center(child: CircularProgressIndicator(strokeWidth: 2)))
+              ? const Padding(padding: EdgeInsets.all(24), child: Center(child: M3ExpressiveShapeLoader(size: 36)))
               : Column(
                   children: [
                     ..._members.map((w) {
@@ -461,7 +462,7 @@ class _ClassSettingsScreenState extends State<ClassSettingsScreen> {
                     ],
                   ),
                 ),
-                if (_isDeleting) const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.orange)),
+                if (_isDeleting) const M3ExpressiveShapeLoader(size: 20, showContainer: false, color: Colors.orange),
               ],
             ),
           ),

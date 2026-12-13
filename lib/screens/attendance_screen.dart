@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:math' as math;
+import 'dart:ui';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -13,8 +14,7 @@ import '../services/attendance_history_service.dart';
 import '../services/attendance_service.dart';
 import '../services/secure_storage_service.dart';
 import '../widgets/utopia_snackbar.dart';
-import '../widgets/utopia_loader.dart';
-import '../widgets/student_sprint_loader.dart';
+import '../widgets/m3_expressive_shape_loader.dart';
 import '../models/user_timetable.dart';
 import '../services/user_timetable_service.dart';
 import '../theme/m3_expressive_theme.dart';
@@ -22,6 +22,8 @@ import 'total_attendance_screen.dart';
 import 'attendance_what_if_tab.dart';
 
 enum _AttendanceViewState { initial, loading, loaded, error }
+
+enum AttendanceUiStyle { classic, minimal }
 
 enum AttendanceFilterSort {
   defaultOrder,
@@ -66,11 +68,6 @@ class _AttendanceScreenState extends State<AttendanceScreen>
   String? _portalErrorMessage;
   DateTime? _lastSyncTime;
   final Set<int> _expandedSemesters = {};
-  late final AnimationController _syncMotionController;
-
-  // ── Attendance loader progress ──
-  double _fetchProgress = 0.0;
-  Timer? _progressTimer;
 
   // ── Attendance target threshold (65% or 75%, default 75%) ──
   double _attendanceTarget = 0.75;
@@ -78,6 +75,109 @@ class _AttendanceScreenState extends State<AttendanceScreen>
 
   // ── Coloured Attendance mode (<65% Red, 65-75% Yellow, >75% Normal) ──
   bool _isColoredMode = true;
+
+  // ── Attendance UI style (Classic vs Minimal) ──
+  static const String _uiStylePrefKey = 'attendance_ui_style';
+  AttendanceUiStyle _uiStyle = AttendanceUiStyle.minimal;
+  bool _needsUiStylePrompt = false;
+  bool _hasTriggeredUiStylePrompt = false;
+  bool get _isClassicUi => _uiStyle == AttendanceUiStyle.classic;
+
+  Future<void> _loadUiStylePreference() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final saved = prefs.getString(_uiStylePrefKey);
+      if (!mounted) return;
+      if (saved == 'classic' || saved == 'minimal') {
+        setState(() {
+          _uiStyle = saved == 'classic'
+              ? AttendanceUiStyle.classic
+              : AttendanceUiStyle.minimal;
+          _needsUiStylePrompt = false;
+        });
+      } else {
+        setState(() {
+          _needsUiStylePrompt = true;
+        });
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _setUiStyle(
+    AttendanceUiStyle style, {
+    bool showFeedback = false,
+  }) async {
+    if (mounted) {
+      setState(() {
+        _uiStyle = style;
+        _needsUiStylePrompt = false;
+      });
+    }
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(
+        _uiStylePrefKey,
+        style == AttendanceUiStyle.classic ? 'classic' : 'minimal',
+      );
+    } catch (_) {}
+    if (showFeedback && mounted) {
+      showUtopiaSnackBar(
+        context,
+        message: style == AttendanceUiStyle.classic
+            ? 'Classic attendance UI enabled'
+            : 'Minimal attendance UI enabled',
+        tone: UtopiaSnackBarTone.success,
+      );
+    }
+  }
+
+  void _maybePromptUiStyleChoice() {
+    if (!_needsUiStylePrompt ||
+        _hasTriggeredUiStylePrompt ||
+        _state == _AttendanceViewState.loading) {
+      return;
+    }
+    _hasTriggeredUiStylePrompt = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      _showUiStylePickerSheet(isFirstTimePrompt: true);
+    });
+  }
+
+  Future<void> _showUiStylePickerSheet({bool isFirstTimePrompt = false}) async {
+    AttendanceUiStyle selected = _uiStyle;
+    bool didExplicitlyApply = false;
+
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: Colors.transparent,
+      isScrollControlled: true,
+      builder: (ctx) {
+        return StatefulBuilder(
+          builder: (sheetCtx, setSheetState) {
+            return _AttendanceUiStyleSheet(
+              selectedStyle: selected,
+              isFirstTimePrompt: isFirstTimePrompt,
+              onSelect: (style) {
+                HapticFeedback.selectionClick();
+                setSheetState(() => selected = style);
+                unawaited(_setUiStyle(style));
+              },
+              onConfirm: () {
+                didExplicitlyApply = true;
+                unawaited(_setUiStyle(selected, showFeedback: !isFirstTimePrompt));
+                Navigator.pop(ctx);
+              },
+            );
+          },
+        );
+      },
+    );
+
+    if (isFirstTimePrompt && !didExplicitlyApply) {
+      await _setUiStyle(_uiStyle);
+    }
+  }
 
   Future<void> _loadTargetPreference() async {
     try {
@@ -164,10 +264,7 @@ class _AttendanceScreenState extends State<AttendanceScreen>
       vsync: this,
       duration: const Duration(milliseconds: 1800),
     )..repeat(reverse: true);
-    _syncMotionController = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 900),
-    );
+    unawaited(_loadUiStylePreference());
     unawaited(_loadTargetPreference());
     unawaited(_loadColoredPreference());
     unawaited(_loadSavedCredentials());
@@ -175,8 +272,6 @@ class _AttendanceScreenState extends State<AttendanceScreen>
 
   @override
   void dispose() {
-    _progressTimer?.cancel();
-    _syncMotionController.dispose();
     _glowController.dispose();
     _rollController.dispose();
     _passwordController.dispose();
@@ -270,7 +365,6 @@ class _AttendanceScreenState extends State<AttendanceScreen>
         _portalDown = false;
         _portalErrorMessage = null;
       });
-      _syncMotionController.repeat();
     }
 
     try {
@@ -301,9 +395,6 @@ class _AttendanceScreenState extends State<AttendanceScreen>
         return;
       }
 
-      _syncMotionController.stop();
-      _syncMotionController.reset();
-
       // SUCCESS: Immediately update values on the screen!
       setState(() {
         _attendanceData = result;
@@ -320,9 +411,6 @@ class _AttendanceScreenState extends State<AttendanceScreen>
       if (!mounted) {
         return;
       }
-
-      _syncMotionController.stop();
-      _syncMotionController.reset();
 
       final message = _friendlyErrorMessage(e);
       if (_attendanceData != null) {
@@ -399,20 +487,6 @@ class _AttendanceScreenState extends State<AttendanceScreen>
     setState(() {
       _errorMessage = null;
       _state = _AttendanceViewState.loading;
-      _fetchProgress = 0.0;
-    });
-
-    // ── Start simulated progress timer ──
-    _progressTimer?.cancel();
-    final rng = math.Random();
-    _progressTimer = Timer.periodic(const Duration(milliseconds: 250), (timer) {
-      if (!mounted) { timer.cancel(); return; }
-      setState(() {
-        final remaining = 0.92 - _fetchProgress;
-        if (remaining <= 0.005) { timer.cancel(); return; }
-        final step = remaining * (0.02 + rng.nextDouble() * 0.06);
-        _fetchProgress = (_fetchProgress + step).clamp(0.0, 0.92);
-      });
     });
 
     try {
@@ -440,7 +514,6 @@ class _AttendanceScreenState extends State<AttendanceScreen>
       if (!mounted) {
         return;
       }
-      _progressTimer?.cancel();
       // If newly fetched attendance has empty subjects, preserve existing records!
       final newSubjects = (result['subjects'] as List?) ?? [];
       final existingData = _attendanceData;
@@ -475,7 +548,6 @@ class _AttendanceScreenState extends State<AttendanceScreen>
         _state = _AttendanceViewState.loaded;
       });
     } catch (e) {
-      _progressTimer?.cancel();
       final message = _friendlyErrorMessage(e);
       if (!mounted) {
         return;
@@ -651,38 +723,48 @@ class _AttendanceScreenState extends State<AttendanceScreen>
       color = cs.onSurfaceVariant;
     }
 
+    final indicator = GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: _isSyncingLive ? null : _refresh,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.center,
+          children: [
+            if (_isSyncingLive) ...[
+              M3ExpressiveShapeLoader(
+                size: 16,
+                showContainer: false,
+                color: color,
+              ),
+              const SizedBox(width: 8),
+            ],
+            Text(
+              label,
+              style: GoogleFonts.inter(
+                color: color,
+                fontSize: 12.5,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+
     return Padding(
       padding: const EdgeInsets.fromLTRB(20, 2, 20, 4),
       child: Align(
         alignment: Alignment.centerRight,
-        child: GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTap: _isSyncingLive ? null : _refresh,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.center,
-              children: [
-                if (_isSyncingLive) ...[
-                  _M3WavySyncIndicator(
-                    animation: _syncMotionController,
-                    color: color,
-                  ),
-                  const SizedBox(width: 8),
-                ],
-                Text(
-                  label,
-                  style: GoogleFonts.inter(
-                    color: color,
-                    fontSize: 12.5,
-                    fontWeight: FontWeight.w500,
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
+        child: _portalDown &&
+                _portalErrorMessage != null &&
+                _portalErrorMessage!.isNotEmpty
+            ? Tooltip(
+                message: _portalErrorMessage!,
+                child: indicator,
+              )
+            : indicator,
       ),
     );
   }
@@ -724,7 +806,6 @@ class _AttendanceScreenState extends State<AttendanceScreen>
       return;
     }
 
-    _progressTimer?.cancel();
     _isSyncingLive = false;
     await SecureStorageService.clearCredentials();
     final roll = _savedCredentials?['rollNumber'] ?? '';
@@ -794,6 +875,9 @@ class _AttendanceScreenState extends State<AttendanceScreen>
           case 'toggle_coloured':
             _toggleColoredMode(!_isColoredMode);
             break;
+          case 'ui_style':
+            _showUiStylePickerSheet();
+            break;
           case 'account_info':
             _showAccountInfoDialog();
             break;
@@ -847,6 +931,14 @@ class _AttendanceScreenState extends State<AttendanceScreen>
             subtitle: _isColoredMode
                 ? 'ON (<65% Red, 65-75% Yellow, >75% Normal)'
                 : 'OFF (Standard Theme)',
+          ),
+          _buildPopupItem(
+            value: 'ui_style',
+            icon: Icons.dashboard_customize_rounded,
+            title: 'Attendance UI',
+            subtitle: _isClassicUi
+                ? 'Classic (Gradient & Glass)'
+                : 'Minimal (Clean M3)',
           ),
           if (hasSavedCreds)
             _buildPopupItem(
@@ -2215,28 +2307,75 @@ class _AttendanceScreenState extends State<AttendanceScreen>
 
   @override
   Widget build(BuildContext context) {
+    _maybePromptUiStyleChoice();
     final cs = Theme.of(context).colorScheme;
+    final showLoadedActions = _state == _AttendanceViewState.loaded;
     return Scaffold(
-      backgroundColor: cs.surfaceContainerLowest,
+      backgroundColor: _isClassicUi ? U.bg : cs.surfaceContainerLowest,
       appBar: AppBar(
-        backgroundColor: cs.surfaceContainerLowest,
+        backgroundColor: _isClassicUi ? U.bg : cs.surfaceContainerLowest,
         elevation: 0,
         scrolledUnderElevation: 0,
         titleSpacing: 0,
         leading: IconButton(
-          icon: Icon(Icons.arrow_back_rounded, color: cs.onSurface),
+          icon: _isClassicUi
+              ? Icon(Icons.arrow_back_ios_new_rounded, color: U.text, size: 20)
+              : Icon(Icons.arrow_back_rounded, color: cs.onSurface),
           onPressed: () => Navigator.pop(context),
         ),
-        title: Text(
-          'Attendance',
-          style: GoogleFonts.inter(
-            color: cs.onSurface,
-            fontSize: 22,
-            fontWeight: FontWeight.w700,
-            letterSpacing: -0.4,
-          ),
-        ),
+        title: _isClassicUi
+            ? Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Attendance',
+                    style: GoogleFonts.outfit(
+                      color: U.text,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  Text(
+                    _isSyncingLive
+                        ? 'Syncing live data...'
+                        : (_portalDown
+                            ? 'Portal offline • Showing cached'
+                            : (_currentTabIndex == 2
+                                ? 'Insights'
+                                : (_currentTabIndex == 1
+                                    ? 'What-If Simulator'
+                                    : 'Overview'))),
+                    style: GoogleFonts.outfit(
+                      color: _portalDown
+                          ? U.red
+                          : (_isSyncingLive ? U.primary : U.sub),
+                      fontSize: 12,
+                      fontWeight: (_portalDown || _isSyncingLive)
+                          ? FontWeight.w600
+                          : FontWeight.normal,
+                    ),
+                  ),
+                ],
+              )
+            : Text(
+                'Attendance',
+                style: GoogleFonts.inter(
+                  color: cs.onSurface,
+                  fontSize: 22,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: -0.4,
+                ),
+              ),
         actions: [
+          if (_isClassicUi && showLoadedActions)
+            IconButton(
+              onPressed: _isSyncingLive ? null : _refresh,
+              tooltip: _isSyncingLive ? 'Syncing...' : 'Sync Portal Data',
+              icon: Icon(
+                Icons.sync_rounded,
+                color: _isSyncingLive ? U.sub.withValues(alpha: 0.4) : U.text,
+                size: 22,
+              ),
+            ),
           _buildThreeDotsMenu(),
           const SizedBox(width: 6),
         ],
@@ -2455,14 +2594,9 @@ class _AttendanceScreenState extends State<AttendanceScreen>
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          SizedBox(
-            width: 40,
-            height: 40,
-            child: CircularProgressIndicator(
-              strokeWidth: 3.5,
-              strokeCap: StrokeCap.round,
-              valueColor: AlwaysStoppedAnimation<Color>(U.primary),
-            ),
+          M3ExpressiveShapeLoader(
+            size: 52,
+            color: U.primary,
           ),
           const SizedBox(height: 18),
           Text(
@@ -2501,14 +2635,15 @@ class _AttendanceScreenState extends State<AttendanceScreen>
   Widget _buildLoadedState() {
     final cs = Theme.of(context).colorScheme;
     return Scaffold(
-      backgroundColor: cs.surfaceContainerLowest,
-      extendBody: false,
+      backgroundColor:
+          _isClassicUi ? Colors.transparent : cs.surfaceContainerLowest,
+      extendBody: _isClassicUi,
       body: Column(
         children: [
           _buildTopSyncBar(),
           Expanded(
             child: AnimatedSwitcher(
-              duration: const Duration(milliseconds: 220),
+              duration: Duration(milliseconds: _isClassicUi ? 240 : 220),
               child: () {
                 switch (_currentTabIndex) {
                   case 1:
@@ -2517,6 +2652,7 @@ class _AttendanceScreenState extends State<AttendanceScreen>
                       attendanceData: _attendanceData,
                       targetPercentage: _targetPercentage,
                       isColoredMode: _isColoredMode,
+                      isClassicUi: _isClassicUi,
                       onTargetChanged: (newTarget) => _setTarget(newTarget),
                       onRefresh: _refresh,
                     );
@@ -2536,6 +2672,68 @@ class _AttendanceScreenState extends State<AttendanceScreen>
   }
 
   Widget _buildBottomNavBar() {
+    if (_isClassicUi) {
+      final isDark = appThemeNotifier.value.isDark;
+      return SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(24, 0, 24, 16),
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(32),
+            child: BackdropFilter(
+              filter: ImageFilter.blur(sigmaX: 28, sigmaY: 28),
+              child: Container(
+                height: 64,
+                decoration: BoxDecoration(
+                  color: isDark
+                      ? U.surface.withValues(alpha: 0.55)
+                      : U.surface.withValues(alpha: 0.65),
+                  borderRadius: BorderRadius.circular(32),
+                  border: Border.all(
+                    color: isDark
+                        ? Colors.white.withValues(alpha: 0.12)
+                        : Colors.white.withValues(alpha: 0.6),
+                    width: 0.8,
+                  ),
+                  boxShadow: [
+                    BoxShadow(
+                      color: Colors.black
+                          .withValues(alpha: isDark ? 0.35 : 0.08),
+                      blurRadius: 24,
+                      offset: const Offset(0, 8),
+                      spreadRadius: -2,
+                    ),
+                  ],
+                ),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                  children: [
+                    _buildNavItem(
+                      0,
+                      Icons.donut_large_rounded,
+                      Icons.donut_large_rounded,
+                      'Overview',
+                    ),
+                    _buildNavItem(
+                      1,
+                      Icons.tune_rounded,
+                      Icons.tune_rounded,
+                      'What-If',
+                    ),
+                    _buildNavItem(
+                      2,
+                      Icons.bar_chart_rounded,
+                      Icons.bar_chart_rounded,
+                      'Insights',
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
     final cs = Theme.of(context).colorScheme;
     return Container(
       decoration: BoxDecoration(
@@ -2584,8 +2782,48 @@ class _AttendanceScreenState extends State<AttendanceScreen>
     IconData activeIcon,
     String label,
   ) {
-    final cs = Theme.of(context).colorScheme;
     final isSelected = _currentTabIndex == index;
+    if (_isClassicUi) {
+      final color = isSelected ? U.primary : U.sub;
+      return Expanded(
+        child: GestureDetector(
+          onTap: () {
+            HapticFeedback.lightImpact();
+            if (_currentTabIndex != index) {
+              setState(() => _currentTabIndex = index);
+            }
+          },
+          behavior: HitTestBehavior.opaque,
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(activeIcon, color: color, size: 24),
+              const SizedBox(height: 4),
+              Text(
+                label,
+                style: GoogleFonts.outfit(
+                  color: color,
+                  fontSize: 12,
+                  fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
+                ),
+              ),
+              const SizedBox(height: 4),
+              AnimatedContainer(
+                duration: const Duration(milliseconds: 200),
+                width: isSelected ? 12 : 0,
+                height: 3,
+                decoration: BoxDecoration(
+                  color: U.primary,
+                  borderRadius: BorderRadius.circular(999),
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    final cs = Theme.of(context).colorScheme;
     return Expanded(
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
@@ -2596,41 +2834,41 @@ class _AttendanceScreenState extends State<AttendanceScreen>
           }
         },
         child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              AnimatedContainer(
-                duration: const Duration(milliseconds: 220),
-                curve: Curves.easeOutCubic,
-                width: isSelected ? 58 : 36,
-                height: 32,
-                decoration: BoxDecoration(
-                  color: isSelected ? cs.primaryContainer : Colors.transparent,
-                  borderRadius: BorderRadius.circular(16),
-                ),
-                child: Center(
-                  child: Icon(
-                    isSelected ? activeIcon : icon,
-                    size: 22,
-                    color: isSelected
-                        ? cs.onPrimaryContainer
-                        : cs.onSurfaceVariant,
-                  ),
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            AnimatedContainer(
+              duration: const Duration(milliseconds: 220),
+              curve: Curves.easeOutCubic,
+              width: isSelected ? 58 : 36,
+              height: 32,
+              decoration: BoxDecoration(
+                color: isSelected ? cs.primaryContainer : Colors.transparent,
+                borderRadius: BorderRadius.circular(16),
+              ),
+              child: Center(
+                child: Icon(
+                  isSelected ? activeIcon : icon,
+                  size: 22,
+                  color: isSelected
+                      ? cs.onPrimaryContainer
+                      : cs.onSurfaceVariant,
                 ),
               ),
-              const SizedBox(height: 4),
-              Text(
-                label,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: GoogleFonts.inter(
-                  color: isSelected ? cs.onSurface : cs.onSurfaceVariant,
-                  fontSize: 11.5,
-                  fontWeight: isSelected ? FontWeight.w600 : FontWeight.w500,
-                ),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: GoogleFonts.inter(
+                color: isSelected ? cs.onSurface : cs.onSurfaceVariant,
+                fontSize: 11.5,
+                fontWeight: isSelected ? FontWeight.w600 : FontWeight.w500,
               ),
-            ],
-          ),
+            ),
+          ],
         ),
+      ),
     );
   }
 
@@ -2733,11 +2971,17 @@ class _AttendanceScreenState extends State<AttendanceScreen>
     return Theme(
       data: Theme.of(context).copyWith(
         popupMenuTheme: PopupMenuThemeData(
-          color: cs.surfaceContainerHigh,
+          color: _isClassicUi ? U.surfaceContainerHigh : cs.surfaceContainerHigh,
           shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(18),
+            borderRadius: BorderRadius.circular(_isClassicUi ? 20 : 18),
+            side: _isClassicUi
+                ? BorderSide(
+                    color: U.outlineVariant.withValues(alpha: 0.4),
+                    width: 0.8,
+                  )
+                : BorderSide.none,
           ),
-          elevation: 4,
+          elevation: _isClassicUi ? 8 : 4,
         ),
       ),
       child: ClipRRect(
@@ -2752,7 +2996,7 @@ class _AttendanceScreenState extends State<AttendanceScreen>
               _selectedSortFilter = sort;
             });
           },
-          offset: const Offset(0, 42),
+          offset: Offset(0, _isClassicUi ? 44 : 42),
           itemBuilder: (context) {
             return AttendanceFilterSort.values.map((sort) {
               final isSelected = sort == _selectedSortFilter;
@@ -2763,25 +3007,36 @@ class _AttendanceScreenState extends State<AttendanceScreen>
                     Icon(
                       _getSortFilterIcon(sort),
                       size: 18,
-                      color: isSelected ? cs.primary : cs.onSurfaceVariant,
+                      color: _isClassicUi
+                          ? (isSelected ? U.primary : U.sub)
+                          : (isSelected ? cs.primary : cs.onSurfaceVariant),
                     ),
                     const SizedBox(width: 12),
                     Expanded(
                       child: Text(
                         _getSortFilterLabel(sort),
-                        style: GoogleFonts.inter(
-                          fontSize: 13,
-                          fontWeight:
-                              isSelected ? FontWeight.w600 : FontWeight.w400,
-                          color: isSelected ? cs.primary : cs.onSurface,
-                        ),
+                        style: _isClassicUi
+                            ? GoogleFonts.robotoFlex(
+                                fontSize: 13,
+                                fontWeight: isSelected
+                                    ? FontWeight.w800
+                                    : FontWeight.w500,
+                                color: isSelected ? U.primary : U.text,
+                              )
+                            : GoogleFonts.inter(
+                                fontSize: 13,
+                                fontWeight: isSelected
+                                    ? FontWeight.w600
+                                    : FontWeight.w400,
+                                color: isSelected ? cs.primary : cs.onSurface,
+                              ),
                       ),
                     ),
                     if (isSelected)
                       Icon(
                         Icons.check_rounded,
                         size: 18,
-                        color: cs.primary,
+                        color: _isClassicUi ? U.primary : cs.primary,
                       ),
                   ],
                 ),
@@ -2789,36 +3044,65 @@ class _AttendanceScreenState extends State<AttendanceScreen>
             }).toList();
           },
           child: Container(
-            height: 36,
-            padding: const EdgeInsets.symmetric(horizontal: 14),
+            height: _isClassicUi ? 38 : 36,
+            padding: EdgeInsets.symmetric(
+              horizontal: 14,
+              vertical: _isClassicUi ? 6 : 0,
+            ),
             decoration: BoxDecoration(
-              color: isFiltered ? cs.primaryContainer : cs.surfaceContainer,
+              color: _isClassicUi
+                  ? (isFiltered
+                      ? U.primary.withValues(alpha: 0.14)
+                      : U.surfaceContainerHigh)
+                  : (isFiltered ? cs.primaryContainer : cs.surfaceContainer),
               borderRadius: M3Shapes.fullRadius,
+              border: _isClassicUi
+                  ? Border.all(
+                      color: isFiltered
+                          ? U.primary.withValues(alpha: 0.5)
+                          : U.outlineVariant.withValues(alpha: 0.4),
+                      width: 0.8,
+                    )
+                  : null,
             ),
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
                 Icon(
                   _getSortFilterIcon(_selectedSortFilter),
-                  size: 15,
-                  color:
-                      isFiltered ? cs.onPrimaryContainer : cs.onSurfaceVariant,
+                  size: _isClassicUi ? 16 : 15,
+                  color: _isClassicUi
+                      ? (isFiltered ? U.primary : U.text)
+                      : (isFiltered
+                          ? cs.onPrimaryContainer
+                          : cs.onSurfaceVariant),
                 ),
                 const SizedBox(width: 6),
                 Text(
                   _getSortFilterShortLabel(_selectedSortFilter),
-                  style: GoogleFonts.inter(
-                    fontSize: 12.5,
-                    fontWeight: FontWeight.w600,
-                    color: isFiltered ? cs.onPrimaryContainer : cs.onSurface,
-                  ),
+                  style: _isClassicUi
+                      ? GoogleFonts.robotoFlex(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w700,
+                          color: isFiltered ? U.primary : U.text,
+                        )
+                      : GoogleFonts.inter(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w600,
+                          color: isFiltered
+                              ? cs.onPrimaryContainer
+                              : cs.onSurface,
+                        ),
                 ),
                 const SizedBox(width: 4),
                 Icon(
                   Icons.keyboard_arrow_down_rounded,
-                  size: 16,
-                  color:
-                      isFiltered ? cs.onPrimaryContainer : cs.onSurfaceVariant,
+                  size: _isClassicUi ? 18 : 16,
+                  color: _isClassicUi
+                      ? (isFiltered ? U.primary : U.sub)
+                      : (isFiltered
+                          ? cs.onPrimaryContainer
+                          : cs.onSurfaceVariant),
                 ),
               ],
             ),
@@ -2877,6 +3161,7 @@ class _AttendanceScreenState extends State<AttendanceScreen>
                         subtitleColor: (overall <= 0 || subjects.isEmpty)
                             ? U.sub
                             : (belowTarget > 0 ? U.red : null),
+                        isClassicUi: _isClassicUi,
                       ),
                       if (subjects.isNotEmpty) ...[
                         const SizedBox(height: 20),
@@ -2889,23 +3174,42 @@ class _AttendanceScreenState extends State<AttendanceScreen>
                               children: [
                                 Text(
                                   'Subjects',
-                                  style: GoogleFonts.inter(
-                                    color: U.text,
-                                    fontSize: 20,
-                                    fontWeight: FontWeight.w700,
-                                    letterSpacing: -0.5,
-                                  ),
+                                  style: _isClassicUi
+                                      ? GoogleFonts.robotoFlex(
+                                          color: U.text,
+                                          fontSize: 20,
+                                          fontWeight: FontWeight.w800,
+                                          letterSpacing: -0.3,
+                                        )
+                                      : GoogleFonts.inter(
+                                          color: U.text,
+                                          fontSize: 20,
+                                          fontWeight: FontWeight.w700,
+                                          letterSpacing: -0.5,
+                                        ),
                                 ),
                                 const SizedBox(height: 2),
                                 Text(
-                                  _selectedSortFilter == AttendanceFilterSort.criticalOnly
-                                      ? '${processedSubjects.length} of ${subjects.length} below target'
-                                      : '${processedSubjects.length} subjects',
-                                  style: GoogleFonts.inter(
-                                    color: U.sub,
-                                    fontSize: 12.5,
-                                    fontWeight: FontWeight.w400,
-                                  ),
+                                  _isClassicUi
+                                      ? (_selectedSortFilter ==
+                                              AttendanceFilterSort.criticalOnly
+                                          ? '${processedSubjects.length} of ${subjects.length} subjects in danger'
+                                          : '${processedSubjects.length} subjects enrolled')
+                                      : (_selectedSortFilter ==
+                                              AttendanceFilterSort.criticalOnly
+                                          ? '${processedSubjects.length} of ${subjects.length} below target'
+                                          : '${processedSubjects.length} subjects'),
+                                  style: _isClassicUi
+                                      ? GoogleFonts.robotoFlex(
+                                          color: U.sub,
+                                          fontSize: 12,
+                                          fontWeight: FontWeight.w500,
+                                        )
+                                      : GoogleFonts.inter(
+                                          color: U.sub,
+                                          fontSize: 12.5,
+                                          fontWeight: FontWeight.w400,
+                                        ),
                                 ),
                               ],
                             ),
@@ -2970,7 +3274,12 @@ class _AttendanceScreenState extends State<AttendanceScreen>
                 )
               else
                 SliverPadding(
-                  padding: const EdgeInsets.fromLTRB(20, 0, 20, 84),
+                  padding: EdgeInsets.fromLTRB(
+                    20,
+                    0,
+                    20,
+                    _isClassicUi ? 160 : 84,
+                  ),
                   sliver: SliverList(
                     delegate: SliverChildBuilderDelegate(
                       (context, index) => Padding(
@@ -2988,11 +3297,14 @@ class _AttendanceScreenState extends State<AttendanceScreen>
         ),
         // Today button
         Positioned(
-          right: 20,
-          bottom: 16,
+          right: _isClassicUi ? 24 : 20,
+          bottom: _isClassicUi
+              ? MediaQuery.paddingOf(context).bottom + 94
+              : 16,
           child: _TodayPulseButton(
             animation: _glowController,
             onTap: _showTodaySheet,
+            isClassicUi: _isClassicUi,
           ),
         ),
       ],
@@ -3114,7 +3426,7 @@ class _AttendanceScreenState extends State<AttendanceScreen>
             future: calendarFuture,
             builder: (context, snapshot) {
               if (snapshot.connectionState == ConnectionState.waiting) {
-                return const Center(child: UtopiaLoader(scale: 0.7));
+                return const Center(child: M3ExpressiveShapeLoader(size: 48));
               }
 
               if (snapshot.hasError) {
@@ -3820,9 +4132,9 @@ class _AttendanceScreenState extends State<AttendanceScreen>
                     child: Row(
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: [
-                        Transform.scale(
-                          scale: 0.6,
-                          child: const UtopiaLoader(scale: 0.6),
+                        const M3ExpressiveShapeLoader(
+                          size: 20,
+                          showContainer: false,
                         ),
                         const SizedBox(width: 12),
                         Text(
@@ -4064,7 +4376,7 @@ class _AttendanceScreenState extends State<AttendanceScreen>
     final statusLabel = _headlineFor(overall);
 
     return ListView(
-      padding: const EdgeInsets.fromLTRB(20, 12, 20, 32),
+      padding: EdgeInsets.fromLTRB(20, 12, 20, _isClassicUi ? 104 : 32),
       children: [
         // ── 0. Today's Attendance (Directly at top for ACET) ──
         if (_selectedCollege == 'acet' || _selectedCollege == 'aec') ...[
@@ -4122,12 +4434,21 @@ class _AttendanceScreenState extends State<AttendanceScreen>
   }) {
     final missedClasses = (totalClasses - totalAttended).clamp(0, 9999);
     final cs = Theme.of(context).colorScheme;
+    final isDark = appThemeNotifier.value.isDark;
 
     return Container(
       padding: const EdgeInsets.all(20),
       decoration: BoxDecoration(
-        color: cs.surfaceContainer,
+        color: _isClassicUi
+            ? (isDark ? U.surfaceContainerHigh : U.surfaceContainer)
+            : cs.surfaceContainer,
         borderRadius: BorderRadius.circular(20),
+        border: _isClassicUi
+            ? Border.all(
+                color: color.withValues(alpha: 0.25),
+                width: 0.8,
+              )
+            : null,
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -5371,6 +5692,126 @@ class _AttendanceScreenState extends State<AttendanceScreen>
         : 'Attend $classesNeeded more class${classesNeeded == 1 ? '' : 'es'} to reach $_targetPercentage%';
 
     final cs = Theme.of(context).colorScheme;
+    if (_isClassicUi) {
+      return Container(
+        decoration: BoxDecoration(
+          color: U.surfaceContainer,
+          borderRadius: M3Shapes.cardRadius,
+          border: Border.all(
+            color: U.outlineVariant.withValues(alpha: 0.35),
+            width: 0.8,
+          ),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.all(18),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Container(
+                    width: 44,
+                    height: 44,
+                    decoration: BoxDecoration(
+                      color: color.withValues(alpha: 0.14),
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    child: Icon(_subjectIcon(name), color: color, size: 22),
+                  ),
+                  const SizedBox(width: 14),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          name,
+                          style: GoogleFonts.robotoFlex(
+                            color: U.text,
+                            fontSize: 15.5,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        const SizedBox(height: 3),
+                        Text(
+                          '$attendedClasses / $totalClasses classes attended',
+                          style: GoogleFonts.robotoFlex(
+                            color: U.sub,
+                            fontSize: 12,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 5,
+                    ),
+                    decoration: BoxDecoration(
+                      color: color.withValues(alpha: 0.12),
+                      borderRadius: M3Shapes.fullRadius,
+                    ),
+                    child: Text(
+                      '${percentage.toStringAsFixed(1)}%',
+                      style: GoogleFonts.robotoFlex(
+                        color: color,
+                        fontSize: 14.5,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 16),
+              Container(
+                padding: const EdgeInsets.all(2),
+                decoration: BoxDecoration(
+                  color: U.surfaceContainerLowest,
+                  borderRadius: M3Shapes.fullRadius,
+                ),
+                child: ClipRRect(
+                  borderRadius: M3Shapes.fullRadius,
+                  child: LinearProgressIndicator(
+                    minHeight: 6,
+                    backgroundColor: Colors.transparent,
+                    valueColor: AlwaysStoppedAnimation<Color>(color),
+                    value: totalClasses == 0
+                        ? 0
+                        : (percentage / 100).clamp(0.0, 1.0),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 12),
+              Row(
+                children: [
+                  Icon(
+                    percentage >= _targetPercentage
+                        ? Icons.check_circle_outline_rounded
+                        : Icons.info_outline_rounded,
+                    size: 14,
+                    color: percentage >= _targetPercentage ? U.sub : color,
+                  ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      bufferLine,
+                      style: GoogleFonts.robotoFlex(
+                        color: percentage >= _targetPercentage ? U.sub : color,
+                        fontSize: 12,
+                        fontWeight: percentage >= _targetPercentage
+                            ? FontWeight.w500
+                            : FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
     return Container(
       decoration: BoxDecoration(
         color: cs.surfaceContainer,
@@ -5461,16 +5902,78 @@ class _AttendanceScreenState extends State<AttendanceScreen>
   }
 
   Widget _buildErrorState() {
+    final cs = Theme.of(context).colorScheme;
     return Center(
       key: const ValueKey('attendance_error'),
-      child: StudentSprintLoader(
-        scale: 1.0,
-        isError: true,
-        errorMessage: _errorMessage,
-        onRetry: _savedCredentials == null
-            ? () => setState(() => _state = _AttendanceViewState.initial)
-            : _refresh,
-        onViewSaved: _loadCachedAttendance,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: 64,
+              height: 64,
+              decoration: BoxDecoration(
+                color: cs.errorContainer.withValues(alpha: 0.6),
+                shape: BoxShape.circle,
+              ),
+              child: Icon(
+                Icons.cloud_off_rounded,
+                size: 32,
+                color: cs.error,
+              ),
+            ),
+            const SizedBox(height: 18),
+            Text(
+              'Portal unreachable',
+              style: GoogleFonts.outfit(
+                color: U.text,
+                fontSize: 18,
+                fontWeight: FontWeight.w700,
+              ),
+              textAlign: TextAlign.center,
+            ),
+            const SizedBox(height: 8),
+            Text(
+              _errorMessage ??
+                  'College portal server timed out or is unreachable.',
+              style: GoogleFonts.outfit(
+                color: U.sub,
+                fontSize: 13.5,
+                height: 1.4,
+              ),
+              textAlign: TextAlign.center,
+            ),
+            const SizedBox(height: 22),
+            Wrap(
+              spacing: 10,
+              runSpacing: 10,
+              alignment: WrapAlignment.center,
+              children: [
+                FilledButton.icon(
+                  onPressed: _savedCredentials == null
+                      ? () => setState(
+                            () => _state = _AttendanceViewState.initial,
+                          )
+                      : _refresh,
+                  icon: const Icon(Icons.refresh_rounded, size: 18),
+                  label: Text(
+                    'Retry Connection',
+                    style: GoogleFonts.outfit(fontWeight: FontWeight.w600),
+                  ),
+                ),
+                OutlinedButton.icon(
+                  onPressed: _loadCachedAttendance,
+                  icon: const Icon(Icons.history_rounded, size: 18),
+                  label: Text(
+                    'View Saved Attendance',
+                    style: GoogleFonts.outfit(fontWeight: FontWeight.w600),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -5526,6 +6029,7 @@ class _GradientHero extends StatelessWidget {
     this.accent,
     this.subtitleColor,
     this.detail,
+    this.isClassicUi = false,
   });
 
   final IconData icon;
@@ -5535,11 +6039,113 @@ class _GradientHero extends StatelessWidget {
   final Color? accent;
   final Color? subtitleColor;
   final String? detail;
+  final bool isClassicUi;
 
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
-    final accentColor = accent ?? cs.primary;
+    final accentColor = accent ?? (isClassicUi ? U.primary : cs.primary);
+
+    if (isClassicUi) {
+      return Container(
+        width: double.infinity,
+        padding: const EdgeInsets.all(22),
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(24),
+          gradient: LinearGradient(
+            colors: [U.card, accentColor.withValues(alpha: 0.18)],
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+          ),
+          border: Border.all(
+            color: U.border.withValues(alpha: 0.8),
+            width: 1.0,
+          ),
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withValues(
+                alpha: appThemeNotifier.value.isDark ? 0.2 : 0.03,
+              ),
+              blurRadius: 16,
+              offset: const Offset(0, 8),
+              spreadRadius: -2,
+            ),
+          ],
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Container(
+                  width: 50,
+                  height: 50,
+                  decoration: BoxDecoration(
+                    color: accentColor.withValues(alpha: 0.16),
+                    borderRadius: BorderRadius.circular(18),
+                  ),
+                  child: Icon(icon, color: accentColor, size: 24),
+                ),
+                const Spacer(),
+              ],
+            ),
+            const SizedBox(height: 18),
+            Text(
+              eyebrow,
+              style: GoogleFonts.outfit(
+                color: accentColor,
+                fontSize: 12,
+                fontWeight: FontWeight.w700,
+                letterSpacing: 0.5,
+              ),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              title,
+              style: GoogleFonts.outfit(
+                color: U.text,
+                fontSize: 36,
+                fontWeight: FontWeight.w800,
+                height: 1,
+              ),
+            ),
+            const SizedBox(height: 10),
+            Text(
+              subtitle,
+              style: GoogleFonts.outfit(
+                color: subtitleColor ?? U.sub,
+                fontSize: 14,
+                height: 1.45,
+                fontWeight: subtitleColor == null
+                    ? FontWeight.w500
+                    : FontWeight.w700,
+              ),
+            ),
+            if (detail != null && detail!.isNotEmpty) ...[
+              const SizedBox(height: 10),
+              Row(
+                children: [
+                  Icon(Icons.person_outline_rounded, color: U.sub, size: 16),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      detail!,
+                      style: GoogleFonts.outfit(
+                        color: U.text,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                      ),
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ],
+        ),
+      );
+    }
+
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.all(22),
@@ -5672,13 +6278,80 @@ class _TodayStatusCard extends StatelessWidget {
 }
 
 class _TodayPulseButton extends StatelessWidget {
-  const _TodayPulseButton({required this.animation, required this.onTap});
+  const _TodayPulseButton({
+    required this.animation,
+    required this.onTap,
+    this.isClassicUi = false,
+  });
 
   final AnimationController animation;
   final VoidCallback onTap;
+  final bool isClassicUi;
 
   @override
   Widget build(BuildContext context) {
+    if (isClassicUi) {
+      final isDark = appThemeNotifier.value.isDark;
+      return Container(
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(100),
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withValues(alpha: isDark ? 0.25 : 0.08),
+              blurRadius: 10,
+              offset: const Offset(0, 4),
+            ),
+          ],
+        ),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(100),
+          child: Container(
+            decoration: BoxDecoration(
+              color: U.card,
+              borderRadius: BorderRadius.circular(100),
+              border: Border.all(
+                color: U.border,
+                width: 0.8,
+              ),
+            ),
+            child: Material(
+              color: Colors.transparent,
+              child: InkWell(
+                borderRadius: BorderRadius.circular(100),
+                onTap: onTap,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 10,
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        Icons.today_rounded,
+                        color: U.primary,
+                        size: 16,
+                      ),
+                      const SizedBox(width: 8),
+                      Text(
+                        'Today',
+                        style: GoogleFonts.plusJakartaSans(
+                          color: U.text,
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                          letterSpacing: 0.2,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
     final cs = Theme.of(context).colorScheme;
     return Material(
       color: cs.primaryContainer,
@@ -5970,13 +6643,10 @@ class _AttendanceDateSheetState extends State<_AttendanceDateSheet> {
 
                       if (snapshot.connectionState == ConnectionState.waiting) {
                         debugPrint('[DEBUG][Sheet] Loading... showing spinner');
-                        return Padding(
-                          padding: const EdgeInsets.symmetric(vertical: 28),
+                        return const Padding(
+                          padding: EdgeInsets.symmetric(vertical: 28),
                           child: Center(
-                            child: Transform.scale(
-                              scale: 0.6,
-                              child: const UtopiaLoader(scale: 0.6),
-                            ),
+                            child: M3ExpressiveShapeLoader(size: 40),
                           ),
                         );
                       }
@@ -6340,89 +7010,735 @@ class _AcademicGrowthChartPainter extends CustomPainter {
   }
 }
 
-/// Compact Material 3 Expressive wavy sine-curve loading indicator.
-class _M3WavySyncIndicator extends StatelessWidget {
-  const _M3WavySyncIndicator({
-    required this.animation,
-    required this.color,
+class _AttendanceUiStyleSheet extends StatelessWidget {
+  const _AttendanceUiStyleSheet({
+    required this.selectedStyle,
+    required this.isFirstTimePrompt,
+    required this.onSelect,
+    required this.onConfirm,
   });
 
-  final Animation<double> animation;
-  final Color color;
+  final AttendanceUiStyle selectedStyle;
+  final bool isFirstTimePrompt;
+  final ValueChanged<AttendanceUiStyle> onSelect;
+  final VoidCallback onConfirm;
 
   @override
   Widget build(BuildContext context) {
-    return SizedBox(
-      width: 36,
-      height: 12,
-      child: AnimatedBuilder(
-        animation: animation,
-        builder: (context, _) {
-          return CustomPaint(
-            painter: _M3WavySyncPainter(
-              progress: animation.value,
-              color: color,
-            ),
-          );
-        },
+    final cs = Theme.of(context).colorScheme;
+    final isClassicSelected = selectedStyle == AttendanceUiStyle.classic;
+
+    return Container(
+      decoration: BoxDecoration(
+        color: cs.surfaceContainer,
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
+      ),
+      child: SafeArea(
+        top: false,
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(20, 12, 20, 24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Center(
+                child: Container(
+                  width: 36,
+                  height: 4,
+                  decoration: BoxDecoration(
+                    color: cs.onSurfaceVariant.withValues(alpha: 0.35),
+                    borderRadius: BorderRadius.circular(2),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 16),
+              Row(
+                children: [
+                  Container(
+                    width: 40,
+                    height: 40,
+                    decoration: BoxDecoration(
+                      color: cs.primaryContainer,
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Icon(
+                      Icons.dashboard_customize_rounded,
+                      color: cs.onPrimaryContainer,
+                      size: 20,
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          isFirstTimePrompt
+                              ? 'Choose Attendance UI'
+                              : 'Attendance UI Style',
+                          style: GoogleFonts.inter(
+                            color: cs.onSurface,
+                            fontSize: 18,
+                            fontWeight: FontWeight.w700,
+                            letterSpacing: -0.3,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          'All features stay identical — only the look changes.',
+                          style: GoogleFonts.inter(
+                            color: cs.onSurfaceVariant,
+                            fontSize: 12.5,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  IconButton(
+                    icon: Icon(
+                      Icons.close_rounded,
+                      color: cs.onSurfaceVariant,
+                      size: 20,
+                    ),
+                    onPressed: () => Navigator.pop(context),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 18),
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(
+                    child: _UiStylePreviewCard(
+                      style: AttendanceUiStyle.classic,
+                      title: 'Classic',
+                      badge: 'Original',
+                      subtitle: 'Gradient hero, bordered cards & glass nav',
+                      isSelected: isClassicSelected,
+                      onTap: () => onSelect(AttendanceUiStyle.classic),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: _UiStylePreviewCard(
+                      style: AttendanceUiStyle.minimal,
+                      title: 'Minimal',
+                      badge: 'New',
+                      subtitle: 'Flat M3 surfaces, clean type & docked nav',
+                      isSelected: !isClassicSelected,
+                      onTap: () => onSelect(AttendanceUiStyle.minimal),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 18),
+              FilledButton(
+                onPressed: onConfirm,
+                style: FilledButton.styleFrom(
+                  backgroundColor: cs.primary,
+                  foregroundColor: cs.onPrimary,
+                  padding: const EdgeInsets.symmetric(vertical: 14),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(16),
+                  ),
+                ),
+                child: Text(
+                  isClassicSelected ? 'Use Classic UI' : 'Use Minimal UI',
+                  style: GoogleFonts.inter(
+                    fontSize: 14.5,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+              const SizedBox(height: 8),
+              Center(
+                child: Text(
+                  'You can switch anytime from the 3-dot settings menu.',
+                  style: GoogleFonts.inter(
+                    color: cs.onSurfaceVariant,
+                    fontSize: 11.5,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }
 }
 
-class _M3WavySyncPainter extends CustomPainter {
-  const _M3WavySyncPainter({
-    required this.progress,
-    required this.color,
+class _UiStylePreviewCard extends StatelessWidget {
+  const _UiStylePreviewCard({
+    required this.style,
+    required this.title,
+    required this.badge,
+    required this.subtitle,
+    required this.isSelected,
+    required this.onTap,
   });
 
-  final double progress;
-  final Color color;
+  final AttendanceUiStyle style;
+  final String title;
+  final String badge;
+  final String subtitle;
+  final bool isSelected;
+  final VoidCallback onTap;
 
   @override
-  void paint(Canvas canvas, Size size) {
-    const strokeWidth = 2.2;
-    const wavelength = 13.0;
-    const amplitude = 2.5;
-    final padX = strokeWidth / 2;
-    final usableWidth = size.width - strokeWidth;
-    if (usableWidth <= 0) return;
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final isClassic = style == AttendanceUiStyle.classic;
 
-    final midY = size.height / 2;
-    final phase = progress * 2 * math.pi;
-
-    final path = Path();
-    const step = 0.75;
-    bool first = true;
-    for (double dx = 0; dx <= usableWidth; dx += step) {
-      final x = padX + dx;
-      final y = midY +
-          math.sin((dx / wavelength) * 2 * math.pi - phase) * amplitude;
-      if (first) {
-        path.moveTo(x, y);
-        first = false;
-      } else {
-        path.lineTo(x, y);
-      }
-    }
-    final endY = midY +
-        math.sin((usableWidth / wavelength) * 2 * math.pi - phase) * amplitude;
-    path.lineTo(padX + usableWidth, endY);
-
-    final paint = Paint()
-      ..color = color
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = strokeWidth
-      ..strokeCap = StrokeCap.round
-      ..strokeJoin = StrokeJoin.round
-      ..isAntiAlias = true;
-
-    canvas.drawPath(path, paint);
+    return Material(
+      color: isSelected
+          ? cs.primaryContainer.withValues(alpha: 0.35)
+          : cs.surfaceContainerHigh,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(20),
+        side: BorderSide(
+          color: isSelected
+              ? cs.primary
+              : cs.outlineVariant.withValues(alpha: 0.45),
+          width: isSelected ? 2.0 : 1.0,
+        ),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(20),
+        child: Padding(
+          padding: const EdgeInsets.all(10),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              // Miniature live phone preview
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxHeight: 205),
+                child: Center(
+                  child: AspectRatio(
+                    aspectRatio: 0.74,
+                    child: Container(
+                      decoration: BoxDecoration(
+                        color: isClassic ? U.bg : cs.surfaceContainerLowest,
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(
+                          color: cs.outlineVariant.withValues(alpha: 0.45),
+                          width: 0.8,
+                        ),
+                      ),
+                      clipBehavior: Clip.antiAlias,
+                      child: isClassic
+                          ? _buildClassicMiniPreview()
+                          : _buildMinimalMiniPreview(cs),
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 10),
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      title,
+                      style: GoogleFonts.inter(
+                        color: cs.onSurface,
+                        fontSize: 15,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 7,
+                      vertical: 2.5,
+                    ),
+                    decoration: BoxDecoration(
+                      color: isSelected
+                          ? cs.primary
+                          : cs.surfaceContainerHighest,
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                    child: isSelected
+                        ? Icon(
+                            Icons.check_rounded,
+                            size: 13,
+                            color: cs.onPrimary,
+                          )
+                        : Text(
+                            badge,
+                            style: GoogleFonts.inter(
+                              color: cs.onSurfaceVariant,
+                              fontSize: 10,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 3),
+              Text(
+                subtitle,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: GoogleFonts.inter(
+                  color: cs.onSurfaceVariant,
+                  fontSize: 11,
+                  height: 1.3,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 
-  @override
-  bool shouldRepaint(covariant _M3WavySyncPainter oldDelegate) {
-    return oldDelegate.progress != progress || oldDelegate.color != color;
+  Widget _buildClassicMiniPreview() {
+    final isDark = appThemeNotifier.value.isDark;
+    return Stack(
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(8, 8, 8, 28),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              // Mini AppBar with subtitle
+              Row(
+                children: [
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Attendance',
+                        style: GoogleFonts.outfit(
+                          color: U.text,
+                          fontSize: 10,
+                          fontWeight: FontWeight.w700,
+                          height: 1.0,
+                        ),
+                      ),
+                      Text(
+                        'Overview',
+                        style: GoogleFonts.outfit(
+                          color: U.sub,
+                          fontSize: 6.5,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const Spacer(),
+                  Icon(Icons.sync_rounded, size: 9, color: U.text),
+                  const SizedBox(width: 3),
+                  Icon(Icons.more_vert_rounded, size: 9, color: U.text),
+                ],
+              ),
+              const SizedBox(height: 4),
+              // Minimal top sync row (default for both styles)
+              Align(
+                alignment: Alignment.centerRight,
+                child: Text(
+                  'Synced just now',
+                  style: GoogleFonts.inter(
+                    color: U.sub,
+                    fontSize: 6,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+              ),
+              const SizedBox(height: 5),
+              // Mini Gradient Hero Card
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(8),
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(11),
+                  gradient: LinearGradient(
+                    colors: [U.card, U.primary.withValues(alpha: 0.22)],
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                  ),
+                  border: Border.all(
+                    color: U.border.withValues(alpha: 0.8),
+                    width: 0.7,
+                  ),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Container(
+                      width: 18,
+                      height: 18,
+                      decoration: BoxDecoration(
+                        color: U.primary.withValues(alpha: 0.18),
+                        borderRadius: BorderRadius.circular(6),
+                      ),
+                      child: Icon(
+                        Icons.timeline_rounded,
+                        size: 10,
+                        color: U.primary,
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      '84.2%',
+                      style: GoogleFonts.outfit(
+                        color: U.text,
+                        fontSize: 16,
+                        fontWeight: FontWeight.w800,
+                        height: 1.0,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      'All subjects safe',
+                      style: GoogleFonts.outfit(color: U.sub, fontSize: 6.5),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 6),
+              // Mini Bordered Subject Card with pill badge
+              Container(
+                padding: const EdgeInsets.all(7),
+                decoration: BoxDecoration(
+                  color: U.surfaceContainer,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(
+                    color: U.outlineVariant.withValues(alpha: 0.4),
+                    width: 0.6,
+                  ),
+                ),
+                child: Column(
+                  children: [
+                    Row(
+                      children: [
+                        Container(
+                          width: 14,
+                          height: 14,
+                          decoration: BoxDecoration(
+                            color: U.green.withValues(alpha: 0.16),
+                            borderRadius: BorderRadius.circular(4),
+                          ),
+                          child: Icon(
+                            Icons.code_rounded,
+                            size: 8,
+                            color: U.green,
+                          ),
+                        ),
+                        const SizedBox(width: 5),
+                        Expanded(
+                          child: Container(
+                            height: 4,
+                            decoration: BoxDecoration(
+                              color: U.text.withValues(alpha: 0.25),
+                              borderRadius: BorderRadius.circular(2),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 4,
+                            vertical: 1.5,
+                          ),
+                          decoration: BoxDecoration(
+                            color: U.green.withValues(alpha: 0.15),
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                          child: Text(
+                            '86%',
+                            style: GoogleFonts.robotoFlex(
+                              color: U.green,
+                              fontSize: 6.5,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 5),
+                    Container(
+                      height: 4,
+                      padding: const EdgeInsets.all(0.8),
+                      decoration: BoxDecoration(
+                        color: U.surfaceContainerLowest,
+                        borderRadius: BorderRadius.circular(999),
+                      ),
+                      child: Align(
+                        alignment: Alignment.centerLeft,
+                        child: FractionallySizedBox(
+                          widthFactor: 0.84,
+                          child: Container(
+                            decoration: BoxDecoration(
+                              color: U.green,
+                              borderRadius: BorderRadius.circular(999),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+        // Mini Floating Glass Capsule Bottom Nav
+        Positioned(
+          left: 10,
+          right: 10,
+          bottom: 6,
+          child: Container(
+            height: 22,
+            decoration: BoxDecoration(
+              color: isDark
+                  ? U.surface.withValues(alpha: 0.78)
+                  : U.surface.withValues(alpha: 0.88),
+              borderRadius: BorderRadius.circular(999),
+              border: Border.all(
+                color: isDark
+                    ? Colors.white.withValues(alpha: 0.16)
+                    : Colors.white.withValues(alpha: 0.7),
+                width: 0.7,
+              ),
+              boxShadow: [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: 0.16),
+                  blurRadius: 6,
+                  offset: const Offset(0, 2),
+                ),
+              ],
+            ),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+              children: [
+                Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Icon(Icons.donut_large_rounded, size: 9, color: U.primary),
+                    const SizedBox(height: 1.5),
+                    Container(
+                      width: 6,
+                      height: 1.5,
+                      decoration: BoxDecoration(
+                        color: U.primary,
+                        borderRadius: BorderRadius.circular(999),
+                      ),
+                    ),
+                  ],
+                ),
+                Icon(Icons.tune_rounded, size: 9, color: U.sub),
+                Icon(Icons.bar_chart_rounded, size: 9, color: U.sub),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildMinimalMiniPreview(ColorScheme cs) {
+    return Column(
+      children: [
+        Expanded(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(8, 8, 8, 6),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                // Mini clean AppBar
+                Row(
+                  children: [
+                    Text(
+                      'Attendance',
+                      style: GoogleFonts.inter(
+                        color: cs.onSurface,
+                        fontSize: 10.5,
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: -0.3,
+                      ),
+                    ),
+                    const Spacer(),
+                    Icon(
+                      Icons.more_vert_rounded,
+                      size: 9,
+                      color: cs.onSurface,
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 4),
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: Text(
+                    'Synced just now',
+                    style: GoogleFonts.inter(
+                      color: cs.onSurfaceVariant,
+                      fontSize: 6,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 5),
+                // Mini Flat M3 Hero Card
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(8),
+                  decoration: BoxDecoration(
+                    color: cs.surfaceContainer,
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Text(
+                            'On track',
+                            style: GoogleFonts.inter(
+                              color: cs.primary,
+                              fontSize: 6.5,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          const Spacer(),
+                          Icon(
+                            Icons.timeline_rounded,
+                            size: 9,
+                            color: cs.primary,
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        '84.2%',
+                        style: GoogleFonts.inter(
+                          color: cs.primary,
+                          fontSize: 17,
+                          fontWeight: FontWeight.w700,
+                          letterSpacing: -0.6,
+                          height: 1.0,
+                        ),
+                      ),
+                      const SizedBox(height: 3),
+                      Text(
+                        'All subjects safe',
+                        style: GoogleFonts.inter(
+                          color: cs.onSurfaceVariant,
+                          fontSize: 6.5,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 6),
+                // Mini Flat Subject Card
+                Container(
+                  padding: const EdgeInsets.all(7),
+                  decoration: BoxDecoration(
+                    color: cs.surfaceContainer,
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Column(
+                    children: [
+                      Row(
+                        children: [
+                          Container(
+                            width: 13,
+                            height: 13,
+                            decoration: BoxDecoration(
+                              color: cs.primary.withValues(alpha: 0.14),
+                              borderRadius: BorderRadius.circular(4),
+                            ),
+                            child: Icon(
+                              Icons.code_rounded,
+                              size: 8,
+                              color: cs.primary,
+                            ),
+                          ),
+                          const SizedBox(width: 5),
+                          Expanded(
+                            child: Container(
+                              height: 4,
+                              decoration: BoxDecoration(
+                                color: cs.onSurface.withValues(alpha: 0.25),
+                                borderRadius: BorderRadius.circular(2),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          Text(
+                            '86%',
+                            style: GoogleFonts.inter(
+                              color: cs.primary,
+                              fontSize: 7.5,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 5),
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(999),
+                        child: SizedBox(
+                          height: 3,
+                          child: Stack(
+                            children: [
+                              Container(color: cs.surfaceContainerHighest),
+                              FractionallySizedBox(
+                                widthFactor: 0.84,
+                                child: Container(color: cs.primary),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+        // Mini Docked M3 Bottom Nav
+        Container(
+          height: 24,
+          decoration: BoxDecoration(
+            color: cs.surfaceContainerLow,
+            border: Border(
+              top: BorderSide(
+                color: cs.outlineVariant.withValues(alpha: 0.45),
+                width: 0.6,
+              ),
+            ),
+          ),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+            children: [
+              Container(
+                width: 20,
+                height: 12,
+                decoration: BoxDecoration(
+                  color: cs.primaryContainer,
+                  borderRadius: BorderRadius.circular(999),
+                ),
+                child: Icon(
+                  Icons.donut_large_rounded,
+                  size: 8,
+                  color: cs.onPrimaryContainer,
+                ),
+              ),
+              Icon(Icons.tune_outlined, size: 9, color: cs.onSurfaceVariant),
+              Icon(
+                Icons.bar_chart_outlined,
+                size: 9,
+                color: cs.onSurfaceVariant,
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
   }
 }
 

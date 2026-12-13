@@ -9,6 +9,7 @@ import 'package:webview_flutter/webview_flutter.dart';
 
 import '../main.dart';
 import '../services/docs_service.dart';
+import '../widgets/m3_expressive_shape_loader.dart';
 
 class DocViewerScreen extends StatefulWidget {
   final String title;
@@ -220,14 +221,10 @@ class _DocViewerScreenState extends State<DocViewerScreen> {
             if (_isDownloading)
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-                child: SizedBox(
-                  width: 22,
-                  height: 22,
-                  child: CircularProgressIndicator(
-                    value: _downloadProgress > 0 ? _downloadProgress : null,
-                    strokeWidth: 2.5,
-                    color: U.primary,
-                  ),
+                child: M3ExpressiveShapeLoader(
+                  size: 22,
+                  showContainer: false,
+                  color: U.primary,
                 ),
               ).animate().fadeIn()
             else if (DocsService.isGoogleDriveUrl(widget.url))
@@ -264,7 +261,10 @@ class _DocViewerScreenState extends State<DocViewerScreen> {
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        CircularProgressIndicator(color: U.primary, strokeWidth: 2.5),
+                        M3ExpressiveShapeLoader(
+                          size: 48,
+                          color: U.primary,
+                        ),
                         const SizedBox(height: 16),
                         Text(
                           'Loading document…',

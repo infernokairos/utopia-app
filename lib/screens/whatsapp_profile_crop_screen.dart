@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:path_provider/path_provider.dart';
+import '../widgets/m3_expressive_shape_loader.dart';
 
 /// Full-screen WhatsApp-style profile picture cropper.
 ///
@@ -298,9 +299,9 @@ class _WhatsAppProfileCropScreenState extends State<WhatsAppProfileCropScreen>
             Expanded(
               child: _isLoading
                   ? const Center(
-                      child: CircularProgressIndicator(
-                        valueColor: AlwaysStoppedAnimation<Color>(Color(0xFF00A884)),
-                        strokeWidth: 2.5,
+                      child: M3ExpressiveShapeLoader(
+                        size: 48,
+                        color: Color(0xFF00A884),
                       ),
                     )
                   : _errorMessage != null
@@ -473,13 +474,10 @@ class _WhatsAppProfileCropScreenState extends State<WhatsAppProfileCropScreen>
               elevation: 0,
             ),
             icon: _isCropping
-                ? const SizedBox(
-                    width: 16,
-                    height: 16,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 2,
-                      valueColor: AlwaysStoppedAnimation<Color>(Colors.white),
-                    ),
+                ? const M3ExpressiveShapeLoader(
+                    size: 16,
+                    showContainer: false,
+                    color: Colors.white,
                   )
                 : const Icon(Icons.check_rounded, size: 18),
             label: Text(

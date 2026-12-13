@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
 import 'dart:math' as math;
-import '../widgets/utopia_loader.dart';
+import '../widgets/m3_expressive_shape_loader.dart';
 import 'package:flutter_animate/flutter_animate.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:firebase_auth/firebase_auth.dart';
@@ -94,7 +94,7 @@ class _OrganizerDashboardScreenState extends State<OrganizerDashboardScreen> {
         ),
       ),
       body: _isLoading
-          ? const Center(child: UtopiaLoader(scale: 0.7))
+          ? const Center(child: M3ExpressiveShapeLoader(size: 48))
           : RefreshIndicator(
               color: U.primary,
               onRefresh: _loadData,
@@ -627,7 +627,7 @@ class _OrganizerDashboardScreenState extends State<OrganizerDashboardScreen> {
                 showDialog(
                   context: context,
                   barrierDismissible: false,
-                  builder: (context) => const Center(child: UtopiaLoader(scale: 0.7)),
+                  builder: (context) => const Center(child: M3ExpressiveShapeLoader(size: 48)),
                 );
                 try {
                   final regs = await EventService.instance.getRegistrations(event.id!);
@@ -1101,7 +1101,11 @@ class _OrganizerDashboardScreenState extends State<OrganizerDashboardScreen> {
                     padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
                   ),
                   icon: isAwarding
-                      ? SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                      ? const M3ExpressiveShapeLoader(
+                          size: 16,
+                          showContainer: false,
+                          color: Colors.white,
+                        )
                       : Icon(Icons.workspace_premium_rounded, size: 16),
                   label: Text(
                     isAwarding ? 'Awarding...' : 'Award ${selected.length}',
@@ -1159,7 +1163,7 @@ class _OrganizerDashboardScreenState extends State<OrganizerDashboardScreen> {
               showDialog(
                 context: dialogContext,
                 barrierDismissible: false,
-                builder: (context) => const Center(child: UtopiaLoader(scale: 0.7)),
+                builder: (context) => const Center(child: M3ExpressiveShapeLoader(size: 48)),
               );
 
               try {
@@ -1289,10 +1293,10 @@ class _OrganizerDashboardScreenState extends State<OrganizerDashboardScreen> {
                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                 ),
                 child: issuing
-                    ? const SizedBox(
-                        width: 16,
-                        height: 16,
-                        child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                    ? const M3ExpressiveShapeLoader(
+                        size: 16,
+                        showContainer: false,
+                        color: Colors.white,
                       )
                     : Text('Award', style: GoogleFonts.outfit(fontWeight: FontWeight.w600)),
               ),

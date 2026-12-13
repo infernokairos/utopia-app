@@ -1,9 +1,10 @@
 import 'dart:async';
+
+import 'package:cached_network_image/cached_network_image.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter_animate/flutter_animate.dart';
 import 'package:google_fonts/google_fonts.dart';
 
 import '../main.dart';
@@ -12,11 +13,11 @@ import '../services/event_service.dart';
 import '../services/follow_service.dart';
 import '../services/notification_service.dart';
 import '../services/people_interaction_service.dart';
+import '../theme/m3_expressive_theme.dart';
 import '../widgets/app_motion.dart';
-import '../widgets/utopia_loader.dart';
+import '../widgets/m3_expressive_shape_loader.dart';
 import '../widgets/utopia_snackbar.dart';
 import '../widgets/utopia_wave_button.dart';
-import 'package:cached_network_image/cached_network_image.dart';
 import 'chat_screen.dart';
 import 'event_certificates_screen.dart';
 import 'event_details_screen.dart';
@@ -35,7 +36,8 @@ class _EventNotificationsScreenState extends State<EventNotificationsScreen>
     with SingleTickerProviderStateMixin {
   late final TabController _tabController;
   final FollowService _followService = FollowService();
-  final PeopleInteractionService _interactionService = PeopleInteractionService();
+  final PeopleInteractionService _interactionService =
+      PeopleInteractionService();
 
   List<EventModel> _endingSoon = [];
   List<EventModel> _newEvents = [];
@@ -57,11 +59,17 @@ class _EventNotificationsScreenState extends State<EventNotificationsScreen>
   void initState() {
     super.initState();
     _tabController = TabController(length: 3, vsync: this);
+    _tabController.addListener(_handleTabChanged);
     _loadDismissedAndData();
+  }
+
+  void _handleTabChanged() {
+    if (mounted) setState(() {});
   }
 
   @override
   void dispose() {
+    _tabController.removeListener(_handleTabChanged);
     _tabController.dispose();
     _notifSub?.cancel();
     _requestsSub?.cancel();
@@ -80,9 +88,9 @@ class _EventNotificationsScreenState extends State<EventNotificationsScreen>
   void _setupSubscriptions() {
     if (_currentUid.isEmpty) return;
 
-    // 1. Pending follow requests stream
     _requestsSub?.cancel();
-    _requestsSub = _followService.pendingRequestsStream(_currentUid).listen((requests) {
+    _requestsSub =
+        _followService.pendingRequestsStream(_currentUid).listen((requests) {
       if (mounted) {
         setState(() {
           _pendingFollowRequests = requests
@@ -98,7 +106,6 @@ class _EventNotificationsScreenState extends State<EventNotificationsScreen>
       debugPrint('Error listening to pending follow requests: $e');
     });
 
-    // 2. Waves received stream
     _wavesSub?.cancel();
     _wavesSub = _interactionService.getMyWavesStream().listen((wavesList) {
       if (mounted) {
@@ -117,7 +124,6 @@ class _EventNotificationsScreenState extends State<EventNotificationsScreen>
       debugPrint('Error listening to waves: $e');
     });
 
-    // 3. In-App Notifications stream from Firestore
     _notifSub?.cancel();
     _notifSub = FirebaseFirestore.instance
         .collection('notifications')
@@ -136,8 +142,10 @@ class _EventNotificationsScreenState extends State<EventNotificationsScreen>
                 ))
             .toList();
         list.sort((a, b) {
-          final aTime = (a['createdAt'] as Timestamp?)?.toDate() ?? DateTime.now();
-          final bTime = (b['createdAt'] as Timestamp?)?.toDate() ?? DateTime.now();
+          final aTime =
+              (a['createdAt'] as Timestamp?)?.toDate() ?? DateTime.now();
+          final bTime =
+              (b['createdAt'] as Timestamp?)?.toDate() ?? DateTime.now();
           return bTime.compareTo(aTime);
         });
         setState(() {
@@ -150,7 +158,12 @@ class _EventNotificationsScreenState extends State<EventNotificationsScreen>
   }
 
   Future<void> _loadEventsAndCertificates() async {
-    setState(() => _isLoading = true);
+    if (_isLoading == false && mounted) {
+      // Keep list visible during pull-to-refresh.
+    } else if (mounted) {
+      setState(() => _isLoading = true);
+    }
+
     try {
       final results = await Future.wait([
         EventService.instance.getEndingSoonEvents(limit: 5),
@@ -193,8 +206,8 @@ class _EventNotificationsScreenState extends State<EventNotificationsScreen>
 
   Future<void> _dismissNotification(String notifId) async {
     if (notifId.isEmpty) return;
+    HapticFeedback.selectionClick();
     _dismissedIds.add(notifId);
-    await NotificationService.dismissNotification(notifId);
 
     if (mounted) {
       setState(() {
@@ -206,9 +219,12 @@ class _EventNotificationsScreenState extends State<EventNotificationsScreen>
         _waves.removeWhere((w) => w['waveId'] == notifId);
       });
     }
+
+    await NotificationService.dismissNotification(notifId);
   }
 
   Future<void> _clearAllNotifications() async {
+    HapticFeedback.lightImpact();
     final List<String> allIdsToDismiss = [];
 
     for (final event in _endingSoon) {
@@ -236,8 +252,6 @@ class _EventNotificationsScreenState extends State<EventNotificationsScreen>
     _dismissedIds.addAll(allIdsToDismiss);
     _lastClearedAt = DateTime.now();
 
-    await NotificationService.clearAllNotifications(additionalIds: allIdsToDismiss);
-
     if (mounted) {
       setState(() {
         _endingSoon.clear();
@@ -247,6 +261,13 @@ class _EventNotificationsScreenState extends State<EventNotificationsScreen>
         _waves.clear();
         _pendingFollowRequests.clear();
       });
+    }
+
+    await NotificationService.clearAllNotifications(
+      additionalIds: allIdsToDismiss,
+    );
+
+    if (mounted) {
       showUtopiaSnackBar(
         context,
         message: 'All notifications cleared',
@@ -258,11 +279,22 @@ class _EventNotificationsScreenState extends State<EventNotificationsScreen>
   List<Map<String, dynamic>> get _generalInAppNotifications {
     return _inAppNotifications.where((n) {
       final type = (n['type'] ?? '').toString();
-      // Link requests, follow requests, and waves already have rich dedicated cards from real-time streams.
-      if (type == 'follow_request' || type == 'link_request' || type == 'wave') {
+      if (type == 'follow_request' ||
+          type == 'link_request' ||
+          type == 'wave') {
         return false;
       }
       return true;
+    }).toList();
+  }
+
+  List<Map<String, dynamic>> get _socialInAppNotifications {
+    return _generalInAppNotifications.where((n) {
+      final type = (n['type'] ?? '').toString();
+      return type == 'follow_accept' ||
+          type == 'link_accept' ||
+          type == 'chat' ||
+          type == 'broadcast';
     }).toList();
   }
 
@@ -277,10 +309,7 @@ class _EventNotificationsScreenState extends State<EventNotificationsScreen>
   int get _socialCount =>
       _pendingFollowRequests.length +
       _waves.length +
-      _generalInAppNotifications.where((n) {
-        final type = (n['type'] ?? '').toString();
-        return type == 'follow_accept' || type == 'link_accept' || type == 'chat' || type == 'broadcast';
-      }).length;
+      _socialInAppNotifications.length;
 
   int get _eventsCount =>
       _certificates.length + _endingSoon.length + _newEvents.length;
@@ -288,247 +317,411 @@ class _EventNotificationsScreenState extends State<EventNotificationsScreen>
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
+
     return Scaffold(
       backgroundColor: cs.surfaceContainerLowest,
-      appBar: AppBar(
-        backgroundColor: cs.surfaceContainerLowest,
-        elevation: 0,
-        scrolledUnderElevation: 0,
-        leading: IconButton(
-          icon: Icon(Icons.arrow_back_rounded, color: cs.onSurface),
-          onPressed: () => Navigator.pop(context),
-        ),
-        title: Text(
-          'Notifications',
-          style: GoogleFonts.inter(
-            color: cs.onSurface,
-            fontSize: 22,
-            fontWeight: FontWeight.w700,
-            letterSpacing: -0.4,
-          ),
-        ),
-        actions: [
-          if (_totalCount > 0)
-            Padding(
-              padding: const EdgeInsets.only(right: 4),
-              child: TextButton(
-                onPressed: _clearAllNotifications,
-                style: TextButton.styleFrom(
-                  padding: const EdgeInsets.symmetric(horizontal: 10),
-                ),
-                child: Text(
-                  'Clear all',
-                  style: GoogleFonts.inter(
-                    color: cs.primary,
-                    fontWeight: FontWeight.w600,
-                    fontSize: 13,
-                  ),
-                ),
-              ),
-            ),
-          Padding(
-            padding: const EdgeInsets.only(right: 8),
-            child: IconButton(
-              icon: Icon(
-                Icons.tune_rounded,
-                color: cs.onSurfaceVariant,
-                size: 21,
-              ),
-              tooltip: 'Notification Settings',
-              onPressed: () {
-                Navigator.push(
-                  context,
-                  MaterialPageRoute(
-                    builder: (_) => const NotificationSettingsScreen(),
-                  ),
-                );
-              },
-            ),
-          ),
-        ],
-        bottom: TabBar(
-          controller: _tabController,
-          labelColor: cs.primary,
-          unselectedLabelColor: cs.onSurfaceVariant,
-          indicatorColor: cs.primary,
-          indicatorWeight: 2,
-          dividerColor: cs.outlineVariant.withValues(alpha: 0.25),
-          labelStyle: GoogleFonts.inter(
-            fontSize: 13.5,
-            fontWeight: FontWeight.w600,
-          ),
-          unselectedLabelStyle: GoogleFonts.inter(
-            fontSize: 13.5,
-            fontWeight: FontWeight.w500,
-          ),
-          tabs: [
-            Tab(text: 'All ($_totalCount)'),
-            Tab(text: 'Social ($_socialCount)'),
-            Tab(text: 'Events ($_eventsCount)'),
-          ],
-        ),
-      ),
-      body: _isLoading
-          ? const Center(child: UtopiaLoader(scale: 0.7))
-          : TabBarView(
-              controller: _tabController,
+      body: SafeArea(
+        child: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 620),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                _buildAllTab(),
-                _buildSocialTab(),
-                _buildEventsTab(),
+                // ── Quiet Interceptor Header ──
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 14, 14, 12),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.center,
+                    children: [
+                      IconButton(
+                        onPressed: () => Navigator.pop(context),
+                        icon: const Icon(Icons.arrow_back_rounded),
+                        color: cs.onSurface,
+                        padding: EdgeInsets.zero,
+                        constraints: const BoxConstraints(),
+                        tooltip: 'Back',
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Text.rich(
+                          TextSpan(
+                            text: 'notifications',
+                            style: GoogleFonts.inter(
+                              fontSize: 30,
+                              fontWeight: FontWeight.w700,
+                              letterSpacing: -1.1,
+                              color: cs.onSurface,
+                            ),
+                            children: [
+                              TextSpan(
+                                text: '.',
+                                style: TextStyle(color: cs.primary),
+                              ),
+                            ],
+                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                      if (_totalCount > 0)
+                        TextButton(
+                          onPressed: _clearAllNotifications,
+                          style: TextButton.styleFrom(
+                            foregroundColor: cs.primary,
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 8,
+                            ),
+                            minimumSize: Size.zero,
+                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            shape: RoundedRectangleBorder(
+                              borderRadius: M3Shapes.fullRadius,
+                            ),
+                          ),
+                          child: Text(
+                            'Clear all',
+                            style: GoogleFonts.inter(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                      IconButton(
+                        icon: Icon(
+                          Icons.tune_rounded,
+                          color: cs.onSurfaceVariant,
+                          size: 21,
+                        ),
+                        tooltip: 'Notification Settings',
+                        onPressed: () {
+                          Navigator.push(
+                            context,
+                            buildForwardRoute(
+                              const NotificationSettingsScreen(),
+                            ),
+                          );
+                        },
+                      ),
+                    ],
+                  ),
+                ),
+
+                // ── Minimal Pill Filter Track ──
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
+                  child: _FilterPillBar(
+                    selectedIndex: _tabController.index,
+                    totalCount: _totalCount,
+                    socialCount: _socialCount,
+                    eventsCount: _eventsCount,
+                    onSelect: (index) {
+                      if (_tabController.index != index) {
+                        HapticFeedback.selectionClick();
+                        _tabController.animateTo(index);
+                      }
+                    },
+                  ),
+                ),
+
+                // ── Content ──
+                Expanded(
+                  child: _isLoading
+                      ? const Center(child: M3ExpressiveShapeLoader(size: 44))
+                      : TabBarView(
+                          controller: _tabController,
+                          children: [
+                            _buildAllTab(),
+                            _buildSocialTab(),
+                            _buildEventsTab(),
+                          ],
+                        ),
+                ),
               ],
             ),
+          ),
+        ),
+      ),
     );
   }
 
-  // ─── TAB 1: ALL NOTIFICATIONS ──────────────────────────────────────────────
-
   Widget _buildAllTab() {
     if (_totalCount == 0) {
-      return _buildEmptyState('You\'re all caught up!', 'No new notifications right now.');
+      return _buildRefreshableEmptyState(
+        'All caught up',
+        'No new notifications right now',
+      );
     }
 
     final generalNotifs = _generalInAppNotifications;
 
-    return RefreshIndicator(
-      color: U.primary,
-      onRefresh: _loadEventsAndCertificates,
-      child: ListView(
-        padding: const EdgeInsets.fromLTRB(16, 16, 16, 40),
-        physics: const BouncingScrollPhysics(parent: AlwaysScrollableScrollPhysics()),
-        children: [
-          // 1. Link Requests
-          if (_pendingFollowRequests.isNotEmpty) ...[
-            _buildSectionHeader('Link Requests (${_pendingFollowRequests.length})'),
-            ..._pendingFollowRequests.map((r) => _buildFollowRequestCard(r)),
-            const SizedBox(height: 12),
-          ],
-
-          // 2. Waves Received
-          if (_waves.isNotEmpty) ...[
-            _buildSectionHeader('Waves Received (${_waves.length})'),
-            ..._waves.map((w) => _buildWaveCard(w)),
-            const SizedBox(height: 12),
-          ],
-
-          // 3. Social & In-App Notifications
-          if (generalNotifs.isNotEmpty) ...[
-            _buildSectionHeader('Recent Updates'),
-            ...generalNotifs.map((n) => _buildInAppNotificationCard(n)),
-            const SizedBox(height: 12),
-          ],
-
-          // 4. Certificates Awarded
-          if (_certificates.isNotEmpty) ...[
-            _buildSectionHeader('Certificates'),
-            ..._certificates.map((cert) => _buildCertificateCard(cert)),
-            const SizedBox(height: 12),
-          ],
-
-          // 5. Events Ending Soon
-          if (_endingSoon.isNotEmpty) ...[
-            _buildSectionHeader('Ending Soon'),
-            ..._endingSoon.map((event) => _buildEventEndingSoonCard(event)),
-            const SizedBox(height: 12),
-          ],
-
-          // 6. New Events
-          if (_newEvents.isNotEmpty) ...[
-            _buildSectionHeader('Upcoming Events'),
-            ..._newEvents.map((event) => _buildNewEventCard(event)),
-          ],
-        ],
-      ),
-    );
+    return _buildNotificationList([
+      if (_pendingFollowRequests.isNotEmpty) ...[
+        _SectionHeader('Link requests (${_pendingFollowRequests.length})'),
+        _NotificationGroup(
+          children: _pendingFollowRequests
+              .map((r) => _buildFollowRequestRow(r))
+              .toList(),
+        ),
+        const SizedBox(height: 22),
+      ],
+      if (_waves.isNotEmpty) ...[
+        _SectionHeader('Waves (${_waves.length})'),
+        _NotificationGroup(
+          children: _waves.map((w) => _buildWaveRow(w)).toList(),
+        ),
+        const SizedBox(height: 22),
+      ],
+      if (generalNotifs.isNotEmpty) ...[
+        const _SectionHeader('Recent'),
+        _NotificationGroup(
+          children:
+              generalNotifs.map((n) => _buildInAppNotificationRow(n)).toList(),
+        ),
+        const SizedBox(height: 22),
+      ],
+      if (_certificates.isNotEmpty) ...[
+        const _SectionHeader('Certificates'),
+        _NotificationGroup(
+          children:
+              _certificates.map((cert) => _buildCertificateRow(cert)).toList(),
+        ),
+        const SizedBox(height: 22),
+      ],
+      if (_endingSoon.isNotEmpty) ...[
+        const _SectionHeader('Ending soon'),
+        _NotificationGroup(
+          children: _endingSoon
+              .map((event) => _buildEventEndingSoonRow(event))
+              .toList(),
+        ),
+        const SizedBox(height: 22),
+      ],
+      if (_newEvents.isNotEmpty) ...[
+        const _SectionHeader('Upcoming events'),
+        _NotificationGroup(
+          children:
+              _newEvents.map((event) => _buildNewEventRow(event)).toList(),
+        ),
+      ],
+    ]);
   }
-
-  // ─── TAB 2: SOCIAL NOTIFICATIONS (Follows, Waves, Chats) ───────────────────
 
   Widget _buildSocialTab() {
     if (_socialCount == 0) {
-      return _buildEmptyState('No Social Alerts', 'Link requests, waves, and new messages will appear here.');
+      return _buildRefreshableEmptyState(
+        'No social alerts',
+        'Link requests, waves, and messages appear here',
+      );
     }
 
-    final socialNotifications = _generalInAppNotifications.where((n) {
-      final type = (n['type'] ?? '').toString();
-      return type == 'follow_accept' || type == 'link_accept' || type == 'chat' || type == 'broadcast';
-    }).toList();
+    final socialNotifications = _socialInAppNotifications;
 
-    return ListView(
-      padding: const EdgeInsets.fromLTRB(16, 16, 16, 40),
-      physics: const BouncingScrollPhysics(parent: AlwaysScrollableScrollPhysics()),
-      children: [
-        if (_pendingFollowRequests.isNotEmpty) ...[
-          _buildSectionHeader('Link Requests (${_pendingFollowRequests.length})'),
-          ..._pendingFollowRequests.map((r) => _buildFollowRequestCard(r)),
-          const SizedBox(height: 12),
-        ],
-        if (_waves.isNotEmpty) ...[
-          _buildSectionHeader('Waves Received (${_waves.length})'),
-          ..._waves.map((w) => _buildWaveCard(w)),
-          const SizedBox(height: 12),
-        ],
-        if (socialNotifications.isNotEmpty) ...[
-          _buildSectionHeader('Social Activity'),
-          ...socialNotifications.map((n) => _buildInAppNotificationCard(n)),
-        ],
+    return _buildNotificationList([
+      if (_pendingFollowRequests.isNotEmpty) ...[
+        _SectionHeader('Link requests (${_pendingFollowRequests.length})'),
+        _NotificationGroup(
+          children: _pendingFollowRequests
+              .map((r) => _buildFollowRequestRow(r))
+              .toList(),
+        ),
+        const SizedBox(height: 22),
       ],
-    );
+      if (_waves.isNotEmpty) ...[
+        _SectionHeader('Waves (${_waves.length})'),
+        _NotificationGroup(
+          children: _waves.map((w) => _buildWaveRow(w)).toList(),
+        ),
+        const SizedBox(height: 22),
+      ],
+      if (socialNotifications.isNotEmpty) ...[
+        const _SectionHeader('Activity'),
+        _NotificationGroup(
+          children: socialNotifications
+              .map((n) => _buildInAppNotificationRow(n))
+              .toList(),
+        ),
+      ],
+    ]);
   }
-
-  // ─── TAB 3: EVENTS & CERTIFICATES ──────────────────────────────────────────
 
   Widget _buildEventsTab() {
     if (_eventsCount == 0) {
-      return _buildEmptyState('No Event Alerts', 'Event announcements and certificates will appear here.');
+      return _buildRefreshableEmptyState(
+        'No event alerts',
+        'Event updates and certificates appear here',
+      );
     }
 
+    return _buildNotificationList([
+      if (_certificates.isNotEmpty) ...[
+        const _SectionHeader('Certificates'),
+        _NotificationGroup(
+          children:
+              _certificates.map((cert) => _buildCertificateRow(cert)).toList(),
+        ),
+        const SizedBox(height: 22),
+      ],
+      if (_endingSoon.isNotEmpty) ...[
+        const _SectionHeader('Ending soon'),
+        _NotificationGroup(
+          children: _endingSoon
+              .map((event) => _buildEventEndingSoonRow(event))
+              .toList(),
+        ),
+        const SizedBox(height: 22),
+      ],
+      if (_newEvents.isNotEmpty) ...[
+        const _SectionHeader('Upcoming events'),
+        _NotificationGroup(
+          children:
+              _newEvents.map((event) => _buildNewEventRow(event)).toList(),
+        ),
+      ],
+    ]);
+  }
+
+  Widget _buildNotificationList(List<Widget> children) {
+    final cs = Theme.of(context).colorScheme;
     return RefreshIndicator(
-      color: U.primary,
+      color: cs.primary,
+      backgroundColor: cs.surfaceContainer,
       onRefresh: _loadEventsAndCertificates,
       child: ListView(
-        padding: const EdgeInsets.fromLTRB(16, 16, 16, 40),
-        physics: const BouncingScrollPhysics(parent: AlwaysScrollableScrollPhysics()),
-        children: [
-          if (_certificates.isNotEmpty) ...[
-            _buildSectionHeader('Certificates'),
-            ..._certificates.map((cert) => _buildCertificateCard(cert)),
-            const SizedBox(height: 12),
-          ],
-          if (_endingSoon.isNotEmpty) ...[
-            _buildSectionHeader('Ending Soon'),
-            ..._endingSoon.map((event) => _buildEventEndingSoonCard(event)),
-            const SizedBox(height: 12),
-          ],
-          if (_newEvents.isNotEmpty) ...[
-            _buildSectionHeader('Upcoming Events'),
-            ..._newEvents.map((event) => _buildNewEventCard(event)),
-          ],
-        ],
+        padding: const EdgeInsets.fromLTRB(20, 6, 20, 40),
+        physics: const BouncingScrollPhysics(
+          parent: AlwaysScrollableScrollPhysics(),
+        ),
+        children: children,
       ),
     );
   }
 
-  // ─── CARD BUILDERS ─────────────────────────────────────────────────────────
-
-  Widget _buildSectionHeader(String title) {
+  Widget _buildRefreshableEmptyState(String title, String subtitle) {
     final cs = Theme.of(context).colorScheme;
-    return Padding(
-      padding: const EdgeInsets.only(left: 4, bottom: 10, top: 8),
-      child: Text(
-        title,
-        style: GoogleFonts.inter(
-          fontSize: 13,
-          fontWeight: FontWeight.w600,
-          letterSpacing: 0.1,
-          color: cs.onSurfaceVariant.withValues(alpha: 0.85),
+    return RefreshIndicator(
+      color: cs.primary,
+      backgroundColor: cs.surfaceContainer,
+      onRefresh: _loadEventsAndCertificates,
+      child: LayoutBuilder(
+        builder: (context, constraints) => ListView(
+          physics: const BouncingScrollPhysics(
+            parent: AlwaysScrollableScrollPhysics(),
+          ),
+          children: [
+            SizedBox(
+              height: constraints.maxHeight,
+              child: Center(
+                child: Padding(
+                  padding: const EdgeInsets.all(32),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Container(
+                        width: 56,
+                        height: 56,
+                        decoration: BoxDecoration(
+                          color: cs.surfaceContainer,
+                          shape: BoxShape.circle,
+                        ),
+                        child: Icon(
+                          Icons.notifications_none_rounded,
+                          size: 26,
+                          color: cs.onSurfaceVariant,
+                        ),
+                      ),
+                      const SizedBox(height: 16),
+                      Text(
+                        title,
+                        style: GoogleFonts.inter(
+                          fontSize: 16,
+                          fontWeight: FontWeight.w600,
+                          letterSpacing: -0.2,
+                          color: cs.onSurface,
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        subtitle,
+                        textAlign: TextAlign.center,
+                        style: GoogleFonts.inter(
+                          fontSize: 13,
+                          color: cs.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ],
         ),
       ),
     );
   }
 
-  // Follow Request Card with Accept / Decline buttons
-  Widget _buildFollowRequestCard(Map<String, dynamic> request) {
+  Widget _wrapDismissible({
+    required String id,
+    required Widget child,
+  }) {
+    if (id.isEmpty) return child;
+    final cs = Theme.of(context).colorScheme;
+    return Dismissible(
+      key: ValueKey('notif_$id'),
+      direction: DismissDirection.endToStart,
+      onDismissed: (_) => _dismissNotification(id),
+      background: Container(
+        color: cs.errorContainer.withValues(alpha: 0.45),
+        alignment: Alignment.centerRight,
+        padding: const EdgeInsets.only(right: 20),
+        child: Icon(
+          Icons.delete_outline_rounded,
+          color: cs.error,
+          size: 20,
+        ),
+      ),
+      child: child,
+    );
+  }
+
+  Widget _buildDismissButton(String id) {
+    final cs = Theme.of(context).colorScheme;
+    return IconButton(
+      icon: Icon(
+        Icons.close_rounded,
+        color: cs.onSurfaceVariant.withValues(alpha: 0.55),
+        size: 18,
+      ),
+      padding: const EdgeInsets.all(6),
+      constraints: const BoxConstraints(minWidth: 30, minHeight: 30),
+      splashRadius: 16,
+      tooltip: 'Dismiss',
+      onPressed: () => _dismissNotification(id),
+    );
+  }
+
+  void _openProfile({
+    required String uid,
+    required String displayName,
+    String email = '',
+    String? photoUrl,
+  }) {
+    if (uid.isEmpty) return;
+    Navigator.push(
+      context,
+      buildForwardRoute(
+        UserProfileScreen(
+          uid: uid,
+          displayName: displayName,
+          email: email,
+          photoUrl: photoUrl,
+        ),
+      ),
+    );
+  }
+
+  // ── Follow / Link Request Row ──
+  Widget _buildFollowRequestRow(Map<String, dynamic> request) {
+    final cs = Theme.of(context).colorScheme;
     final docId = (request['requestDocId'] ?? '').toString();
     final uid = (request['uid'] ?? '').toString();
     final displayName = UtopiaApp.sanitizeDisplayName(
@@ -536,160 +729,138 @@ class _EventNotificationsScreenState extends State<EventNotificationsScreen>
     );
     final email = (request['email'] ?? '').toString();
     final photoUrl = (request['photoUrl'] ?? request['photoURL'])?.toString();
-    final branch = (request['branch'] ?? request['department'] ?? '').toString().trim();
+    final branch =
+        (request['branch'] ?? request['department'] ?? '').toString().trim();
 
-    final cs = Theme.of(context).colorScheme;
-    return Container(
-      margin: const EdgeInsets.only(bottom: 10),
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-      decoration: BoxDecoration(
-        color: cs.surfaceContainer,
-        borderRadius: BorderRadius.circular(20),
-      ),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.center,
-        children: [
-          GestureDetector(
-            onTap: uid.isNotEmpty
-                ? () {
-                    Navigator.push(
-                      context,
-                      buildForwardRoute(
-                        UserProfileScreen(
-                          uid: uid,
-                          displayName: displayName,
-                          email: email,
-                          photoUrl: photoUrl,
-                        ),
-                      ),
-                    );
-                  }
-                : null,
-            child: CircleAvatar(
-              radius: 22,
-              backgroundColor: U.primary.withValues(alpha: 0.15),
-              backgroundImage: (photoUrl != null && photoUrl.isNotEmpty)
-                  ? CachedNetworkImageProvider(photoUrl)
-                  : null,
-              child: (photoUrl == null || photoUrl.isEmpty)
-                  ? Text(
-                      displayName.isNotEmpty ? displayName[0].toUpperCase() : 'S',
-                      style: GoogleFonts.plusJakartaSans(
-                        color: U.primary,
-                        fontWeight: FontWeight.w700,
-                        fontSize: 16,
-                      ),
-                    )
-                  : null,
-            ),
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onTap: uid.isNotEmpty
-                  ? () {
-                      Navigator.push(
-                        context,
-                        buildForwardRoute(
-                          UserProfileScreen(
-                            uid: uid,
-                            displayName: displayName,
-                            email: email,
-                            photoUrl: photoUrl,
+    return _wrapDismissible(
+      id: docId,
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          onTap: uid.isNotEmpty
+              ? () => _openProfile(
+                    uid: uid,
+                    displayName: displayName,
+                    email: email,
+                    photoUrl: photoUrl,
+                  )
+              : null,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
+            child: Row(
+              children: [
+                CircleAvatar(
+                  radius: 20,
+                  backgroundColor: cs.primaryContainer,
+                  backgroundImage: (photoUrl != null && photoUrl.isNotEmpty)
+                      ? CachedNetworkImageProvider(photoUrl)
+                      : null,
+                  child: (photoUrl == null || photoUrl.isEmpty)
+                      ? Text(
+                          displayName.isNotEmpty
+                              ? displayName[0].toUpperCase()
+                              : 'S',
+                          style: GoogleFonts.inter(
+                            color: cs.onPrimaryContainer,
+                            fontWeight: FontWeight.w600,
+                            fontSize: 15,
                           ),
+                        )
+                      : null,
+                ),
+                const SizedBox(width: 14),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        displayName,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: GoogleFonts.inter(
+                          fontSize: 14.5,
+                          fontWeight: FontWeight.w600,
+                          letterSpacing: -0.2,
+                          color: cs.onSurface,
                         ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        branch.isNotEmpty && branch.toLowerCase() != 'student'
+                            ? 'Link request · $branch'
+                            : 'Sent a link request',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: GoogleFonts.inter(
+                          fontSize: 12.5,
+                          color: cs.onSurfaceVariant.withValues(alpha: 0.8),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 10),
+                FilledButton(
+                  onPressed: () async {
+                    HapticFeedback.lightImpact();
+                    await _followService.acceptRequest(docId);
+                    await _dismissNotification(docId);
+                    if (mounted) {
+                      showUtopiaSnackBar(
+                        context,
+                        message: 'Linked up with $displayName',
+                        tone: UtopiaSnackBarTone.success,
                       );
                     }
-                  : null,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    displayName,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: GoogleFonts.plusJakartaSans(
-                      fontSize: 14,
-                      fontWeight: FontWeight.w700,
-                      color: U.text,
+                  },
+                  style: FilledButton.styleFrom(
+                    backgroundColor: cs.primary,
+                    foregroundColor: cs.onPrimary,
+                    elevation: 0,
+                    minimumSize: const Size(0, 32),
+                    padding: const EdgeInsets.symmetric(horizontal: 14),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: M3Shapes.fullRadius,
                     ),
                   ),
-                  const SizedBox(height: 2),
-                  Text(
-                    branch.isNotEmpty && branch.toLowerCase() != 'student'
-                        ? 'Link request • $branch'
-                        : 'Sent you a link request',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: GoogleFonts.plusJakartaSans(
-                      fontSize: 12,
-                      color: U.sub,
+                  child: Text(
+                    'Link up',
+                    style: GoogleFonts.inter(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w600,
                     ),
                   ),
-                ],
-              ),
+                ),
+                const SizedBox(width: 2),
+                IconButton(
+                  icon: Icon(
+                    Icons.close_rounded,
+                    color: cs.onSurfaceVariant.withValues(alpha: 0.55),
+                    size: 18,
+                  ),
+                  padding: const EdgeInsets.all(6),
+                  constraints:
+                      const BoxConstraints(minWidth: 30, minHeight: 30),
+                  splashRadius: 16,
+                  tooltip: 'Decline',
+                  onPressed: () async {
+                    await _followService.declineRequest(docId);
+                    await _dismissNotification(docId);
+                  },
+                ),
+              ],
             ),
           ),
-          const SizedBox(width: 8),
-          Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              // Accept / Link Up Button
-              ElevatedButton(
-                onPressed: () async {
-                  HapticFeedback.lightImpact();
-                  await _followService.acceptRequest(docId);
-                  _dismissNotification(docId);
-                  if (mounted) {
-                    showUtopiaSnackBar(
-                      context,
-                      message: 'Linked up with $displayName! 🔗',
-                      tone: UtopiaSnackBarTone.success,
-                    );
-                  }
-                },
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: U.primary,
-                  foregroundColor: Colors.white,
-                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
-                  minimumSize: Size.zero,
-                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  elevation: 0,
-                ),
-                child: Text(
-                  'Link Up',
-                  style: GoogleFonts.plusJakartaSans(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-              ),
-              const SizedBox(width: 4),
-              // Decline Button
-              IconButton(
-                icon: Icon(Icons.close_rounded, color: U.dim, size: 18),
-                padding: const EdgeInsets.all(4),
-                constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
-                splashRadius: 16,
-                onPressed: () async {
-                  await _followService.declineRequest(docId);
-                  _dismissNotification(docId);
-                },
-              ),
-            ],
-          ),
-        ],
+        ),
       ),
-    ).animate().fadeIn(duration: 250.ms).slideY(begin: 0.04, end: 0);
+    );
   }
 
-  // Wave Received Card
-  Widget _buildWaveCard(Map<String, dynamic> wave) {
+  // ── Wave Row ──
+  Widget _buildWaveRow(Map<String, dynamic> wave) {
+    final cs = Theme.of(context).colorScheme;
     final waveId = (wave['waveId'] ?? '').toString();
     final senderId = (wave['senderId'] ?? '').toString();
     final senderName = UtopiaApp.sanitizeDisplayName(
@@ -699,165 +870,129 @@ class _EventNotificationsScreenState extends State<EventNotificationsScreen>
     final isReply = wave['isReply'] == true;
     final replied = wave['replied'] == true;
 
-    final cs = Theme.of(context).colorScheme;
-    return Container(
-      margin: const EdgeInsets.only(bottom: 10),
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-      decoration: BoxDecoration(
-        color: cs.surfaceContainer,
-        borderRadius: BorderRadius.circular(20),
-      ),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.center,
-        children: [
-          GestureDetector(
-            onTap: senderId.isNotEmpty
-                ? () {
-                    Navigator.push(
-                      context,
-                      buildForwardRoute(
-                        UserProfileScreen(
-                          uid: senderId,
-                          displayName: senderName,
-                          photoUrl: photoUrl,
-                        ),
-                      ),
-                    );
-                  }
-                : null,
-            child: CircleAvatar(
-              radius: 22,
-              backgroundColor: U.peach.withValues(alpha: 0.15),
-              backgroundImage: (photoUrl != null && photoUrl.isNotEmpty)
-                  ? CachedNetworkImageProvider(photoUrl)
-                  : null,
-              child: (photoUrl == null || photoUrl.isEmpty)
-                  ? const Text('👋', style: TextStyle(fontSize: 18))
-                  : null,
-            ),
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onTap: senderId.isNotEmpty
-                  ? () {
-                      Navigator.push(
-                        context,
-                        buildForwardRoute(
-                          UserProfileScreen(
-                            uid: senderId,
-                            displayName: senderName,
-                            photoUrl: photoUrl,
-                          ),
-                        ),
-                      );
-                    }
-                  : null,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Row(
+    return _wrapDismissible(
+      id: waveId,
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          onTap: senderId.isNotEmpty
+              ? () => _openProfile(
+                    uid: senderId,
+                    displayName: senderName,
+                    photoUrl: photoUrl,
+                  )
+              : null,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
+            child: Row(
+              children: [
+                CircleAvatar(
+                  radius: 20,
+                  backgroundColor: cs.primaryContainer,
+                  backgroundImage: (photoUrl != null && photoUrl.isNotEmpty)
+                      ? CachedNetworkImageProvider(photoUrl)
+                      : null,
+                  child: (photoUrl == null || photoUrl.isEmpty)
+                      ? Icon(
+                          Icons.waving_hand_outlined,
+                          size: 18,
+                          color: cs.onPrimaryContainer,
+                        )
+                      : null,
+                ),
+                const SizedBox(width: 14),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
                     children: [
-                      Flexible(
-                        child: Text(
-                          senderName,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: GoogleFonts.plusJakartaSans(
-                            fontSize: 14,
-                            fontWeight: FontWeight.w700,
-                            color: U.text,
-                          ),
+                      Text(
+                        senderName,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: GoogleFonts.inter(
+                          fontSize: 14.5,
+                          fontWeight: FontWeight.w600,
+                          letterSpacing: -0.2,
+                          color: cs.onSurface,
                         ),
                       ),
-                      const SizedBox(width: 6),
-                      const Text('👋', style: TextStyle(fontSize: 13)),
+                      const SizedBox(height: 2),
+                      Text(
+                        isReply
+                            ? 'Waved back at you'
+                            : (replied
+                                ? 'You waved back'
+                                : 'Waved at you'),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: GoogleFonts.inter(
+                          fontSize: 12.5,
+                          color: cs.onSurfaceVariant.withValues(alpha: 0.8),
+                        ),
+                      ),
                     ],
                   ),
-                  const SizedBox(height: 2),
-                  Text(
-                    isReply
-                        ? 'Waved back at you!'
-                        : (replied
-                            ? 'You waved back. No more waves today.'
-                            : 'Waved at you! Tap to wave back.'),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: GoogleFonts.plusJakartaSans(
-                      fontSize: 12,
-                      color: U.sub,
+                ),
+                const SizedBox(width: 10),
+                if (!isReply && !replied)
+                  UtopiaWaveButton(
+                    variant: WaveButtonVariant.pill,
+                    isReply: true,
+                    label: 'Wave back',
+                    wavedLabel: 'Waved',
+                    hasWaved: false,
+                    onWave: () async {
+                      await _interactionService.sendWave(
+                        senderId,
+                        isReply: true,
+                        replyToWaveId: waveId,
+                      );
+                      await _dismissNotification(waveId);
+                      if (mounted) {
+                        showUtopiaSnackBar(
+                          context,
+                          message: 'Waved back at $senderName',
+                          tone: UtopiaSnackBarTone.success,
+                        );
+                      }
+                    },
+                  )
+                else
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 5,
+                    ),
+                    decoration: BoxDecoration(
+                      color: cs.surfaceContainerHigh,
+                      borderRadius: M3Shapes.fullRadius,
+                    ),
+                    child: Text(
+                      'Waved',
+                      style: GoogleFonts.inter(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: cs.onSurfaceVariant,
+                      ),
                     ),
                   ),
-                ],
-              ),
+                const SizedBox(width: 2),
+                _buildDismissButton(waveId),
+              ],
             ),
           ),
-          const SizedBox(width: 8),
-          Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (!isReply && !replied)
-                UtopiaWaveButton(
-                  variant: WaveButtonVariant.pill,
-                  isReply: true,
-                  label: 'Wave Back',
-                  wavedLabel: 'Waved Back',
-                  hasWaved: false,
-                  onWave: () async {
-                    await _interactionService.sendWave(
-                      senderId,
-                      isReply: true,
-                      replyToWaveId: waveId,
-                    );
-                    _dismissNotification(waveId);
-                    if (mounted) {
-                      showUtopiaSnackBar(
-                        context,
-                        message: 'Waved back at $senderName!',
-                        tone: UtopiaSnackBarTone.success,
-                      );
-                    }
-                  },
-                )
-              else
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
-                  decoration: BoxDecoration(
-                    color: Colors.teal.withValues(alpha: 0.12),
-                    borderRadius: BorderRadius.circular(8),
-                    border: Border.all(color: Colors.teal.withValues(alpha: 0.25)),
-                  ),
-                  child: Text(
-                    'Waved Back ✓',
-                    style: GoogleFonts.plusJakartaSans(
-                      fontSize: 11,
-                      fontWeight: FontWeight.w700,
-                      color: Colors.teal,
-                    ),
-                  ),
-                ),
-              const SizedBox(width: 4),
-              IconButton(
-                icon: Icon(Icons.close_rounded, color: U.dim, size: 18),
-                padding: const EdgeInsets.all(4),
-                constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
-                splashRadius: 16,
-                onPressed: () => _dismissNotification(waveId),
-              ),
-            ],
-          ),
-        ],
+        ),
       ),
-    ).animate().fadeIn(duration: 250.ms).slideY(begin: 0.04, end: 0);
+    );
   }
 
-  // In-App Notification Card (Follow accept, messages, broadcasts)
-  Widget _buildInAppNotificationCard(Map<String, dynamic> notif) {
+  // ── In-App Notification Row ──
+  Widget _buildInAppNotificationRow(Map<String, dynamic> notif) {
+    final cs = Theme.of(context).colorScheme;
     final id = (notif['id'] ?? '').toString();
-    String rawTitle = (notif['title'] ?? 'Notification').toString().trim();
-    String cleanTitle = rawTitle.replaceAll('👤', '').trim();
+    final rawTitle = (notif['title'] ?? 'Notification').toString().trim();
+    var cleanTitle = rawTitle.replaceAll('👤', '').trim();
     if (cleanTitle.isEmpty) cleanTitle = 'Notification';
 
     final body = (notif['body'] ?? '').toString().trim();
@@ -869,21 +1004,26 @@ class _EventNotificationsScreenState extends State<EventNotificationsScreen>
     final photoUrl = notif['senderPhotoUrl']?.toString();
     final email = (notif['senderEmail'] ?? '').toString();
 
-    IconData icon = Icons.notifications_rounded;
-    Color color = U.primary;
+    IconData icon = Icons.notifications_none_rounded;
+    Color iconColor = cs.onSurfaceVariant;
     VoidCallback? onTap;
 
     if (type == 'follow_accept' || type == 'link_accept' || type == 'chat') {
-      icon = (type == 'follow_accept' || type == 'link_accept') ? Icons.link_rounded : Icons.chat_bubble_rounded;
-      color = (type == 'follow_accept' || type == 'link_accept') ? U.teal : U.blue;
+      icon = (type == 'follow_accept' || type == 'link_accept')
+          ? Icons.link_rounded
+          : Icons.chat_bubble_outline_rounded;
+      iconColor = cs.primary;
       onTap = () async {
         if (senderId.isNotEmpty) {
-          String userEmail = email;
-          String userDisplayName = senderName;
-          String? userPhoto = photoUrl;
+          var userEmail = email;
+          var userDisplayName = senderName;
+          var userPhoto = photoUrl;
           if (userEmail.isEmpty) {
             try {
-              final doc = await FirebaseFirestore.instance.collection('users').doc(senderId).get();
+              final doc = await FirebaseFirestore.instance
+                  .collection('users')
+                  .doc(senderId)
+                  .get();
               final data = doc.data();
               if (data != null) {
                 userEmail = (data['email'] ?? '').toString();
@@ -910,353 +1050,328 @@ class _EventNotificationsScreenState extends State<EventNotificationsScreen>
         }
       };
     } else if (type == 'broadcast') {
-      icon = Icons.campaign_rounded;
-      color = U.peach;
+      icon = Icons.campaign_outlined;
+      iconColor = cs.primary;
     } else if (type == 'event' || type == 'certificate') {
-      icon = Icons.workspace_premium_rounded;
-      color = U.gold;
+      icon = Icons.workspace_premium_outlined;
+      iconColor = cs.primary;
     }
 
-    final cs = Theme.of(context).colorScheme;
-    return GestureDetector(
-      onTap: onTap,
-      child: Container(
-        margin: const EdgeInsets.only(bottom: 10),
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-        decoration: BoxDecoration(
-          color: cs.surfaceContainer,
-          borderRadius: BorderRadius.circular(20),
-        ),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.center,
-          children: [
-            Container(
-              padding: const EdgeInsets.all(9),
-              decoration: BoxDecoration(
-                color: color.withValues(alpha: 0.15),
-                shape: BoxShape.circle,
-              ),
-              child: Icon(icon, color: color, size: 20),
+    return _wrapDismissible(
+      id: id,
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
+            child: Row(
+              children: [
+                Container(
+                  width: 40,
+                  height: 40,
+                  decoration: BoxDecoration(
+                    color: cs.surfaceContainerHigh,
+                    shape: BoxShape.circle,
+                  ),
+                  child: Icon(icon, color: iconColor, size: 19),
+                ),
+                const SizedBox(width: 14),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        cleanTitle,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: GoogleFonts.inter(
+                          fontSize: 14.5,
+                          fontWeight: FontWeight.w600,
+                          letterSpacing: -0.2,
+                          color: cs.onSurface,
+                        ),
+                      ),
+                      if (body.isNotEmpty) ...[
+                        const SizedBox(height: 2),
+                        Text(
+                          body,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: GoogleFonts.inter(
+                            fontSize: 12.5,
+                            color: cs.onSurfaceVariant.withValues(alpha: 0.8),
+                            height: 1.3,
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+                if (onTap != null) ...[
+                  const SizedBox(width: 6),
+                  Icon(
+                    Icons.chevron_right_rounded,
+                    size: 18,
+                    color: cs.onSurfaceVariant.withValues(alpha: 0.55),
+                  ),
+                ],
+                const SizedBox(width: 2),
+                _buildDismissButton(id),
+              ],
             ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    cleanTitle,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: GoogleFonts.plusJakartaSans(
-                      fontSize: 14,
-                      fontWeight: FontWeight.w700,
-                      color: U.text,
+          ),
+        ),
+      ),
+    );
+  }
+
+  // ── Certificate Row ──
+  Widget _buildCertificateRow(EventCertificate cert) {
+    final cs = Theme.of(context).colorScheme;
+    final id = cert.id ?? '';
+
+    return _wrapDismissible(
+      id: id,
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          onTap: () {
+            Navigator.push(
+              context,
+              buildForwardRoute(const EventCertificatesScreen()),
+            );
+          },
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
+            child: Row(
+              children: [
+                Container(
+                  width: 40,
+                  height: 40,
+                  decoration: BoxDecoration(
+                    color: cs.surfaceContainerHigh,
+                    shape: BoxShape.circle,
+                  ),
+                  child: Icon(
+                    Icons.workspace_premium_outlined,
+                    color: cs.primary,
+                    size: 19,
+                  ),
+                ),
+                const SizedBox(width: 14),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        'Certificate awarded',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: GoogleFonts.inter(
+                          fontSize: 14.5,
+                          fontWeight: FontWeight.w600,
+                          letterSpacing: -0.2,
+                          color: cs.onSurface,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        cert.eventTitle,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: GoogleFonts.inter(
+                          fontSize: 12.5,
+                          color: cs.onSurfaceVariant.withValues(alpha: 0.8),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 10),
+                FilledButton.tonal(
+                  onPressed: () {
+                    Navigator.push(
+                      context,
+                      buildForwardRoute(const EventCertificatesScreen()),
+                    );
+                  },
+                  style: FilledButton.styleFrom(
+                    backgroundColor: cs.surfaceContainerHigh,
+                    foregroundColor: cs.onSurface,
+                    elevation: 0,
+                    minimumSize: const Size(0, 32),
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: M3Shapes.fullRadius,
                     ),
                   ),
-                  const SizedBox(height: 2),
-                  Text(
-                    body,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: GoogleFonts.plusJakartaSans(
+                  child: Text(
+                    'View',
+                    style: GoogleFonts.inter(
                       fontSize: 12.5,
-                      color: U.sub,
-                      height: 1.35,
+                      fontWeight: FontWeight.w600,
                     ),
                   ),
-                ],
-              ),
+                ),
+                const SizedBox(width: 2),
+                _buildDismissButton(id),
+              ],
             ),
-            if (onTap != null) ...[
-              const SizedBox(width: 6),
-              Icon(Icons.arrow_forward_ios_rounded, size: 13, color: U.dim),
-            ],
-            const SizedBox(width: 6),
-            IconButton(
-              icon: Icon(Icons.close_rounded, color: U.dim, size: 18),
-              padding: const EdgeInsets.all(4),
-              constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
-              splashRadius: 16,
-              onPressed: () => _dismissNotification(id),
-            ),
-          ],
+          ),
         ),
       ),
-    ).animate().fadeIn(duration: 250.ms).slideY(begin: 0.04, end: 0);
+    );
   }
 
-  // Certificate Earned Card
-  Widget _buildCertificateCard(EventCertificate cert) {
+  // ── Event Ending Soon Row ──
+  Widget _buildEventEndingSoonRow(EventModel event) {
     final cs = Theme.of(context).colorScheme;
-    return GestureDetector(
-      onTap: () {
-        Navigator.push(
-          context,
-          MaterialPageRoute(builder: (_) => const EventCertificatesScreen()),
-        );
-      },
-      child: Container(
-        margin: const EdgeInsets.only(bottom: 10),
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-        decoration: BoxDecoration(
-          color: cs.surfaceContainer,
-          borderRadius: BorderRadius.circular(20),
-        ),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.center,
-          children: [
-            Container(
-              padding: const EdgeInsets.all(9),
-              decoration: BoxDecoration(
-                color: U.gold.withValues(alpha: 0.2),
-                shape: BoxShape.circle,
-              ),
-              child: Icon(Icons.workspace_premium_rounded, color: U.gold, size: 20),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    'Certificate Awarded! 🎓',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: GoogleFonts.plusJakartaSans(
-                      fontSize: 14,
-                      fontWeight: FontWeight.w700,
-                      color: U.text,
-                    ),
+    final id = event.id ?? '';
+
+    return _wrapDismissible(
+      id: id,
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          onTap: () {
+            Navigator.push(
+              context,
+              buildForwardRoute(EventDetailsScreen(event: event)),
+            );
+          },
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
+            child: Row(
+              children: [
+                Container(
+                  width: 40,
+                  height: 40,
+                  decoration: BoxDecoration(
+                    color: cs.errorContainer.withValues(alpha: 0.45),
+                    shape: BoxShape.circle,
                   ),
-                  const SizedBox(height: 2),
-                  Text(
-                    'Participation certificate for ${cert.eventTitle}',
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: GoogleFonts.plusJakartaSans(
-                      fontSize: 12,
-                      color: U.sub,
-                    ),
+                  child: Icon(
+                    Icons.schedule_rounded,
+                    color: cs.error,
+                    size: 19,
                   ),
-                ],
-              ),
+                ),
+                const SizedBox(width: 14),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        event.title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: GoogleFonts.inter(
+                          fontSize: 14.5,
+                          fontWeight: FontWeight.w600,
+                          letterSpacing: -0.2,
+                          color: cs.onSurface,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        'Registration closes ${_formatDate(event.registrationDeadline ?? event.date)}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: GoogleFonts.inter(
+                          fontSize: 12.5,
+                          color: cs.onSurfaceVariant.withValues(alpha: 0.8),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 6),
+                _buildDismissButton(id),
+              ],
             ),
-            const SizedBox(width: 8),
-            TextButton(
-              onPressed: () {
-                Navigator.push(
-                  context,
-                  MaterialPageRoute(builder: (_) => const EventCertificatesScreen()),
-                );
-              },
-              style: TextButton.styleFrom(
-                backgroundColor: U.gold,
-                foregroundColor: Colors.black,
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                minimumSize: Size.zero,
-                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-              ),
-              child: Text(
-                'View',
-                style: GoogleFonts.plusJakartaSans(fontSize: 11.5, fontWeight: FontWeight.w700),
-              ),
-            ),
-            const SizedBox(width: 4),
-            IconButton(
-              icon: Icon(Icons.close_rounded, color: U.dim, size: 18),
-              padding: const EdgeInsets.all(4),
-              constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
-              splashRadius: 16,
-              onPressed: () => _dismissNotification(cert.id ?? ''),
-            ),
-          ],
+          ),
         ),
       ),
-    ).animate().fadeIn(duration: 250.ms).slideY(begin: 0.04, end: 0);
+    );
   }
 
-  // Event Registration Ending Soon
-  Widget _buildEventEndingSoonCard(EventModel event) {
+  // ── New Event Row ──
+  Widget _buildNewEventRow(EventModel event) {
     final cs = Theme.of(context).colorScheme;
-    return GestureDetector(
-      onTap: () {
-        Navigator.push(
-          context,
-          MaterialPageRoute(builder: (_) => EventDetailsScreen(event: event)),
-        );
-      },
-      child: Container(
-        margin: const EdgeInsets.only(bottom: 10),
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-        decoration: BoxDecoration(
-          color: cs.surfaceContainer,
-          borderRadius: BorderRadius.circular(20),
-        ),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.center,
-          children: [
-            Container(
-              padding: const EdgeInsets.all(9),
-              decoration: BoxDecoration(
-                color: U.peach.withValues(alpha: 0.15),
-                shape: BoxShape.circle,
-              ),
-              child: Icon(Icons.warning_amber_rounded, color: U.peach, size: 20),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    'Registration Ending Soon',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: GoogleFonts.plusJakartaSans(
-                      fontSize: 13.5,
-                      fontWeight: FontWeight.w700,
-                      color: U.text,
-                    ),
-                  ),
-                  const SizedBox(height: 2),
-                  Text(
-                    '${event.title} closes on ${_formatDate(event.registrationDeadline ?? event.date)}',
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: GoogleFonts.plusJakartaSans(fontSize: 12, color: U.sub),
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(width: 6),
-            IconButton(
-              icon: Icon(Icons.close_rounded, color: U.dim, size: 18),
-              padding: const EdgeInsets.all(4),
-              constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
-              splashRadius: 16,
-              onPressed: () => _dismissNotification(event.id ?? ''),
-            ),
-          ],
-        ),
-      ),
-    ).animate().fadeIn(duration: 250.ms).slideY(begin: 0.04, end: 0);
-  }
+    final id = event.id ?? '';
+    final conductor =
+        event.conductedBy.isNotEmpty ? event.conductedBy : event.organizerName;
 
-  // New Event Card
-  Widget _buildNewEventCard(EventModel event) {
-    final cs = Theme.of(context).colorScheme;
-    final conductor = event.conductedBy.isNotEmpty ? event.conductedBy : event.organizerName;
-    return GestureDetector(
-      onTap: () {
-        Navigator.push(
-          context,
-          MaterialPageRoute(builder: (_) => EventDetailsScreen(event: event)),
-        );
-      },
-      child: Container(
-        margin: const EdgeInsets.only(bottom: 10),
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-        decoration: BoxDecoration(
-          color: cs.surfaceContainer,
-          borderRadius: BorderRadius.circular(20),
-        ),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.center,
-          children: [
-            Container(
-              padding: const EdgeInsets.all(9),
-              decoration: BoxDecoration(
-                color: U.primary.withValues(alpha: 0.15),
-                shape: BoxShape.circle,
-              ),
-              child: Icon(Icons.event_available_rounded, color: U.primary, size: 20),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    event.title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: GoogleFonts.plusJakartaSans(
-                      fontSize: 13.5,
-                      fontWeight: FontWeight.w700,
-                      color: U.text,
-                    ),
+    return _wrapDismissible(
+      id: id,
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          onTap: () {
+            Navigator.push(
+              context,
+              buildForwardRoute(EventDetailsScreen(event: event)),
+            );
+          },
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
+            child: Row(
+              children: [
+                Container(
+                  width: 40,
+                  height: 40,
+                  decoration: BoxDecoration(
+                    color: cs.surfaceContainerHigh,
+                    shape: BoxShape.circle,
                   ),
-                  const SizedBox(height: 2),
-                  Text(
-                    conductor.isNotEmpty
-                        ? 'By $conductor • ${_formatDate(event.date)}'
-                        : _formatDate(event.date),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: GoogleFonts.plusJakartaSans(fontSize: 12, color: U.sub),
+                  child: Icon(
+                    Icons.event_outlined,
+                    color: cs.primary,
+                    size: 19,
                   ),
-                ],
-              ),
+                ),
+                const SizedBox(width: 14),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        event.title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: GoogleFonts.inter(
+                          fontSize: 14.5,
+                          fontWeight: FontWeight.w600,
+                          letterSpacing: -0.2,
+                          color: cs.onSurface,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        conductor.isNotEmpty
+                            ? '$conductor · ${_formatDate(event.date)}'
+                            : _formatDate(event.date),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: GoogleFonts.inter(
+                          fontSize: 12.5,
+                          color: cs.onSurfaceVariant.withValues(alpha: 0.8),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 6),
+                _buildDismissButton(id),
+              ],
             ),
-            const SizedBox(width: 6),
-            IconButton(
-              icon: Icon(Icons.close_rounded, color: U.dim, size: 18),
-              padding: const EdgeInsets.all(4),
-              constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
-              splashRadius: 16,
-              onPressed: () => _dismissNotification(event.id ?? ''),
-            ),
-          ],
-        ),
-      ),
-    ).animate().fadeIn(duration: 250.ms).slideY(begin: 0.04, end: 0);
-  }
-
-  Widget _buildEmptyState(String title, String subtitle) {
-    final cs = Theme.of(context).colorScheme;
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(32),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Container(
-              width: 60,
-              height: 60,
-              decoration: BoxDecoration(
-                color: cs.surfaceContainer,
-                shape: BoxShape.circle,
-              ),
-              child: Icon(
-                Icons.notifications_none_rounded,
-                size: 28,
-                color: cs.onSurfaceVariant,
-              ),
-            ),
-            const SizedBox(height: 16),
-            Text(
-              title,
-              style: GoogleFonts.inter(
-                fontSize: 16,
-                fontWeight: FontWeight.w600,
-                color: cs.onSurface,
-              ),
-            ),
-            const SizedBox(height: 4),
-            Text(
-              subtitle,
-              textAlign: TextAlign.center,
-              style: GoogleFonts.inter(
-                fontSize: 13,
-                color: cs.onSurfaceVariant,
-              ),
-            ),
-          ],
+          ),
         ),
       ),
     );
@@ -1264,9 +1379,146 @@ class _EventNotificationsScreenState extends State<EventNotificationsScreen>
 
   String _formatDate(DateTime d) {
     const months = [
-      'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
-      'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'
+      'Jan',
+      'Feb',
+      'Mar',
+      'Apr',
+      'May',
+      'Jun',
+      'Jul',
+      'Aug',
+      'Sep',
+      'Oct',
+      'Nov',
+      'Dec',
     ];
     return '${d.day} ${months[d.month - 1]} ${d.year}';
+  }
+}
+
+class _FilterPillBar extends StatelessWidget {
+  final int selectedIndex;
+  final int totalCount;
+  final int socialCount;
+  final int eventsCount;
+  final ValueChanged<int> onSelect;
+
+  const _FilterPillBar({
+    required this.selectedIndex,
+    required this.totalCount,
+    required this.socialCount,
+    required this.eventsCount,
+    required this.onSelect,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final tabs = [
+      totalCount > 0 ? 'All · $totalCount' : 'All',
+      socialCount > 0 ? 'Social · $socialCount' : 'Social',
+      eventsCount > 0 ? 'Events · $eventsCount' : 'Events',
+    ];
+
+    return Container(
+      padding: const EdgeInsets.all(4),
+      decoration: BoxDecoration(
+        color: cs.surfaceContainer,
+        borderRadius: M3Shapes.fullRadius,
+      ),
+      child: Row(
+        children: [
+          for (var i = 0; i < tabs.length; i++)
+            Expanded(
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: () => onSelect(i),
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 180),
+                  curve: Curves.easeOutCubic,
+                  padding: const EdgeInsets.symmetric(vertical: 8),
+                  decoration: BoxDecoration(
+                    color:
+                        selectedIndex == i ? cs.primary : Colors.transparent,
+                    borderRadius: M3Shapes.fullRadius,
+                  ),
+                  child: Center(
+                    child: Text(
+                      tabs[i],
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: GoogleFonts.inter(
+                        fontSize: 13,
+                        fontWeight: selectedIndex == i
+                            ? FontWeight.w600
+                            : FontWeight.w500,
+                        color: selectedIndex == i
+                            ? cs.onPrimary
+                            : cs.onSurfaceVariant,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _SectionHeader extends StatelessWidget {
+  final String title;
+
+  const _SectionHeader(this.title);
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.only(left: 12, bottom: 8),
+      child: Text(
+        title,
+        style: GoogleFonts.inter(
+          fontSize: 13,
+          fontWeight: FontWeight.w600,
+          letterSpacing: 0.1,
+          color: cs.onSurfaceVariant.withValues(alpha: 0.85),
+        ),
+      ),
+    );
+  }
+}
+
+class _NotificationGroup extends StatelessWidget {
+  final List<Widget> children;
+
+  const _NotificationGroup({required this.children});
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    return Container(
+      clipBehavior: Clip.antiAlias,
+      decoration: BoxDecoration(
+        color: cs.surfaceContainer,
+        borderRadius: BorderRadius.circular(20),
+      ),
+      child: Column(
+        children: [
+          for (var i = 0; i < children.length; i++) ...[
+            if (i > 0)
+              Divider(
+                height: 1,
+                thickness: 1,
+                indent: 70,
+                endIndent: 16,
+                color: cs.outlineVariant.withValues(alpha: 0.22),
+              ),
+            children[i],
+          ],
+        ],
+      ),
+    );
   }
 }

@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import '../services/trash_service.dart';
 import '../services/supabase_global_service.dart';
 import '../main.dart';
+import '../widgets/m3_expressive_shape_loader.dart';
 
 class TrashScreen extends StatefulWidget {
   final String universityId;
@@ -82,7 +83,9 @@ class _TrashScreenState extends State<TrashScreen> {
             );
           }
           if (snapshot.connectionState == ConnectionState.waiting) {
-            return Center(child: CircularProgressIndicator(color: U.primary));
+            return Center(
+              child: M3ExpressiveShapeLoader(size: 48, color: U.primary),
+            );
           }
           final docs = (snapshot.data?.docs ?? [])
               .where((d) => d.data()['restored'] == false)

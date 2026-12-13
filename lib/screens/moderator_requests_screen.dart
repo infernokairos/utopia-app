@@ -6,6 +6,7 @@ import 'package:intl/intl.dart';
 
 import '../services/moderator_verification_service.dart';
 import '../theme/m3_expressive_theme.dart';
+import '../widgets/m3_expressive_shape_loader.dart';
 import '../widgets/utopia_snackbar.dart';
 
 class ModeratorRequestsScreen extends StatefulWidget {
@@ -201,7 +202,7 @@ class _ModeratorRequestsScreenState extends State<ModeratorRequestsScreen> {
                   fit: BoxFit.contain,
                   placeholder: (_, _) => const SizedBox(
                     height: 220,
-                    child: Center(child: CircularProgressIndicator()),
+                    child: Center(child: M3ExpressiveShapeLoader(size: 40)),
                   ),
                   errorWidget: (_, _, _) => const SizedBox(
                     height: 180,
@@ -319,7 +320,10 @@ class _ModeratorRequestsScreenState extends State<ModeratorRequestsScreen> {
                       if (snap.connectionState == ConnectionState.waiting &&
                           !snap.hasData) {
                         return Center(
-                          child: CircularProgressIndicator(color: cs.primary),
+                          child: M3ExpressiveShapeLoader(
+                            size: 48,
+                            color: cs.primary,
+                          ),
                         );
                       }
                       final items = snap.data ?? const [];
@@ -435,13 +439,10 @@ class _ModeratorRequestsScreenState extends State<ModeratorRequestsScreen> {
                     onPressed: busy ? null : () => _approve(item),
                     style: FilledButton.styleFrom(shape: const StadiumBorder()),
                     child: busy
-                        ? const SizedBox(
-                            width: 16,
-                            height: 16,
-                            child: CircularProgressIndicator(
-                              strokeWidth: 2,
-                              color: Colors.white,
-                            ),
+                        ? const M3ExpressiveShapeLoader(
+                            size: 16,
+                            showContainer: false,
+                            color: Colors.white,
                           )
                         : const Text('Approve'),
                   ),

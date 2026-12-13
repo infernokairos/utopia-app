@@ -3,7 +3,7 @@ import 'dart:convert';
 import 'dart:math';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import '../widgets/utopia_loader.dart';
+import '../widgets/m3_expressive_shape_loader.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../main.dart';
 import 'package:connectivity_plus/connectivity_plus.dart';
@@ -1214,12 +1214,9 @@ class _CommunityNotesScreenState extends State<CommunityNotesScreen> {
                     ],
                   ),
                   const SizedBox(height: 20),
-                  ClipRRect(
-                    borderRadius: BorderRadius.circular(8),
-                    child: LinearProgressIndicator(
-                      value: totalFound == 0 ? null : progress,
-                      minHeight: 8,
-                      backgroundColor: U.border,
+                  Center(
+                    child: M3ExpressiveShapeLoader(
+                      size: 38,
                       color: U.primary,
                     ),
                   ),
@@ -1892,14 +1889,10 @@ class _CommunityNotesScreenState extends State<CommunityNotesScreen> {
               AnimatedOpacity(
                 opacity: (_syncing || _loading) ? 1.0 : 0.0,
                 duration: const Duration(milliseconds: 400),
-                child: SizedBox(
-                  width: 40,
-                  child: LinearProgressIndicator(
-                    backgroundColor: U.border,
-                    valueColor: AlwaysStoppedAnimation<Color>(U.primary),
-                    minHeight: 1.5,
-                    borderRadius: BorderRadius.circular(2),
-                  ),
+                child: M3ExpressiveShapeLoader(
+                  size: 18,
+                  showContainer: false,
+                  color: U.primary,
                 ),
               ),
             ],
@@ -1980,8 +1973,8 @@ class _CommunityNotesScreenState extends State<CommunityNotesScreen> {
                 // ── Main content ──
                 Expanded(
                   child: _loading
-                      ? Center(
-                          child: const UtopiaLoader(scale: 0.7),
+                      ? const Center(
+                          child: M3ExpressiveShapeLoader(size: 48),
                         )
                       : displayItems.isEmpty
                       ? Center(
@@ -2544,7 +2537,7 @@ class _CommunityNotesScreenState extends State<CommunityNotesScreen> {
                   child: Container(
                     color: U.bg.withValues(alpha: 0.7),
                     child: const Center(
-                      child: UtopiaLoader(scale: 0.7),
+                      child: M3ExpressiveShapeLoader(size: 48),
                     ),
                   ),
                 ),

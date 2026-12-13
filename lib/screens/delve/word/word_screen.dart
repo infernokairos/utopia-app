@@ -13,6 +13,7 @@ import 'swipe_card.dart';
 import 'active_card.dart';
 import 'fan_out_intro.dart';
 import '../../../models/delve_word_model.dart';
+import '../../../widgets/m3_expressive_shape_loader.dart';
 
 class WordScreen extends StatelessWidget {
   const WordScreen({super.key});
@@ -403,7 +404,7 @@ class _InSessionStateState extends State<_InSessionState> {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         sessionProvider.completeCurrentCard(ActiveCardResult.passed);
       });
-      return const Center(child: CircularProgressIndicator());
+      return const Center(child: M3ExpressiveShapeLoader(size: 48));
     }
 
     if (_showIntro) {

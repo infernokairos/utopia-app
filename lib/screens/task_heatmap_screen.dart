@@ -6,7 +6,7 @@ import 'package:google_fonts/google_fonts.dart';
 import '../main.dart';
 import '../models/focus_models.dart';
 import '../services/focus_supabase_service.dart';
-import '../widgets/utopia_loader.dart';
+import '../widgets/m3_expressive_shape_loader.dart';
 
 class TaskHeatmapScreen extends StatefulWidget {
   final String taskName;
@@ -103,7 +103,7 @@ class _TaskHeatmapScreenState extends State<TaskHeatmapScreen> {
       child: Scaffold(
         backgroundColor: U.bg,
         body: _loading
-            ? const Center(child: UtopiaLoader(scale: 0.7))
+            ? const Center(child: M3ExpressiveShapeLoader(size: 48))
             : SafeArea(
                 child: ListView(
                   physics: const BouncingScrollPhysics(),

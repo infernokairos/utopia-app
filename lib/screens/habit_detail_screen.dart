@@ -8,6 +8,7 @@ import '../models/focus_models.dart';
 import '../services/focus_supabase_service.dart';
 import '../utils/habit_calculators.dart';
 import 'habit_editor_screen.dart';
+import '../widgets/m3_expressive_shape_loader.dart';
 import '../widgets/utopia_snackbar.dart';
 
 class HabitDetailScreen extends StatefulWidget {
@@ -324,7 +325,7 @@ class _HabitDetailScreenState extends State<HabitDetailScreen> {
               _buildHeader(themeColor),
               Expanded(
                 child: _loading
-                    ? const Center(child: CircularProgressIndicator())
+                    ? const Center(child: M3ExpressiveShapeLoader(size: 48))
                     : ListView(
                         physics: const BouncingScrollPhysics(),
                         padding: const EdgeInsets.fromLTRB(20, 8, 20, 40),

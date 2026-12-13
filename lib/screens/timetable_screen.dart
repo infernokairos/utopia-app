@@ -1,5 +1,5 @@
 import 'package:flutter/material.dart';
-import '../widgets/utopia_loader.dart';
+import '../widgets/m3_expressive_shape_loader.dart';
 import 'package:flutter_animate/flutter_animate.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -686,7 +686,7 @@ class _TimetableScreenState extends State<TimetableScreen>
               ),
       ),
       body: _loading
-          ? const Center(child: UtopiaLoader(scale: 0.7))
+          ? const Center(child: M3ExpressiveShapeLoader(size: 48))
           : _userTimetable == null
               ? _buildEmptyState()
               : TabBarView(

@@ -8,7 +8,7 @@ import 'package:google_fonts/google_fonts.dart';
 import '../main.dart';
 import '../models/sciwordle_model.dart';
 import '../services/sciwordle_service.dart';
-import '../widgets/utopia_loader.dart';
+import '../widgets/m3_expressive_shape_loader.dart';
 
 class SciwordleStatsScreen extends StatefulWidget {
   const SciwordleStatsScreen({super.key});
@@ -93,7 +93,7 @@ class _SciwordleStatsScreenState extends State<SciwordleStatsScreen> {
         centerTitle: true,
       ),
       body: _loading
-          ? const Center(child: UtopiaLoader(scale: 0.8))
+          ? const Center(child: M3ExpressiveShapeLoader(size: 48))
           : RefreshIndicator(
               color: U.primary,
               backgroundColor: U.surface,

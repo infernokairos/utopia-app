@@ -10,7 +10,7 @@ import 'package:flutter_animate/flutter_animate.dart';
 import '../main.dart';
 import '../services/class_service.dart';
 import '../models/class_model.dart';
-import '../widgets/utopia_loader.dart';
+import '../widgets/m3_expressive_shape_loader.dart';
 import '../services/supabase_global_service.dart';
 import 'class_detail_screen.dart';
 import 'class_settings_screen.dart';
@@ -203,7 +203,11 @@ class _ClassesScreenState extends State<ClassesScreen> {
                     height: 50,
                     child: isCreating
                         ? Center(
-                            child: CircularProgressIndicator(color: U.primary),
+                            child: M3ExpressiveShapeLoader(
+                              size: 28,
+                              showContainer: false,
+                              color: U.primary,
+                            ),
                           )
                         : FilledButton(
                             onPressed: () async {
@@ -337,7 +341,11 @@ class _ClassesScreenState extends State<ClassesScreen> {
                     height: 50,
                     child: isJoining
                         ? Center(
-                            child: CircularProgressIndicator(color: U.primary),
+                            child: M3ExpressiveShapeLoader(
+                              size: 28,
+                              showContainer: false,
+                              color: U.primary,
+                            ),
                           )
                         : FilledButton(
                             onPressed: () async {
@@ -669,7 +677,7 @@ class _ClassesScreenState extends State<ClassesScreen> {
       ),
       body: SafeArea(
         child: _isLoading
-            ? const Center(child: UtopiaLoader(scale: 0.7))
+            ? const Center(child: M3ExpressiveShapeLoader(size: 48))
             : sortedClasses.isEmpty
                 ? Center(
                     child: Padding(

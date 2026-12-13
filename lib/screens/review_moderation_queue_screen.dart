@@ -5,6 +5,7 @@ import 'package:intl/intl.dart';
 import '../models/honest_review_model.dart';
 import '../services/honest_review_service.dart';
 import '../theme/m3_expressive_theme.dart';
+import '../widgets/m3_expressive_shape_loader.dart';
 import '../widgets/utopia_snackbar.dart';
 
 class ReviewModerationQueueScreen extends StatefulWidget {
@@ -71,7 +72,10 @@ class _ReviewModerationQueueScreenState
                     builder: (context, snapshot) {
                       if (snapshot.connectionState == ConnectionState.waiting) {
                         return Center(
-                          child: CircularProgressIndicator(color: cs.primary),
+                          child: M3ExpressiveShapeLoader(
+                            size: 48,
+                            color: cs.primary,
+                          ),
                         );
                       }
 

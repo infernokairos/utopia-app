@@ -1,6 +1,6 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
-import '../widgets/utopia_loader.dart';
+import '../widgets/m3_expressive_shape_loader.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import '../main.dart';
@@ -199,7 +199,7 @@ class _UniversitySelectionScreenState extends State<UniversitySelectionScreen> {
             Expanded(
               child: _isLoading
                   ? const Center(
-                      child: UtopiaLoader(scale: 0.7),
+                      child: M3ExpressiveShapeLoader(size: 48),
                     )
                   : RefreshIndicator(
                       onRefresh: () async => _subscribeToUniversities(),

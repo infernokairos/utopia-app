@@ -7,7 +7,7 @@ import '../main.dart';
 import '../models/honest_review_model.dart';
 import '../services/honest_review_service.dart';
 import '../theme/m3_expressive_theme.dart';
-import '../widgets/utopia_loader.dart';
+import '../widgets/m3_expressive_shape_loader.dart';
 import '../widgets/utopia_snackbar.dart';
 import 'compose_honest_review_screen.dart';
 import 'profile_screen.dart'; // contains kBTechBranches
@@ -119,7 +119,7 @@ class _HonestReviewsScreenState extends State<HonestReviewsScreen> {
                   child: Column(
                     mainAxisAlignment: MainAxisAlignment.center,
                     children: [
-                      const UtopiaLoader(scale: 0.8),
+                      const M3ExpressiveShapeLoader(size: 48),
                       const SizedBox(height: 12),
                       Text('Loading reviews...', style: GoogleFonts.robotoFlex(color: U.sub, fontSize: 13)),
                     ],

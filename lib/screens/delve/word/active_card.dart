@@ -4,6 +4,7 @@ import '../../../models/delve_word_model.dart';
 import '../../../providers/delve_theme_provider.dart';
 import 'package:provider/provider.dart';
 import '../../../services/delve_groq_service.dart';
+import '../../../widgets/m3_expressive_shape_loader.dart';
 
 class ActiveCard extends StatefulWidget {
   final Word word;
@@ -252,13 +253,10 @@ class _ActiveCardState extends State<ActiveCard> with TickerProviderStateMixin {
                 ),
                 onPressed: _isChecking ? null : _submit,
                 child: _isChecking 
-                  ? SizedBox(
-                      width: 20, 
-                      height: 20, 
-                      child: CircularProgressIndicator(
-                        color: theme.isDark ? Colors.black : Colors.white,
-                        strokeWidth: 2,
-                      ),
+                  ? M3ExpressiveShapeLoader(
+                      size: 20,
+                      showContainer: false,
+                      color: theme.isDark ? Colors.black : Colors.white,
                     )
                   : const Text('Submit', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
               ),

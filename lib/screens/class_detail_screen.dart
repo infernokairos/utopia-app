@@ -3,7 +3,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flutter/services.dart';
-import '../widgets/utopia_loader.dart';
+import '../widgets/m3_expressive_shape_loader.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
@@ -966,7 +966,7 @@ class _ClassDetailScreenState extends State<ClassDetailScreen> {
             children: [
               Expanded(
                 child: _loading
-                ? const Center(child: UtopiaLoader(scale: 0.7))
+                ? const Center(child: M3ExpressiveShapeLoader(size: 48))
                 : _items.isEmpty
                 ? Center(
                     child: Text(

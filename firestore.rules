@@ -259,7 +259,7 @@ service cloud.firestore {
             isParticipantInPendingChat(chatId)
           );
         allow update: if isParticipant(chatId);
-        allow delete: if false;
+        allow delete: if isParticipant(chatId);
       }
     }
 

@@ -13,6 +13,7 @@ import '../services/follow_service.dart';
 import '../services/people_interaction_service.dart';
 import '../services/role_service.dart';
 import '../widgets/app_motion.dart';
+import '../widgets/m3_expressive_shape_loader.dart';
 import '../widgets/instagram_badge.dart';
 import '../widgets/report_user_sheet.dart';
 import '../widgets/superuser_badge.dart';
@@ -1101,13 +1102,10 @@ class _InlineFollowButton extends StatelessWidget {
         ),
         child: Center(
           child: loading
-              ? SizedBox(
-                  width: 14,
-                  height: 14,
-                  child: CircularProgressIndicator(
-                    strokeWidth: 2,
-                    color: fg,
-                  ),
+              ? M3ExpressiveShapeLoader(
+                  size: 16,
+                  showContainer: false,
+                  color: fg,
                 )
               : Text(
                   label,
@@ -1937,38 +1935,11 @@ class _PeopleSkeleton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return ListView.builder(
-      shrinkWrap: true,
-      physics: const NeverScrollableScrollPhysics(),
-      padding: const EdgeInsets.only(top: 4),
-      itemCount: 8,
-      itemBuilder: (context, index) {
-        return Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
-          child: Row(
-            children: const [
-              SkeletonBox(height: 50, width: 50, radius: 999),
-              SizedBox(width: 14),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    SkeletonBox(height: 13, width: 132, radius: 6),
-                    SizedBox(height: 6),
-                    SkeletonBox(height: 11, width: 88, radius: 5),
-                  ],
-                ),
-              ),
-              SizedBox(width: 12),
-              SkeletonBox(height: 32, width: 78, radius: 10),
-            ],
-          ),
-        ).animate(onPlay: (c) => c.repeat(reverse: true)).fade(
-              begin: 0.35,
-              end: 0.85,
-              duration: 800.ms,
-            );
-      },
+    return const Padding(
+      padding: EdgeInsets.symmetric(vertical: 80),
+      child: Center(
+        child: M3ExpressiveShapeLoader(size: 48),
+      ),
     );
   }
 }

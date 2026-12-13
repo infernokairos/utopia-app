@@ -6,7 +6,7 @@ import 'package:firebase_auth/firebase_auth.dart';
 import '../main.dart';
 import '../models/drive_notebook_model.dart';
 import '../services/google_drive_service.dart';
-import '../widgets/utopia_loader.dart';
+import '../widgets/m3_expressive_shape_loader.dart';
 import '../widgets/utopia_snackbar.dart';
 import 'drive_folder_browser_screen.dart';
 
@@ -273,10 +273,10 @@ class _DriveNotebooksScreenState extends State<DriveNotebooksScreen> {
                                 }
                               },
                         child: verifying
-                            ? const SizedBox(
-                                height: 20,
-                                width: 20,
-                                child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2),
+                            ? const M3ExpressiveShapeLoader(
+                                size: 20,
+                                showContainer: false,
+                                color: Colors.white,
                               )
                             : Text(
                                 'Verify & Link Folder',
@@ -412,7 +412,7 @@ class _DriveNotebooksScreenState extends State<DriveNotebooksScreen> {
               // Notebook List
               Expanded(
                 child: _isLoading
-                    ? const Center(child: UtopiaLoader(scale: 0.7))
+                    ? const Center(child: M3ExpressiveShapeLoader(size: 48))
                     : _notebooks.isEmpty
                         ? _EmptyNotebooksState(
                             isConnected: _driveService.isConnected,
@@ -618,10 +618,10 @@ class _DriveConnectionStatusCard extends StatelessWidget {
               ),
               onPressed: isConnecting ? null : onConnect,
               child: isConnecting
-                  ? const SizedBox(
-                      width: 16,
-                      height: 16,
-                      child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2),
+                  ? const M3ExpressiveShapeLoader(
+                      size: 16,
+                      showContainer: false,
+                      color: Colors.white,
                     )
                   : Text(
                       'Connect',

@@ -3,7 +3,7 @@ import 'package:google_fonts/google_fonts.dart';
 import '../main.dart';
 import '../models/drive_notebook_model.dart';
 import '../services/google_drive_service.dart';
-import '../widgets/utopia_loader.dart';
+import '../widgets/m3_expressive_shape_loader.dart';
 
 class DriveFolderBrowserScreen extends StatefulWidget {
   final DriveNotebook notebook;
@@ -84,7 +84,7 @@ class _DriveFolderBrowserScreenState extends State<DriveFolderBrowserScreen> {
         ),
       ),
       body: _isLoading
-          ? const Center(child: UtopiaLoader(scale: 0.7))
+          ? const Center(child: M3ExpressiveShapeLoader(size: 48))
           : _errorMessage != null
               ? Center(
                   child: Padding(

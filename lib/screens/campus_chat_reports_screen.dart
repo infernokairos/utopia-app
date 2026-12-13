@@ -4,6 +4,7 @@ import 'package:google_fonts/google_fonts.dart';
 
 import '../services/uni_chat_service.dart';
 import '../theme/m3_expressive_theme.dart';
+import '../widgets/m3_expressive_shape_loader.dart';
 import '../widgets/moderation_dialogs.dart';
 import '../widgets/utopia_snackbar.dart';
 
@@ -203,7 +204,10 @@ class _CampusChatReportsScreenState extends State<CampusChatReportsScreen> {
                       if (snap.connectionState == ConnectionState.waiting &&
                           !snap.hasData) {
                         return Center(
-                          child: CircularProgressIndicator(color: cs.primary),
+                          child: M3ExpressiveShapeLoader(
+                            size: 48,
+                            color: cs.primary,
+                          ),
                         );
                       }
 

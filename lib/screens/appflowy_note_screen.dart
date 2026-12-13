@@ -10,6 +10,7 @@ import '../services/file_upload_service.dart';
 import '../services/supabase_notes_service.dart';
 import '../utils/appflowy_markdown_converter.dart';
 import '../widgets/appflowy_custom_blocks.dart';
+import '../widgets/m3_expressive_shape_loader.dart';
 import '../widgets/utopia_loading_overlay.dart';
 
 class AppFlowyNoteScreen extends StatefulWidget {
@@ -183,7 +184,11 @@ class _AppFlowyNoteScreenState extends State<AppFlowyNoteScreen> {
         SnackBar(
           content: Row(
             children: [
-              SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: U.getContrastColor(U.primary))),
+              M3ExpressiveShapeLoader(
+                size: 16,
+                showContainer: false,
+                color: U.getContrastColor(U.primary),
+              ),
               const SizedBox(width: 12),
               Text('Uploading $displayName...', style: GoogleFonts.outfit(color: U.getContrastColor(U.primary))),
             ],

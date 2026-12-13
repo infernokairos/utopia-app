@@ -15,7 +15,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../main.dart';
 import '../services/docs_service.dart';
-import '../widgets/utopia_loader.dart';
+import '../widgets/m3_expressive_shape_loader.dart';
 import 'drive_notebooks_screen.dart';
 
 class DocsScreen extends StatefulWidget {
@@ -224,11 +224,10 @@ class _DocsScreenState extends State<DocsScreen> {
                                 }
                               },
                         child: saving
-                            ? SizedBox(
-                                height: 20,
-                                width: 20,
-                                child: CircularProgressIndicator(
-                                    color: U.bg, strokeWidth: 2),
+                            ? M3ExpressiveShapeLoader(
+                                size: 20,
+                                showContainer: false,
+                                color: U.bg,
                               )
                             : Text(
                                 existing == null ? 'Add Document' : 'Save Changes',
@@ -544,15 +543,15 @@ class _DocsScreenState extends State<DocsScreen> {
               // Doc list
               Expanded(
                 child: !_isReady
-                    ? const Center(child: UtopiaLoader(scale: 0.7))
+                    ? const Center(child: M3ExpressiveShapeLoader(size: 48))
                     : _universityId.isEmpty
                         ? _EmptyState(message: 'No university found.\nPlease set up your profile.')
                         : StreamBuilder<List<UniversityDoc>>(
                             stream: DocsService.instance.watchDocs(_universityId),
                             builder: (context, snapshot) {
                               if (snapshot.connectionState == ConnectionState.waiting) {
-                                return Center(
-                                  child: const UtopiaLoader(scale: 0.7),
+                                return const Center(
+                                  child: M3ExpressiveShapeLoader(size: 48),
                                 );
                               }
                               final docs = snapshot.data ?? [];
@@ -762,14 +761,10 @@ class _DocCard extends StatelessWidget {
 
                   if (isLoading) ...[
                     const SizedBox(width: 8),
-                    SizedBox(
-                      width: 22,
-                      height: 22,
-                      child: CircularProgressIndicator(
-                        value: downloadProgress > 0 ? downloadProgress : null,
-                        strokeWidth: 2.2,
-                        color: U.primary,
-                      ),
+                    M3ExpressiveShapeLoader(
+                      size: 22,
+                      showContainer: false,
+                      color: U.primary,
                     ),
                     const SizedBox(width: 8),
                   ],

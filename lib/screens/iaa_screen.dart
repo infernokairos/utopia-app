@@ -4,7 +4,7 @@ import 'dart:convert';
 
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
-import '../widgets/utopia_loader.dart';
+import '../widgets/m3_expressive_shape_loader.dart';
 import '../main.dart' show U;
 import 'package:flutter_markdown/flutter_markdown.dart';
 import 'package:google_fonts/google_fonts.dart';
@@ -587,10 +587,9 @@ class _IAAScreenState extends State<IAAScreen> {
                   ),
                 ),
                 child: Center(
-                  child: SizedBox(
-                    width: 24,
-                    height: 24,
-                    child: const UtopiaLoader(scale: 0.7),
+                  child: const M3ExpressiveShapeLoader(
+                    size: 24,
+                    showContainer: false,
                   ),
                 ),
               ),

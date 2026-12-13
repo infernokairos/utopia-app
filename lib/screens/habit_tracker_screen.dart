@@ -16,7 +16,7 @@ import '../utils/habit_calculators.dart';
 import 'habit_editor_screen.dart';
 import 'habit_detail_screen.dart';
 import '../widgets/utopia_snackbar.dart';
-import '../widgets/utopia_loader.dart';
+import '../widgets/m3_expressive_shape_loader.dart';
 
 class HabitTrackerScreen extends StatefulWidget {
   const HabitTrackerScreen({super.key});
@@ -660,7 +660,7 @@ class _HabitTrackerScreenState extends State<HabitTrackerScreen> with WidgetsBin
               _buildPermissionsWarning(),
               Expanded(
                 child: _loading
-                    ? const Center(child: UtopiaLoader(scale: 0.7))
+                    ? const Center(child: M3ExpressiveShapeLoader(size: 48))
                     : _habits.isEmpty
                         ? _buildEmptyState()
                         : _buildHabitList(),
@@ -733,8 +733,12 @@ class _HabitTrackerScreenState extends State<HabitTrackerScreen> with WidgetsBin
             Container(
               width: 36,
               height: 36,
-              padding: const EdgeInsets.all(9),
-              child: CircularProgressIndicator(strokeWidth: 2, color: U.primary),
+              padding: const EdgeInsets.all(8),
+              child: M3ExpressiveShapeLoader(
+                size: 20,
+                showContainer: false,
+                color: U.primary,
+              ),
             )
           else
             IconButton(

@@ -6,6 +6,7 @@ import '../models/event_model.dart';
 import '../screens/event_details_screen.dart';
 import '../theme/m3_expressive_theme.dart';
 import 'app_motion.dart';
+import 'm3_expressive_shape_loader.dart';
 
 class EventCard extends StatelessWidget {
   final EventModel event;
@@ -106,13 +107,10 @@ class EventCard extends StatelessWidget {
                                     imageUrl: event.bannerUrl!.trim().replaceFirst('http://', 'https://'),
                                     fit: BoxFit.cover,
                                     placeholder: (_, __) => Center(
-                                      child: SizedBox(
-                                        width: 16,
-                                        height: 16,
-                                        child: CircularProgressIndicator(
-                                          strokeWidth: 1.5,
-                                          color: Colors.white.withValues(alpha: 0.5),
-                                        ),
+                                      child: M3ExpressiveShapeLoader(
+                                        size: 16,
+                                        showContainer: false,
+                                        color: Colors.white.withValues(alpha: 0.7),
                                       ),
                                     ),
                                     errorWidget: (_, __, ___) => Center(
@@ -124,13 +122,10 @@ class EventCard extends StatelessWidget {
                                   imageUrl: event.bannerUrl!.trim().replaceFirst('http://', 'https://'),
                                   fit: BoxFit.cover,
                                   placeholder: (_, __) => Center(
-                                    child: SizedBox(
-                                      width: 16,
-                                      height: 16,
-                                      child: CircularProgressIndicator(
-                                        strokeWidth: 1.5,
-                                        color: Colors.white.withValues(alpha: 0.5),
-                                      ),
+                                    child: M3ExpressiveShapeLoader(
+                                      size: 16,
+                                      showContainer: false,
+                                      color: Colors.white.withValues(alpha: 0.7),
                                     ),
                                   ),
                                   errorWidget: (_, __, ___) => Center(
@@ -278,13 +273,10 @@ class EventCard extends StatelessWidget {
                                   imageUrl: event.bannerUrl!.trim().replaceFirst('http://', 'https://'),
                                   fit: BoxFit.cover,
                                   placeholder: (_, __) => Center(
-                                    child: SizedBox(
-                                      width: 16,
-                                      height: 16,
-                                      child: CircularProgressIndicator(
-                                        strokeWidth: 1.5,
-                                        color: Colors.white.withValues(alpha: 0.5),
-                                      ),
+                                    child: M3ExpressiveShapeLoader(
+                                      size: 16,
+                                      showContainer: false,
+                                      color: Colors.white.withValues(alpha: 0.7),
                                     ),
                                   ),
                                   errorWidget: (_, __, ___) => Center(
@@ -296,13 +288,10 @@ class EventCard extends StatelessWidget {
                                 imageUrl: event.bannerUrl!.trim().replaceFirst('http://', 'https://'),
                                 fit: BoxFit.cover,
                                 placeholder: (_, __) => Center(
-                                  child: SizedBox(
-                                    width: 16,
-                                    height: 16,
-                                    child: CircularProgressIndicator(
-                                      strokeWidth: 1.5,
-                                      color: Colors.white.withValues(alpha: 0.5),
-                                    ),
+                                  child: M3ExpressiveShapeLoader(
+                                    size: 16,
+                                    showContainer: false,
+                                    color: Colors.white.withValues(alpha: 0.7),
                                   ),
                                 ),
                                 errorWidget: (_, __, ___) => Center(

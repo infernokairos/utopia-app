@@ -8,7 +8,7 @@ import 'package:firebase_auth/firebase_auth.dart';
 import '../main.dart';
 import '../models/sciwordle_model.dart';
 import '../services/sciwordle_service.dart';
-import '../widgets/utopia_loader.dart';
+import '../widgets/m3_expressive_shape_loader.dart';
 
 class SciwordleLeaderboardScreen extends StatefulWidget {
   const SciwordleLeaderboardScreen({super.key});
@@ -122,7 +122,7 @@ class _SciwordleLeaderboardScreenState
         centerTitle: true,
       ),
       body: _loading
-          ? const Center(child: UtopiaLoader(scale: 0.8))
+          ? const Center(child: M3ExpressiveShapeLoader(size: 48))
           : _error != null
               ? _buildErrorView()
               : _entries.isEmpty

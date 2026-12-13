@@ -22,13 +22,17 @@ import '../services/people_interaction_service.dart';
 import '../services/platform_support.dart';
 import '../services/role_service.dart';
 import '../widgets/instagram_badge.dart';
+import '../widgets/m3_expressive_shape_loader.dart';
 import '../widgets/superuser_badge.dart';
 import '../widgets/wave_count_badge.dart';
 import '../models/project_model.dart';
 import '../services/project_service.dart';
 import 'create_project_screen.dart';
 import 'project_detail_screen.dart';
+import 'admin_controls_screen.dart';
 import 'app_shell.dart';
+import 'become_moderator_screen.dart';
+import 'developer_panel_screen.dart';
 import 'university_selection_screen.dart';
 import 'user_profile_screen.dart';
 import 'utopia_section_screen.dart';
@@ -102,6 +106,12 @@ class _ProfileScreenState extends State<ProfileScreen> {
         });
       }
     });
+  }
+
+  Future<void> _refreshRole() async {
+    final role = await RoleService().getCurrentRole(forceRefresh: true);
+    if (!mounted) return;
+    setState(() => _userRole = role);
   }
 
   Future<void> _signOut() async {
@@ -750,6 +760,92 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     ),
                     _ProfileSettingsTile(
                       leading: Icon(
+                        Icons.verified_user_outlined,
+                        size: 22,
+                        color: cs.onSurfaceVariant,
+                      ),
+                      title: 'Become moderator',
+                      subtitle: 'Verify student status to upload Academics files',
+                      trailing: Icon(
+                        Icons.chevron_right_rounded,
+                        size: 20,
+                        color: cs.onSurfaceVariant.withValues(alpha: 0.6),
+                      ),
+                      onTap: () async {
+                        await Navigator.push(
+                          context,
+                          buildForwardRoute(const BecomeModeratorScreen()),
+                        );
+                        _refreshRole();
+                      },
+                    ),
+                    if (_userRole == AppUserRole.superuser)
+                      _ProfileSettingsTile(
+                        leading: Icon(
+                          Icons.admin_panel_settings_outlined,
+                          size: 22,
+                          color: cs.primary,
+                        ),
+                        title: 'Super controls',
+                        subtitle: 'Analytics, moderation & release config',
+                        trailing: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const RoleBadge(
+                              role: AppUserRole.superuser,
+                              size: 15,
+                            ),
+                            const SizedBox(width: 8),
+                            Icon(
+                              Icons.chevron_right_rounded,
+                              size: 20,
+                              color: cs.onSurfaceVariant.withValues(alpha: 0.6),
+                            ),
+                          ],
+                        ),
+                        onTap: () async {
+                          await Navigator.push(
+                            context,
+                            buildForwardRoute(const DeveloperPanelScreen()),
+                          );
+                          _refreshRole();
+                        },
+                      ),
+                    if (_userRole == AppUserRole.superuser ||
+                        _userRole == AppUserRole.admin)
+                      _ProfileSettingsTile(
+                        leading: Icon(
+                          Icons.shield_outlined,
+                          size: 22,
+                          color: cs.onSurfaceVariant,
+                        ),
+                        title: 'Admin controls',
+                        subtitle: 'Verification, access & community moderation',
+                        trailing: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const RoleBadge(
+                              role: AppUserRole.admin,
+                              size: 15,
+                            ),
+                            const SizedBox(width: 8),
+                            Icon(
+                              Icons.chevron_right_rounded,
+                              size: 20,
+                              color: cs.onSurfaceVariant.withValues(alpha: 0.6),
+                            ),
+                          ],
+                        ),
+                        onTap: () async {
+                          await Navigator.push(
+                            context,
+                            buildForwardRoute(const AdminControlsScreen()),
+                          );
+                          _refreshRole();
+                        },
+                      ),
+                    _ProfileSettingsTile(
+                      leading: Icon(
                         Icons.info_outline_rounded,
                         size: 22,
                         color: cs.onSurfaceVariant,
@@ -764,11 +860,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                       onTap: () => Navigator.push(
                         context,
                         MaterialPageRoute(
-                          builder: (_) => UtopiaSectionScreen(
-                            initialIsSuperUser:
-                                _userRole == AppUserRole.superuser,
-                            initialRole: _userRole,
-                          ),
+                          builder: (_) => const UtopiaSectionScreen(),
                         ),
                       ),
                     ),
@@ -1383,15 +1475,10 @@ class _EditProfileSheetState extends State<_EditProfileSheet> {
                             minimumSize: const Size(0, 36),
                           ),
                           child: _saving
-                              ? SizedBox(
-                                  width: 16,
-                                  height: 16,
-                                  child: CircularProgressIndicator(
-                                    strokeWidth: 2,
-                                    valueColor: AlwaysStoppedAnimation<Color>(
-                                      theme.colorScheme.onPrimary,
-                                    ),
-                                  ),
+                              ? M3ExpressiveShapeLoader(
+                                  size: 16,
+                                  showContainer: false,
+                                  color: theme.colorScheme.onPrimary,
                                 )
                               : Text(
                                   'Save',
@@ -1444,13 +1531,10 @@ class _EditProfileSheetState extends State<_EditProfileSheet> {
                                         shape: BoxShape.circle,
                                       ),
                                       child: const Center(
-                                        child: SizedBox(
-                                          width: 22,
-                                          height: 22,
-                                          child: CircularProgressIndicator(
-                                            strokeWidth: 2.2,
-                                            valueColor: AlwaysStoppedAnimation<Color>(Colors.white),
-                                          ),
+                                        child: const M3ExpressiveShapeLoader(
+                                          size: 22,
+                                          showContainer: false,
+                                          color: Colors.white,
                                         ),
                                       ),
                                     ),
@@ -2665,15 +2749,10 @@ class _RaiseIssueSheetState extends State<_RaiseIssueSheet> {
                         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
                       ),
                       child: _submitting
-                          ? SizedBox(
-                              width: 16,
-                              height: 16,
-                              child: CircularProgressIndicator(
-                                strokeWidth: 2,
-                                valueColor: AlwaysStoppedAnimation<Color>(
-                                  theme.colorScheme.onPrimary,
-                                ),
-                              ),
+                          ? M3ExpressiveShapeLoader(
+                              size: 16,
+                              showContainer: false,
+                              color: theme.colorScheme.onPrimary,
                             )
                           : Text('Submit', style: GoogleFonts.robotoFlex(fontSize: 13.5, fontWeight: FontWeight.w700)),
                     ),
@@ -2987,13 +3066,10 @@ class _UserProjectsProfileSectionState extends State<_UserProjectsProfileSection
                                           imageUrl: p.coverImage,
                                           fit: BoxFit.cover,
                                           placeholder: (context, url) => Center(
-                                            child: SizedBox(
-                                              width: 15,
-                                              height: 15,
-                                              child: CircularProgressIndicator(
-                                                strokeWidth: 2,
-                                                color: cs.primary,
-                                              ),
+                                            child: M3ExpressiveShapeLoader(
+                                              size: 16,
+                                              showContainer: false,
+                                              color: cs.primary,
                                             ),
                                           ),
                                           errorWidget:

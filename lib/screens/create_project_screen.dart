@@ -11,6 +11,7 @@ import '../main.dart';
 import '../models/project_model.dart';
 import '../services/project_service.dart';
 import '../theme/m3_expressive_theme.dart';
+import '../widgets/m3_expressive_shape_loader.dart';
 import '../widgets/utopia_snackbar.dart';
 
 /// Multi-step screen to Create or Edit a Project Showcase entry.
@@ -938,7 +939,13 @@ class _CreateProjectScreenState extends State<CreateProjectScreen> {
                     CachedNetworkImage(
                       imageUrl: _existingCoverUrl!,
                       fit: BoxFit.cover,
-                      placeholder: (context, url) => Center(child: CircularProgressIndicator(color: U.primary)),
+                      placeholder: (context, url) => Center(
+                        child: M3ExpressiveShapeLoader(
+                          size: 36,
+                          showContainer: false,
+                          color: U.primary,
+                        ),
+                      ),
                       errorWidget: (context, url, error) => const Icon(Icons.broken_image_rounded, size: 40),
                     )
                   else
@@ -2253,14 +2260,9 @@ class _CreateProjectScreenState extends State<CreateProjectScreen> {
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            SizedBox(
-              width: 64,
-              height: 64,
-              child: CircularProgressIndicator(
-                value: _uploadProgress > 0 ? _uploadProgress : null,
-                color: U.primary,
-                strokeWidth: 4,
-              ),
+            M3ExpressiveShapeLoader(
+              size: 56,
+              color: U.primary,
             ),
             const SizedBox(height: 24),
             Text(
@@ -2578,7 +2580,12 @@ class _AddContributorSheetState extends State<_AddContributorSheet> {
               stream: FirebaseFirestore.instance.collection('users').snapshots(),
               builder: (context, snapshot) {
                 if (snapshot.connectionState == ConnectionState.waiting) {
-                  return Center(child: CircularProgressIndicator(color: U.primary));
+                  return Center(
+                    child: M3ExpressiveShapeLoader(
+                      size: 48,
+                      color: U.primary,
+                    ),
+                  );
                 }
 
                 final docs = snapshot.data?.docs ?? [];

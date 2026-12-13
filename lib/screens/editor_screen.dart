@@ -8,6 +8,7 @@ import '../main.dart';
 import '../services/file_upload_service.dart';
 import '../services/supabase_notes_service.dart';
 import '../services/supabase_global_service.dart';
+import '../widgets/m3_expressive_shape_loader.dart';
 import '../widgets/utopia_loading_overlay.dart';
 import '../services/ai_service.dart';
 import 'appflowy_note_screen.dart';
@@ -704,7 +705,11 @@ class _EditorScreenState extends State<EditorScreen> {
         SnackBar(
           content: Row(
             children: [
-              SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: U.getContrastColor(U.primary))),
+              M3ExpressiveShapeLoader(
+                size: 16,
+                showContainer: false,
+                color: U.getContrastColor(U.primary),
+              ),
               const SizedBox(width: 12),
               Text('Uploading $displayName...', style: GoogleFonts.outfit(color: U.getContrastColor(U.primary))),
             ],
@@ -1497,13 +1502,10 @@ class _QABlockBodyState extends State<_QABlockBody> {
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      SizedBox(
-                        width: 14,
-                        height: 14,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 1.8,
-                          color: U.primary,
-                        ),
+                      M3ExpressiveShapeLoader(
+                        size: 14,
+                        showContainer: false,
+                        color: U.primary,
                       ),
                       const SizedBox(width: 10),
                       Text(

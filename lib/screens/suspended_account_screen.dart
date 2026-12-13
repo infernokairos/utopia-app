@@ -12,6 +12,7 @@ import '../services/cache_service.dart';
 import '../services/email_service.dart';
 import '../services/moderation_service.dart';
 import '../services/role_service.dart';
+import '../widgets/m3_expressive_shape_loader.dart';
 import '../widgets/utopia_snackbar.dart';
 import 'app_shell.dart';
 
@@ -453,13 +454,10 @@ $body
                           child: FilledButton.icon(
                             onPressed: _sendingMail ? null : _sendInAppMail,
                             icon: _sendingMail
-                                ? const SizedBox(
-                                    width: 18,
-                                    height: 18,
-                                    child: CircularProgressIndicator(
-                                      strokeWidth: 2,
-                                      color: Colors.white,
-                                    ),
+                                ? const M3ExpressiveShapeLoader(
+                                    size: 18,
+                                    showContainer: false,
+                                    color: Colors.white,
                                   )
                                 : const Icon(Icons.send_rounded, size: 18),
                             label: Text(

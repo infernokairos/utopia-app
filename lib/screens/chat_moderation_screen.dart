@@ -7,6 +7,7 @@ import 'package:google_fonts/google_fonts.dart';
 import '../services/moderation_service.dart';
 import '../services/role_service.dart';
 import '../theme/m3_expressive_theme.dart';
+import '../widgets/m3_expressive_shape_loader.dart';
 import '../widgets/moderation_dialogs.dart';
 import '../widgets/superuser_badge.dart';
 import '../widgets/utopia_snackbar.dart';
@@ -189,7 +190,10 @@ class _ChatModerationScreenState extends State<ChatModerationScreen> {
                       if (snap.connectionState == ConnectionState.waiting &&
                           !snap.hasData) {
                         return Center(
-                          child: CircularProgressIndicator(color: cs.primary),
+                          child: M3ExpressiveShapeLoader(
+                            size: 48,
+                            color: cs.primary,
+                          ),
                         );
                       }
 
@@ -438,10 +442,9 @@ class _ChatModerationScreenState extends State<ChatModerationScreen> {
                       shape: const StadiumBorder(),
                     ),
                     child: busy
-                        ? const SizedBox(
-                            width: 14,
-                            height: 14,
-                            child: CircularProgressIndicator(strokeWidth: 2),
+                        ? const M3ExpressiveShapeLoader(
+                            size: 16,
+                            showContainer: false,
                           )
                         : const Text('Unban'),
                   )

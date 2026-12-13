@@ -8,6 +8,7 @@ import 'package:provider/provider.dart';
 import 'package:uuid/uuid.dart';
 import '../../../providers/delve_inventory_provider.dart';
 import '../../../services/delve_groq_service.dart';
+import '../../../widgets/m3_expressive_shape_loader.dart';
 
 class AddWordSheet extends StatefulWidget {
   final Word? existingWord;
@@ -229,7 +230,7 @@ class _AddWordSheetState extends State<AddWordSheet> {
               child: TextButton.icon(
                 onPressed: _isGenerating ? null : _generateAiMeaning,
                 icon: _isGenerating 
-                  ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
+                  ? const M3ExpressiveShapeLoader(size: 16, showContainer: false)
                   : const Icon(Icons.auto_awesome),
                 label: const Text('Generate with AI'),
               ),

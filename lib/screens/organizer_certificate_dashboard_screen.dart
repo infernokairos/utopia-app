@@ -6,7 +6,7 @@ import 'package:firebase_auth/firebase_auth.dart';
 import '../main.dart';
 import '../models/event_model.dart';
 import '../services/event_service.dart';
-import '../widgets/utopia_loader.dart';
+import '../widgets/m3_expressive_shape_loader.dart';
 import '../widgets/utopia_snackbar.dart';
 import 'certificate_preview_screen.dart';
 
@@ -196,7 +196,7 @@ class _OrganizerCertificateDashboardState
           // ── Body ──
           Expanded(
             child: _isLoading
-                ? const Center(child: UtopiaLoader(scale: 0.7))
+                ? const Center(child: M3ExpressiveShapeLoader(size: 48))
                 : TabBarView(
                     controller: _tabs,
                     children: [
@@ -762,11 +762,11 @@ class _OrganizerCertificateDashboardState
                 const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
           ),
           icon: _isAwarding
-              ? const SizedBox(
-                  width: 16,
-                  height: 16,
-                  child: CircularProgressIndicator(
-                      strokeWidth: 2, color: Colors.white))
+              ? const M3ExpressiveShapeLoader(
+                  size: 18,
+                  showContainer: false,
+                  color: Colors.white,
+                )
               : const Icon(Icons.workspace_premium_rounded, size: 18),
           label: Text(
             _isAwarding

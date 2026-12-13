@@ -16,6 +16,7 @@ import '../services/uni_chat_service.dart';
 import '../services/writer_firestore_service.dart';
 import '../theme/m3_expressive_theme.dart';
 import '../widgets/app_motion.dart';
+import '../widgets/m3_expressive_shape_loader.dart';
 import '../widgets/superuser_badge.dart';
 import '../widgets/utopia_snackbar.dart';
 import 'academics_moderation_screen.dart';
@@ -804,13 +805,10 @@ class _DeveloperPanelScreenState extends State<DeveloperPanelScreen> {
                               ? 'Dispatching test notification...'
                               : 'Send high-priority test push to this device',
                           trailing: _testingPush
-                              ? SizedBox(
-                                  width: 18,
-                                  height: 18,
-                                  child: CircularProgressIndicator(
-                                    strokeWidth: 2,
-                                    color: cs.primary,
-                                  ),
+                              ? M3ExpressiveShapeLoader(
+                                  size: 18,
+                                  showContainer: false,
+                                  color: cs.primary,
                                 )
                               : null,
                           onTap: _sendTestPush,
@@ -820,13 +818,10 @@ class _DeveloperPanelScreenState extends State<DeveloperPanelScreen> {
                           title: 'Trigger share pop-up',
                           subtitle: 'Prompt users to share UTOPIA on next open',
                           trailing: _triggeringPopup
-                              ? SizedBox(
-                                  width: 18,
-                                  height: 18,
-                                  child: CircularProgressIndicator(
-                                    strokeWidth: 2,
-                                    color: cs.primary,
-                                  ),
+                              ? M3ExpressiveShapeLoader(
+                                  size: 18,
+                                  showContainer: false,
+                                  color: cs.primary,
                                 )
                               : null,
                           onTap: _triggerPopupEvent,
@@ -1102,13 +1097,10 @@ class _DeveloperPanelScreenState extends State<DeveloperPanelScreen> {
                         child: FilledButton.icon(
                           onPressed: _savingUpdate ? null : _saveUpdateConfig,
                           icon: _savingUpdate
-                              ? SizedBox(
-                                  width: 16,
-                                  height: 16,
-                                  child: CircularProgressIndicator(
-                                    strokeWidth: 2,
-                                    color: cs.onPrimary,
-                                  ),
+                              ? M3ExpressiveShapeLoader(
+                                  size: 16,
+                                  showContainer: false,
+                                  color: cs.onPrimary,
                                 )
                               : const Icon(Icons.save_outlined, size: 18),
                           label: Text(

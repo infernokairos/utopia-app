@@ -7,6 +7,7 @@ import '../main.dart';
 import '../models/project_model.dart';
 import '../services/project_service.dart';
 import '../theme/m3_expressive_theme.dart';
+import '../widgets/m3_expressive_shape_loader.dart';
 import '../widgets/utopia_snackbar.dart';
 
 /// Material 3 Expressive Project Card for the Showcase Feed & Profiles.
@@ -148,10 +149,10 @@ class _ProjectCardState extends State<ProjectCard> with SingleTickerProviderStat
                             imageUrl: p.coverImage,
                             fit: BoxFit.cover,
                             placeholder: (context, url) => Center(
-                              child: SizedBox(
-                                width: 24,
-                                height: 24,
-                                child: CircularProgressIndicator(strokeWidth: 2, color: U.primary),
+                              child: M3ExpressiveShapeLoader(
+                                size: 24,
+                                showContainer: false,
+                                color: U.primary,
                               ),
                             ),
                             errorWidget: (context, url, error) => Center(

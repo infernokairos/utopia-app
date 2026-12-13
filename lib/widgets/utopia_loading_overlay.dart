@@ -1,8 +1,8 @@
-import 'dart:math' as math;
 import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../main.dart';
+import 'm3_expressive_shape_loader.dart';
 
 class UtopiaLoadingOverlay extends StatefulWidget {
   final String message;
@@ -17,18 +17,12 @@ class UtopiaLoadingOverlay extends StatefulWidget {
 }
 
 class _UtopiaLoadingOverlayState extends State<UtopiaLoadingOverlay>
-    with TickerProviderStateMixin {
-  late final AnimationController _rotationController;
+    with SingleTickerProviderStateMixin {
   late final AnimationController _pulseController;
 
   @override
   void initState() {
     super.initState();
-    _rotationController = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 1000),
-    )..repeat();
-
     _pulseController = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 1500),
@@ -37,7 +31,6 @@ class _UtopiaLoadingOverlayState extends State<UtopiaLoadingOverlay>
 
   @override
   void dispose() {
-    _rotationController.dispose();
     _pulseController.dispose();
     super.dispose();
   }
@@ -90,15 +83,9 @@ class _UtopiaLoadingOverlayState extends State<UtopiaLoadingOverlay>
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    // ── Rotating Gradient Arc Spinner ──
-                    RotationTransition(
-                      turns: _rotationController,
-                      child: CustomPaint(
-                        size: const Size(36, 36),
-                        painter: _GradientSpinnerPainter(
-                          color: U.primary,
-                        ),
-                      ),
+                    M3ExpressiveShapeLoader(
+                      size: 44,
+                      color: U.primary,
                     ),
                     const SizedBox(height: 16),
 
@@ -125,37 +112,4 @@ class _UtopiaLoadingOverlayState extends State<UtopiaLoadingOverlay>
       ),
     );
   }
-}
-
-class _GradientSpinnerPainter extends CustomPainter {
-  final Color color;
-
-  _GradientSpinnerPainter({required this.color});
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final rect = Offset.zero & size;
-    final paint = Paint()
-      ..shader = SweepGradient(
-        colors: [
-          color.withValues(alpha: 0.0),
-          color,
-        ],
-        stops: const [0.0, 1.0],
-      ).createShader(rect)
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 3.0
-      ..strokeCap = StrokeCap.round;
-
-    canvas.drawArc(
-      rect.deflate(1.5),
-      -math.pi / 2,
-      math.pi * 1.7, // 306 degrees arc
-      false,
-      paint,
-    );
-  }
-
-  @override
-  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
 }

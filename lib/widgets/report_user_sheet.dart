@@ -4,6 +4,7 @@ import 'package:google_fonts/google_fonts.dart';
 
 import '../services/moderation_service.dart';
 import '../theme/m3_expressive_theme.dart';
+import 'm3_expressive_shape_loader.dart';
 import 'utopia_snackbar.dart';
 
 const List<String> kUserReportReasons = [
@@ -221,13 +222,10 @@ Future<bool?> showReportUserSheet(
                           ),
                         ),
                         child: submitting
-                            ? SizedBox(
-                                width: 18,
-                                height: 18,
-                                child: CircularProgressIndicator(
-                                  color: cs.onError,
-                                  strokeWidth: 2,
-                                ),
+                            ? M3ExpressiveShapeLoader(
+                                size: 18,
+                                showContainer: false,
+                                color: cs.onError,
                               )
                             : const Text('Submit report'),
                       ),

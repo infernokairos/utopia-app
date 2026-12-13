@@ -18,7 +18,7 @@ import '../widgets/app_motion.dart';
 import '../widgets/instagram_badge.dart';
 import '../widgets/link_graph_painter.dart';
 import '../widgets/social_badge.dart';
-import '../widgets/utopia_loader.dart';
+import '../widgets/m3_expressive_shape_loader.dart';
 import 'user_profile_screen.dart';
 
 /// Route builder with silky smooth crossfade transition for Graph View toggle
@@ -564,7 +564,7 @@ class _LinkGraphScreenState extends State<LinkGraphScreen>
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      const UtopiaLoader(),
+                      const M3ExpressiveShapeLoader(size: 52),
                       const SizedBox(height: 18),
                       Text(
                         'Generating campus link graph...',

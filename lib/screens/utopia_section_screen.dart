@@ -6,55 +6,26 @@ import 'package:package_info_plus/package_info_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../services/app_update_service.dart';
-import '../services/role_service.dart';
 import '../theme/m3_expressive_theme.dart';
-import '../widgets/app_motion.dart';
-import '../widgets/superuser_badge.dart';
+import '../widgets/m3_expressive_shape_loader.dart';
 import '../widgets/utopia_snackbar.dart';
-import 'admin_controls_screen.dart';
-import 'become_moderator_screen.dart';
-import 'developer_panel_screen.dart';
 
 class UtopiaSectionScreen extends StatefulWidget {
-  final bool initialIsSuperUser;
-  final AppUserRole initialRole;
-
-  const UtopiaSectionScreen({
-    super.key,
-    required this.initialIsSuperUser,
-    this.initialRole = AppUserRole.user,
-  });
+  const UtopiaSectionScreen({super.key});
 
   @override
   State<UtopiaSectionScreen> createState() => _UtopiaSectionScreenState();
 }
 
 class _UtopiaSectionScreenState extends State<UtopiaSectionScreen> {
-  late AppUserRole _role;
   String _appVersion = '';
   String _buildNumber = '';
   bool _checkingUpdate = false;
 
-  bool get _isSuperUser => _role == AppUserRole.superuser;
-  bool get _canAccessAdminControls =>
-      _role == AppUserRole.superuser || _role == AppUserRole.admin;
-
   @override
   void initState() {
     super.initState();
-    _role = widget.initialRole != AppUserRole.user
-        ? widget.initialRole
-        : (widget.initialIsSuperUser
-            ? AppUserRole.superuser
-            : AppUserRole.user);
-    _refreshRole();
     _loadAppVersion();
-  }
-
-  Future<void> _refreshRole() async {
-    final role = await RoleService().getCurrentRole(forceRefresh: true);
-    if (!mounted) return;
-    setState(() => _role = role);
   }
 
   Future<void> _loadAppVersion() async {
@@ -243,13 +214,10 @@ class _UtopiaSectionScreenState extends State<UtopiaSectionScreen> {
                               ? 'Current release'
                               : 'Current: v$_appVersion'),
                       trailing: _checkingUpdate
-                          ? SizedBox(
-                              width: 18,
-                              height: 18,
-                              child: CircularProgressIndicator(
-                                strokeWidth: 2,
-                                color: cs.primary,
-                              ),
+                          ? M3ExpressiveShapeLoader(
+                              size: 18,
+                              showContainer: false,
+                              color: cs.primary,
                             )
                           : null,
                       onTap: _checkUpdate,
@@ -266,76 +234,6 @@ class _UtopiaSectionScreenState extends State<UtopiaSectionScreen> {
                       subtitle: 'Privacy policy & terms of service',
                       onTap: _openPolicies,
                     ),
-                    _AboutSettingsTile(
-                      icon: Icons.verified_user_outlined,
-                      title: 'Become moderator',
-                      subtitle: 'Verify student status to upload Academics files',
-                      onTap: () async {
-                        await Navigator.push(
-                          context,
-                          buildForwardRoute(const BecomeModeratorScreen()),
-                        );
-                        _refreshRole();
-                      },
-                    ),
-                    if (_isSuperUser)
-                      _AboutSettingsTile(
-                        icon: Icons.admin_panel_settings_outlined,
-                        iconColor: cs.primary,
-                        title: 'Super controls',
-                        subtitle: 'Analytics, moderation & release config',
-                        trailing: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            const RoleBadge(
-                              role: AppUserRole.superuser,
-                              size: 15,
-                            ),
-                            const SizedBox(width: 8),
-                            Icon(
-                              Icons.chevron_right_rounded,
-                              size: 20,
-                              color: cs.onSurfaceVariant.withValues(alpha: 0.6),
-                            ),
-                          ],
-                        ),
-                        onTap: () async {
-                          await Navigator.push(
-                            context,
-                            buildForwardRoute(const DeveloperPanelScreen()),
-                          );
-                          _refreshRole();
-                        },
-                      ),
-                    if (_canAccessAdminControls)
-                      _AboutSettingsTile(
-                        icon: Icons.shield_outlined,
-                        iconColor: cs.onSurfaceVariant,
-                        title: 'Admin controls',
-                        subtitle: 'Verification, access & community moderation',
-                        trailing: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            const RoleBadge(
-                              role: AppUserRole.admin,
-                              size: 15,
-                            ),
-                            const SizedBox(width: 8),
-                            Icon(
-                              Icons.chevron_right_rounded,
-                              size: 20,
-                              color: cs.onSurfaceVariant.withValues(alpha: 0.6),
-                            ),
-                          ],
-                        ),
-                        onTap: () async {
-                          await Navigator.push(
-                            context,
-                            buildForwardRoute(const AdminControlsScreen()),
-                          );
-                          _refreshRole();
-                        },
-                      ),
                   ],
                 ),
                 const SizedBox(height: 22),

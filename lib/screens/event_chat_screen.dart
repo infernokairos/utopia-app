@@ -7,7 +7,7 @@ import '../main.dart';
 import '../models/event_model.dart';
 import '../services/event_service.dart';
 import '../widgets/chat_media_picker.dart';
-import '../widgets/utopia_loader.dart';
+import '../widgets/m3_expressive_shape_loader.dart';
 
 class EventChatScreen extends StatefulWidget {
   final EventModel event;
@@ -346,7 +346,7 @@ class _EventChatScreenState extends State<EventChatScreen> {
                         stream: EventService.instance.streamChat(widget.event.id!),
                         builder: (context, snapshot) {
                           if (snapshot.connectionState == ConnectionState.waiting && !snapshot.hasData) {
-                            return const Center(child: UtopiaLoader(scale: 0.7));
+                            return const Center(child: M3ExpressiveShapeLoader(size: 48));
                           }
 
                           final messages = snapshot.data ?? [];
@@ -676,13 +676,10 @@ class _EventChatScreenState extends State<EventChatScreen> {
                     ),
                     child: Center(
                       child: _isSending
-                          ? SizedBox(
-                              width: 18,
-                              height: 18,
-                              child: CircularProgressIndicator(
-                                color: U.getContrastColor(U.primary),
-                                strokeWidth: 2,
-                              ),
+                          ? M3ExpressiveShapeLoader(
+                              size: 18,
+                              showContainer: false,
+                              color: U.getContrastColor(U.primary),
                             )
                           : Icon(
                               Icons.send_rounded,

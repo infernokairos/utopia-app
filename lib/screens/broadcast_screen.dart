@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 
 import '../services/broadcast_service.dart';
+import '../widgets/m3_expressive_shape_loader.dart';
 import '../widgets/utopia_snackbar.dart';
 
 class BroadcastScreen extends StatefulWidget {
@@ -267,13 +268,10 @@ class _BroadcastScreenState extends State<BroadcastScreen> {
                       shape: const StadiumBorder(),
                     ),
                     child: _sending
-                        ? SizedBox(
-                            width: 20,
-                            height: 20,
-                            child: CircularProgressIndicator(
-                              strokeWidth: 2.2,
-                              color: cs.onPrimary,
-                            ),
+                        ? M3ExpressiveShapeLoader(
+                            size: 20,
+                            showContainer: false,
+                            color: cs.onPrimary,
                           )
                         : Text(
                             'Send to all students',

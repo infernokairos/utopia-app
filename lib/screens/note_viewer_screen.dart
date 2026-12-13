@@ -4,7 +4,7 @@ import 'dart:io';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
-import '../widgets/utopia_loader.dart';
+import '../widgets/m3_expressive_shape_loader.dart';
 import 'package:flutter_markdown/flutter_markdown.dart';
 import 'package:flutter_math_fork/flutter_math.dart';
 import 'package:google_fonts/google_fonts.dart';
@@ -1030,8 +1030,8 @@ class _NoteViewerScreenState extends State<NoteViewerScreen> {
             Divider(color: U.border, height: 1, thickness: 0.5),
             Expanded(
               child: _loading
-                  ? Center(
-                      child: const UtopiaLoader(scale: 0.5),
+                  ? const Center(
+                      child: M3ExpressiveShapeLoader(size: 44),
                     )
                   : RefreshIndicator(
                       color: U.primary,
@@ -1286,9 +1286,10 @@ class _ShareNoteSheetState extends State<_ShareNoteSheet> {
                         return Center(
                           child: Padding(
                             padding: const EdgeInsets.symmetric(vertical: 24),
-                            child: CircularProgressIndicator(
+                            child: M3ExpressiveShapeLoader(
+                              size: 32,
+                              showContainer: false,
                               color: U.primary,
-                              strokeWidth: 1.6,
                             ),
                           ),
                         );
@@ -3197,12 +3198,12 @@ class _FileBarState extends State<_FileBar> {
                   ),
                   const SizedBox(height: 2),
                   if (_downloading)
-                    LinearProgressIndicator(
-                      value: _progress > 0 ? _progress : null,
-                      backgroundColor: U.border,
-                      valueColor: AlwaysStoppedAnimation<Color>(color),
-                      minHeight: 2,
-                      borderRadius: BorderRadius.circular(2),
+                    Text(
+                      'Downloading...',
+                      style: GoogleFonts.outfit(
+                        color: color,
+                        fontSize: 11,
+                      ),
                     )
                   else
                     Text(
@@ -3216,15 +3217,20 @@ class _FileBarState extends State<_FileBar> {
               ),
             ),
             const SizedBox(width: 8),
-            Icon(
-              _downloading
-                  ? Icons.hourglass_empty_outlined
-                  : _cached
-                  ? Icons.check_circle_outline
-                  : Icons.download_outlined,
-              color: _cached ? color : U.dim,
-              size: 18,
-            ),
+            if (_downloading)
+              M3ExpressiveShapeLoader(
+                size: 18,
+                showContainer: false,
+                color: color,
+              )
+            else
+              Icon(
+                _cached
+                    ? Icons.check_circle_outline
+                    : Icons.download_outlined,
+                color: _cached ? color : U.dim,
+                size: 18,
+              ),
           ],
         ),
       ),
@@ -3296,13 +3302,10 @@ class _CachedImageState extends State<_CachedImage> {
           border: Border.all(color: U.border),
         ),
         child: Center(
-          child: SizedBox(
-            width: 20,
-            height: 20,
-            child: CircularProgressIndicator(
-              color: U.primary,
-              strokeWidth: 1.5,
-            ),
+          child: M3ExpressiveShapeLoader(
+            size: 28,
+            showContainer: false,
+            color: U.primary,
           ),
         ),
       );
@@ -3385,10 +3388,6 @@ class _CachedImageState extends State<_CachedImage> {
     ImageChunkEvent? loadingProgress,
   ) {
     if (loadingProgress == null) return child;
-    final progress = loadingProgress.expectedTotalBytes != null
-        ? loadingProgress.cumulativeBytesLoaded /
-              loadingProgress.expectedTotalBytes!
-        : null;
     return Container(
       height: 120,
       decoration: BoxDecoration(
@@ -3397,14 +3396,10 @@ class _CachedImageState extends State<_CachedImage> {
         border: Border.all(color: U.border),
       ),
       child: Center(
-        child: SizedBox(
-          width: 20,
-          height: 20,
-          child: CircularProgressIndicator(
-            value: progress,
-            color: U.primary,
-            strokeWidth: 1.5,
-          ),
+        child: M3ExpressiveShapeLoader(
+          size: 28,
+          showContainer: false,
+          color: U.primary,
         ),
       ),
     );

@@ -12,6 +12,7 @@ import 'package:google_sign_in/google_sign_in.dart';
 
 import '../services/platform_support.dart';
 import '../widgets/app_motion.dart';
+import '../widgets/m3_expressive_shape_loader.dart';
 
 typedef GoogleSignInHandler = Future<void> Function();
 typedef AdminSignInHandler = Future<void> Function(String email, String password);
@@ -586,13 +587,10 @@ class _GoogleSignInButton extends StatelessWidget {
                     key: const ValueKey<String>('loading'),
                     mainAxisAlignment: MainAxisAlignment.center,
                     children: [
-                      SizedBox(
-                        width: 18,
-                        height: 18,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 2,
-                          color: colorScheme.primary,
-                        ),
+                      M3ExpressiveShapeLoader(
+                        size: 18,
+                        showContainer: false,
+                        color: colorScheme.primary,
                       ),
                       const SizedBox(width: 12),
                       Flexible(
@@ -952,13 +950,10 @@ class _AdminLoginSheetState extends State<_AdminLoginSheet> {
                             padding: const EdgeInsets.symmetric(vertical: 14),
                           ),
                           child: _loading
-                              ? SizedBox(
-                                  width: 18,
-                                  height: 18,
-                                  child: CircularProgressIndicator(
-                                    color: cs.onPrimary,
-                                    strokeWidth: 2,
-                                  ),
+                              ? M3ExpressiveShapeLoader(
+                                  size: 18,
+                                  showContainer: false,
+                                  color: cs.onPrimary,
                                 )
                               : Text(
                                   'Sign in',

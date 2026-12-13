@@ -1,5 +1,5 @@
 import 'package:flutter/material.dart';
-import '../widgets/utopia_loader.dart';
+import '../widgets/m3_expressive_shape_loader.dart';
 import 'package:flutter_animate/flutter_animate.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:cached_network_image/cached_network_image.dart';
@@ -168,9 +168,9 @@ class _EventsScreenState extends State<EventsScreen> {
                         _buildCategories(),
                         const SizedBox(height: 32),
                         if (_isLoading)
-                          Padding(
-                            padding: const EdgeInsets.symmetric(vertical: 80),
-                            child: const Center(child: UtopiaLoader(scale: 0.7)),
+                          const Padding(
+                            padding: EdgeInsets.symmetric(vertical: 80),
+                            child: Center(child: M3ExpressiveShapeLoader(size: 48)),
                           )
                         else if (_searchQuery.isNotEmpty || _selectedCategory != 'All') ...[
                           _buildSectionTitle('Results'),

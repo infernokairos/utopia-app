@@ -1618,10 +1618,9 @@ class _AcademicShareSheetState extends State<AcademicShareSheet> {
                   else if (isSending)
                     const Padding(
                       padding: EdgeInsets.symmetric(horizontal: 12),
-                      child: SizedBox(
-                        width: 20,
-                        height: 20,
-                        child: CircularProgressIndicator(strokeWidth: 2),
+                      child: M3ExpressiveShapeLoader(
+                        size: 20,
+                        showContainer: false,
                       ),
                     )
                   else
@@ -1964,12 +1963,9 @@ class _AcademicShareSheetState extends State<AcademicShareSheet> {
                                         ),
                                       ),
                                       if (_sharingToCampus)
-                                        const SizedBox(
-                                          width: 20,
-                                          height: 20,
-                                          child: CircularProgressIndicator(
-                                            strokeWidth: 2,
-                                          ),
+                                        const M3ExpressiveShapeLoader(
+                                          size: 20,
+                                          showContainer: false,
                                         )
                                       else if (!_sharedToCampus)
                                         Icon(

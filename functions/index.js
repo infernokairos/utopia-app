@@ -1,9 +1,9 @@
 const crypto = require("crypto");
-const {setGlobalOptions} = require("firebase-functions");
-const {onRequest} = require("firebase-functions/v2/https");
-const {onDocumentCreated, onDocumentUpdated} = require("firebase-functions/v2/firestore");
-const {onSchedule} = require("firebase-functions/v2/scheduler");
-const {defineSecret} = require("firebase-functions/params");
+const { setGlobalOptions } = require("firebase-functions");
+const { onRequest } = require("firebase-functions/v2/https");
+const { onDocumentCreated, onDocumentUpdated } = require("firebase-functions/v2/firestore");
+const { onSchedule } = require("firebase-functions/v2/scheduler");
+const { defineSecret } = require("firebase-functions/params");
 const logger = require("firebase-functions/logger");
 const admin = require("firebase-admin");
 
@@ -79,10 +79,10 @@ async function sendPushToUser(recipientId, { title, body, data = {} }, category 
   const collapseTag = (isChat && stringifiedData.chatId)
     ? `chat_${stringifiedData.chatId}`
     : (stringifiedData.messageId ||
-       stringifiedData.waveId ||
-       stringifiedData.followDocId ||
-       stringifiedData.notificationId ||
-       (stringifiedData.type ? `${stringifiedData.type}` : "utopia_general"));
+      stringifiedData.waveId ||
+      stringifiedData.followDocId ||
+      stringifiedData.notificationId ||
+      (stringifiedData.type ? `${stringifiedData.type}` : "utopia_general"));
 
   const message = {
     tokens,
@@ -351,7 +351,7 @@ exports.onNotificationCreated = onDocumentCreated(
     // Determine notification category for user preference checks
     const category = type === "chat" ? "chat"
       : (type === "event" || type === "broadcast" || type === "certificate") ? "events"
-      : null;
+        : null;
 
     await sendPushToUser(
       recipientId,

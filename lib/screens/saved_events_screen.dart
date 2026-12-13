@@ -5,7 +5,7 @@ import '../main.dart';
 import '../models/event_model.dart';
 import '../services/event_service.dart';
 import '../widgets/event_card.dart';
-import '../widgets/utopia_loader.dart';
+import '../widgets/m3_expressive_shape_loader.dart';
 
 class SavedEventsScreen extends StatefulWidget {
   const SavedEventsScreen({super.key});
@@ -63,7 +63,7 @@ class _SavedEventsScreenState extends State<SavedEventsScreen> {
         ),
       ),
       body: _isLoading
-          ? const Center(child: UtopiaLoader(scale: 0.7))
+          ? const Center(child: M3ExpressiveShapeLoader(size: 48))
           : _savedEvents.isEmpty
               ? Center(
                   child: Padding(

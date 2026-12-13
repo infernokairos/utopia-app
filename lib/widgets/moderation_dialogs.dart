@@ -4,6 +4,7 @@ import 'package:google_fonts/google_fonts.dart';
 import 'package:intl/intl.dart';
 
 import '../services/moderation_service.dart';
+import 'm3_expressive_shape_loader.dart';
 import 'utopia_snackbar.dart';
 
 String formatModerationTimestamp(DateTime? dt) {
@@ -141,13 +142,10 @@ Future<bool> showCampusChatBanDialog(
                       }
                     },
               child: saving
-                  ? SizedBox(
-                      width: 16,
-                      height: 16,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 2,
-                        color: cs.onError,
-                      ),
+                  ? M3ExpressiveShapeLoader(
+                      size: 16,
+                      showContainer: false,
+                      color: cs.onError,
                     )
                   : const Text('Restrict'),
             ),

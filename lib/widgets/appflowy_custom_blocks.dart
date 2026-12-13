@@ -8,6 +8,7 @@ import 'package:open_filex/open_filex.dart';
 
 import '../main.dart';
 import '../services/file_cache_service.dart';
+import 'm3_expressive_shape_loader.dart';
 
 // ─────────────────────────────────────────────────────────────
 // Block Action & Reordering Controls Helper
@@ -1056,7 +1057,11 @@ class _CloudinaryFileBlockWidgetState extends State<CloudinaryFileBlockWidget> {
                       height: 180,
                       color: U.surface,
                       alignment: Alignment.center,
-                      child: CircularProgressIndicator(color: U.primary, strokeWidth: 2),
+                      child: M3ExpressiveShapeLoader(
+                        size: 36,
+                        showContainer: false,
+                        color: U.primary,
+                      ),
                     );
                   },
                   errorBuilder: (context, error, stackTrace) => Container(
@@ -1099,10 +1104,10 @@ class _CloudinaryFileBlockWidgetState extends State<CloudinaryFileBlockWidget> {
                     )
                   : null,
               trailing: _downloading
-                  ? SizedBox(
-                      width: 20,
-                      height: 20,
-                      child: CircularProgressIndicator(strokeWidth: 2, color: U.primary),
+                  ? M3ExpressiveShapeLoader(
+                      size: 20,
+                      showContainer: false,
+                      color: U.primary,
                     )
                   : IconButton(
                       icon: Icon(

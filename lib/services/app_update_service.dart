@@ -3,13 +3,16 @@ import 'package:flutter/foundation.dart' show kIsWeb;
 import 'dart:math' as math;
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_animate/flutter_animate.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:in_app_update/in_app_update.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 
-import '../main.dart';
+import '../theme/m3_expressive_theme.dart';
+import '../widgets/app_motion.dart';
 import '../widgets/utopia_snackbar.dart';
 
 /// Semantic version model that supports comparing versions like:
@@ -318,12 +321,11 @@ class AppUpdateService {
     }
   }
 
-  /// Show minimal, clean M3 update dialog without visual clutter or emojis
+  /// Show minimal Interceptor-inspired Material 3 update dialog.
   static Future<void> showUpdateDialog(
     BuildContext context,
     UtopiaUpdateInfo info,
   ) async {
-    // Clean emojis from title if present
     final cleanTitle = info.title
         .replaceAll(
           RegExp(
@@ -333,13 +335,27 @@ class AppUpdateService {
           '',
         )
         .trim();
-    final displayTitle =
+    final rawTitle =
         cleanTitle.isNotEmpty ? cleanTitle : 'Update available';
+    final displayTitle = rawTitle.toLowerCase() == 'update available'
+        ? 'update available'
+        : rawTitle;
+    final hasTrailingPunctuation = RegExp(r'[.!?]$').hasMatch(displayTitle);
+    final versionLabel = info.latestVersion.startsWith('v')
+        ? info.latestVersion
+        : 'v${info.latestVersion}';
 
     await showDialog(
       context: context,
       barrierDismissible: !info.isForced,
       builder: (dialogContext) {
+        final cs = Theme.of(dialogContext).colorScheme;
+        final accentColor = info.isForced ? cs.error : cs.primary;
+        final badgeBg =
+            info.isForced ? cs.errorContainer : cs.primaryContainer;
+        final badgeFg =
+            info.isForced ? cs.onErrorContainer : cs.onPrimaryContainer;
+
         return PopScope(
           canPop: !info.isForced,
           child: Dialog(
@@ -347,180 +363,213 @@ class AppUpdateService {
             elevation: 0,
             insetPadding:
                 const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
-            child: Container(
+            child: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 380),
-              decoration: BoxDecoration(
-                color: U.card,
-                borderRadius: BorderRadius.circular(20),
-                border: Border.all(
-                  color: U.border.withValues(alpha: 0.6),
-                  width: 1.0,
+              child: Container(
+                decoration: BoxDecoration(
+                  color: cs.surfaceContainerHigh,
+                  borderRadius: M3Shapes.extraLargeRadius,
                 ),
-                boxShadow: [
-                  BoxShadow(
-                    color: Colors.black.withValues(
-                      alpha: appThemeNotifier.value.isDark ? 0.35 : 0.08,
-                    ),
-                    blurRadius: 24,
-                    offset: const Offset(0, 8),
-                  ),
-                ],
-              ),
-              padding: const EdgeInsets.all(22),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  // Minimal Icon, Title & Version Header
-                  Row(
-                    crossAxisAlignment: CrossAxisAlignment.center,
-                    children: [
-                      Container(
-                        width: 38,
-                        height: 38,
-                        decoration: BoxDecoration(
-                          color: U.primary.withValues(alpha: 0.1),
-                          borderRadius: BorderRadius.circular(10),
+                padding: const EdgeInsets.fromLTRB(24, 24, 24, 22),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    // Top Row: Squircle icon + version / required pill
+                    Row(
+                      children: [
+                        Container(
+                          width: 44,
+                          height: 44,
+                          decoration: BoxDecoration(
+                            color: badgeBg,
+                            borderRadius: BorderRadius.circular(14),
+                          ),
+                          child: Icon(
+                            Icons.system_update_rounded,
+                            size: 20,
+                            color: badgeFg,
+                          ),
                         ),
-                        child: Icon(
-                          Icons.system_update_rounded,
-                          size: 18,
-                          color: U.primary,
-                        ),
-                      ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              displayTitle,
-                              style: GoogleFonts.outfit(
-                                color: U.text,
-                                fontSize: 16,
+                        const Spacer(),
+                        if (info.isForced) ...[
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 5,
+                            ),
+                            decoration: BoxDecoration(
+                              color: cs.error.withValues(alpha: 0.14),
+                              borderRadius: M3Shapes.fullRadius,
+                            ),
+                            child: Text(
+                              'Required',
+                              style: GoogleFonts.inter(
+                                color: cs.error,
+                                fontSize: 11.5,
                                 fontWeight: FontWeight.w600,
                               ),
                             ),
-                            const SizedBox(height: 2),
-                            Text(
-                              'Version ${info.latestVersion}',
-                              style: GoogleFonts.outfit(
-                                color: U.sub,
-                                fontSize: 12,
-                                fontWeight: FontWeight.w500,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                      if (info.isForced)
+                          ),
+                          const SizedBox(width: 6),
+                        ],
                         Container(
                           padding: const EdgeInsets.symmetric(
-                              horizontal: 7, vertical: 3),
+                            horizontal: 10,
+                            vertical: 5,
+                          ),
                           decoration: BoxDecoration(
-                            color: U.red.withValues(alpha: 0.1),
-                            borderRadius: BorderRadius.circular(6),
+                            color: cs.surfaceContainer,
+                            borderRadius: M3Shapes.fullRadius,
                           ),
                           child: Text(
-                            'Required',
-                            style: GoogleFonts.outfit(
-                              color: U.red,
-                              fontSize: 11,
+                            versionLabel,
+                            style: GoogleFonts.inter(
+                              color: cs.onSurfaceVariant,
+                              fontSize: 11.5,
                               fontWeight: FontWeight.w600,
+                              letterSpacing: -0.1,
                             ),
                           ),
                         ),
-                    ],
-                  ),
+                      ],
+                    ),
+                    const SizedBox(height: 18),
 
-                  // Message / Notes
-                  if (info.message.trim().isNotEmpty) ...[
-                    const SizedBox(height: 14),
-                    ConstrainedBox(
-                      constraints: const BoxConstraints(maxHeight: 140),
-                      child: SingleChildScrollView(
-                        physics: const BouncingScrollPhysics(),
-                        child: Text(
-                          info.message.trim(),
-                          style: GoogleFonts.plusJakartaSans(
-                            color: U.sub,
-                            fontSize: 13,
-                            height: 1.45,
+                    // Headline with Interceptor accent period
+                    Text.rich(
+                      TextSpan(
+                        text: displayTitle,
+                        style: GoogleFonts.inter(
+                          color: cs.onSurface,
+                          fontSize: 24,
+                          fontWeight: FontWeight.w700,
+                          letterSpacing: -0.8,
+                        ),
+                        children: [
+                          if (!hasTrailingPunctuation)
+                            TextSpan(
+                              text: '.',
+                              style: TextStyle(color: accentColor),
+                            ),
+                        ],
+                      ),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+
+                    if (info.message.trim().isNotEmpty) ...[
+                      const SizedBox(height: 8),
+                      ConstrainedBox(
+                        constraints: const BoxConstraints(maxHeight: 132),
+                        child: SingleChildScrollView(
+                          physics: const BouncingScrollPhysics(),
+                          child: Text(
+                            info.message.trim(),
+                            style: GoogleFonts.inter(
+                              color: cs.onSurfaceVariant,
+                              fontSize: 13.5,
+                              height: 1.5,
+                            ),
                           ),
                         ),
                       ),
+                    ],
+
+                    const SizedBox(height: 22),
+
+                    // Action Buttons
+                    Row(
+                      children: [
+                        if (!info.isForced) ...[
+                          Expanded(
+                            child: FilledButton.tonal(
+                              style: FilledButton.styleFrom(
+                                backgroundColor: cs.surfaceContainerHighest,
+                                foregroundColor: cs.onSurface,
+                                elevation: 0,
+                                padding:
+                                    const EdgeInsets.symmetric(vertical: 14),
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(14),
+                                ),
+                              ),
+                              onPressed: () async {
+                                HapticFeedback.selectionClick();
+                                final prefs =
+                                    await SharedPreferences.getInstance();
+                                await prefs.setString(
+                                  _keyDismissedVersion,
+                                  info.latestVersion,
+                                );
+                                await prefs.setInt(
+                                  _keyDismissedTime,
+                                  DateTime.now().millisecondsSinceEpoch,
+                                );
+                                if (dialogContext.mounted) {
+                                  Navigator.pop(dialogContext);
+                                }
+                              },
+                              child: Text(
+                                'Later',
+                                style: GoogleFonts.inter(
+                                  fontSize: 14,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                        ],
+                        Expanded(
+                          child: FilledButton.icon(
+                            style: FilledButton.styleFrom(
+                              backgroundColor: accentColor,
+                              foregroundColor:
+                                  info.isForced ? cs.onError : cs.onPrimary,
+                              elevation: 0,
+                              padding:
+                                  const EdgeInsets.symmetric(vertical: 14),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(14),
+                              ),
+                            ),
+                            onPressed: () {
+                              HapticFeedback.lightImpact();
+                              openStore(customUrl: info.storeUrl);
+                              if (!info.isForced && dialogContext.mounted) {
+                                Navigator.pop(dialogContext);
+                              }
+                            },
+                            icon: const Icon(
+                              Icons.arrow_outward_rounded,
+                              size: 17,
+                            ),
+                            label: Text(
+                              info.isForced ? 'Update now' : 'Update',
+                              style: GoogleFonts.inter(
+                                fontSize: 14,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
                   ],
-
-                  const SizedBox(height: 20),
-
-                  // Minimal Action Buttons
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.end,
-                    children: [
-                      if (!info.isForced) ...[
-                        TextButton(
-                          style: TextButton.styleFrom(
-                            foregroundColor: U.dim,
-                            padding: const EdgeInsets.symmetric(
-                                horizontal: 14, vertical: 10),
-                          ),
-                          onPressed: () async {
-                            final prefs =
-                                await SharedPreferences.getInstance();
-                            await prefs.setString(
-                              _keyDismissedVersion,
-                              info.latestVersion,
-                            );
-                            await prefs.setInt(
-                              _keyDismissedTime,
-                              DateTime.now().millisecondsSinceEpoch,
-                            );
-                            if (dialogContext.mounted) {
-                              Navigator.pop(dialogContext);
-                            }
-                          },
-                          child: Text(
-                            'Later',
-                            style: GoogleFonts.outfit(
-                              fontWeight: FontWeight.w500,
-                              fontSize: 13,
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                      ],
-                      FilledButton(
-                        style: FilledButton.styleFrom(
-                          backgroundColor:
-                              info.isForced ? U.red : U.primary,
-                          foregroundColor: info.isForced
-                              ? U.colorScheme.onError
-                              : U.colorScheme.onPrimary,
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 18, vertical: 10),
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(10),
-                          ),
-                        ),
-                        onPressed: () {
-                          openStore(customUrl: info.storeUrl);
-                          if (!info.isForced && dialogContext.mounted) {
-                            Navigator.pop(dialogContext);
-                          }
-                        },
-                        child: Text(
-                          'Update',
-                          style: GoogleFonts.outfit(
-                            fontWeight: FontWeight.w600,
-                            fontSize: 13,
-                          ),
-                        ),
-                      ),
-                    ],
+                ),
+              )
+                  .animate()
+                  .fadeIn(
+                    duration: 200.ms,
+                    curve: M3Motion.emphasizedDecelerate,
+                  )
+                  .scale(
+                    begin: const Offset(0.96, 0.96),
+                    end: const Offset(1.0, 1.0),
+                    duration: 240.ms,
+                    curve: M3Motion.emphasizedDecelerate,
                   ),
-                ],
-              ),
             ),
           ),
         );

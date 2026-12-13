@@ -9,7 +9,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../main.dart';
 import '../widgets/utopia_snackbar.dart';
 import '../models/class_model.dart';
-import '../widgets/utopia_loader.dart';
+import '../widgets/m3_expressive_shape_loader.dart';
 import '../services/class_service.dart';
 import '../services/supabase_global_service.dart';
 import 'class_detail_screen.dart';
@@ -261,7 +261,7 @@ class _LibraryHomeScreenState extends State<LibraryHomeScreen> {
             const SizedBox(height: 16),
             Expanded(
               child: _isLoading && _classes.isEmpty
-                  ? const Center(child: UtopiaLoader(scale: 0.7))
+                  ? const Center(child: M3ExpressiveShapeLoader(size: 48))
                   : RefreshIndicator(
                       color: U.primary,
                       backgroundColor: U.surface,
@@ -874,7 +874,11 @@ class _LibraryHomeScreenState extends State<LibraryHomeScreen> {
                     height: 50,
                     child: isCreating
                         ? Center(
-                            child: CircularProgressIndicator(color: U.primary),
+                            child: M3ExpressiveShapeLoader(
+                              size: 28,
+                              showContainer: false,
+                              color: U.primary,
+                            ),
                           )
                         : FilledButton(
                             onPressed: () async {
@@ -1013,7 +1017,11 @@ class _LibraryHomeScreenState extends State<LibraryHomeScreen> {
                     height: 50,
                     child: isJoining
                         ? Center(
-                            child: CircularProgressIndicator(color: U.primary),
+                            child: M3ExpressiveShapeLoader(
+                              size: 28,
+                              showContainer: false,
+                              color: U.primary,
+                            ),
                           )
                         : FilledButton(
                             onPressed: () async {

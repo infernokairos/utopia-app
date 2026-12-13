@@ -8,6 +8,8 @@ import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:http/http.dart' as http;
 
+import 'm3_expressive_shape_loader.dart';
+
 enum MediaPickerTab { gifs, stickers }
 
 class _GifMediaItem {
@@ -615,16 +617,12 @@ class _ChatMediaPickerSheetState extends State<ChatMediaPickerSheet> {
         ),
         if (_loadingGifs)
           Positioned(
-            top: 0,
-            left: 16,
-            right: 16,
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(99),
-              child: LinearProgressIndicator(
-                minHeight: 2.5,
-                backgroundColor: Colors.transparent,
-                color: cs.primary,
-              ),
+            top: 8,
+            right: 20,
+            child: M3ExpressiveShapeLoader(
+              size: 18,
+              showContainer: false,
+              color: cs.primary,
             ),
           ),
       ],
@@ -632,40 +630,10 @@ class _ChatMediaPickerSheetState extends State<ChatMediaPickerSheet> {
   }
 
   Widget _buildMasonrySkeleton(ColorScheme cs) {
-    const leftRatios = [1.35, 0.88, 1.45, 1.0];
-    const rightRatios = [0.92, 1.42, 0.95, 1.3];
-
-    Widget buildCol(List<double> ratios) {
-      return Expanded(
-        child: Column(
-          children: [
-            for (var i = 0; i < ratios.length; i++) ...[
-              if (i > 0) const SizedBox(height: 8),
-              AspectRatio(
-                aspectRatio: ratios[i],
-                child: Container(
-                  decoration: BoxDecoration(
-                    color: cs.surfaceContainerHigh,
-                    borderRadius: BorderRadius.circular(14),
-                  ),
-                ),
-              ),
-            ],
-          ],
-        ),
-      );
-    }
-
-    return SingleChildScrollView(
-      physics: const NeverScrollableScrollPhysics(),
-      padding: const EdgeInsets.fromLTRB(16, 2, 16, 16),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          buildCol(leftRatios),
-          const SizedBox(width: 8),
-          buildCol(rightRatios),
-        ],
+    return Center(
+      child: M3ExpressiveShapeLoader(
+        size: 44,
+        color: cs.primary,
       ),
     );
   }
@@ -702,20 +670,10 @@ class _ChatMediaPickerSheetState extends State<ChatMediaPickerSheet> {
 
   Widget _buildStickerGrid(ColorScheme cs) {
     if (_loadingStickers && _stickerResults.isEmpty) {
-      return GridView.builder(
-        padding: const EdgeInsets.fromLTRB(16, 2, 16, 16),
-        physics: const NeverScrollableScrollPhysics(),
-        gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-          crossAxisCount: 3,
-          crossAxisSpacing: 10,
-          mainAxisSpacing: 10,
-        ),
-        itemCount: 9,
-        itemBuilder: (context, index) => Container(
-          decoration: BoxDecoration(
-            color: cs.surfaceContainerHigh,
-            borderRadius: BorderRadius.circular(16),
-          ),
+      return Center(
+        child: M3ExpressiveShapeLoader(
+          size: 44,
+          color: cs.primary,
         ),
       );
     }
@@ -786,16 +744,12 @@ class _ChatMediaPickerSheetState extends State<ChatMediaPickerSheet> {
         ),
         if (_loadingStickers)
           Positioned(
-            top: 0,
-            left: 16,
-            right: 16,
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(99),
-              child: LinearProgressIndicator(
-                minHeight: 2.5,
-                backgroundColor: Colors.transparent,
-                color: cs.primary,
-              ),
+            top: 8,
+            right: 20,
+            child: M3ExpressiveShapeLoader(
+              size: 18,
+              showContainer: false,
+              color: cs.primary,
             ),
           ),
       ],

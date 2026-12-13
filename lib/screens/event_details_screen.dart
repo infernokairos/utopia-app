@@ -10,7 +10,7 @@ import '../main.dart';
 import '../models/event_model.dart';
 import '../services/event_service.dart';
 import '../services/role_service.dart';
-import '../widgets/utopia_loader.dart';
+import '../widgets/m3_expressive_shape_loader.dart';
 import '../widgets/utopia_snackbar.dart';
 import '../widgets/aditya_logo_circle.dart';
 import 'event_chat_screen.dart';
@@ -341,7 +341,13 @@ class _EventDetailsScreenState extends State<EventDetailsScreen> {
                                 end: Alignment.bottomRight,
                               ),
                             ),
-                            child: Center(child: CircularProgressIndicator(color: Colors.white.withValues(alpha: 0.5), strokeWidth: 2)),
+                            child: Center(
+                              child: M3ExpressiveShapeLoader(
+                                size: 32,
+                                showContainer: false,
+                                color: Colors.white.withValues(alpha: 0.7),
+                              ),
+                            ),
                           ),
                           errorWidget: (_, __, ___) => _buildDefaultBanner(),
                         ),
@@ -357,7 +363,13 @@ class _EventDetailsScreenState extends State<EventDetailsScreen> {
                               end: Alignment.bottomRight,
                             ),
                           ),
-                          child: Center(child: CircularProgressIndicator(color: Colors.white.withValues(alpha: 0.5), strokeWidth: 2)),
+                          child: Center(
+                            child: M3ExpressiveShapeLoader(
+                              size: 32,
+                              showContainer: false,
+                              color: Colors.white.withValues(alpha: 0.7),
+                            ),
+                          ),
                         ),
                         errorWidget: (_, __, ___) => _buildDefaultBanner(),
                       )
@@ -635,7 +647,7 @@ class _EventDetailsScreenState extends State<EventDetailsScreen> {
     showDialog(
       context: context,
       barrierDismissible: false,
-      builder: (context) => const Center(child: UtopiaLoader(scale: 0.7)),
+      builder: (context) => const Center(child: M3ExpressiveShapeLoader(size: 48)),
     );
 
     try {
@@ -946,7 +958,11 @@ class _EventDetailsScreenState extends State<EventDetailsScreen> {
             disabledBackgroundColor: U.dim.withValues(alpha: 0.3),
           ),
           child: _isRegistering
-              ? SizedBox(height: 20, width: 20, child: CircularProgressIndicator(color: U.bg, strokeWidth: 2))
+              ? M3ExpressiveShapeLoader(
+                  size: 20,
+                  showContainer: false,
+                  color: U.bg,
+                )
               : Text(
                   _isRegistered
                       ? 'Cancel Registration'
@@ -989,7 +1005,13 @@ class FullScreenImageScreen extends StatelessWidget {
             child: CachedNetworkImage(
               imageUrl: imageUrl.trim().replaceFirst('http://', 'https://'),
               fit: BoxFit.contain,
-              placeholder: (_, __) => const CircularProgressIndicator(color: Colors.white),
+              placeholder: (_, __) => const Center(
+                child: M3ExpressiveShapeLoader(
+                  size: 36,
+                  showContainer: false,
+                  color: Colors.white,
+                ),
+              ),
               errorWidget: (_, __, ___) => const Icon(Icons.error, color: Colors.white),
             ),
           ),

@@ -3,6 +3,7 @@ import 'package:google_fonts/google_fonts.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import '../main.dart';
 import '../services/class_service.dart';
+import '../widgets/m3_expressive_shape_loader.dart';
 
 class JoinClassScreen extends StatefulWidget {
   final String classCode;
@@ -222,13 +223,10 @@ class _JoinClassScreenState extends State<JoinClassScreen>
                   child: FilledButton.icon(
                     onPressed: _joining ? null : _joinClass,
                     icon: _joining
-                        ? SizedBox(
-                            width: 18,
-                            height: 18,
-                            child: CircularProgressIndicator(
-                              strokeWidth: 2,
-                              color: U.bg,
-                            ),
+                        ? M3ExpressiveShapeLoader(
+                            size: 18,
+                            showContainer: false,
+                            color: U.bg,
                           )
                         : const Icon(Icons.login_rounded, size: 18),
                     label: Text(

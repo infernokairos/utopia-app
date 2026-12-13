@@ -9,6 +9,7 @@ import '../services/moderation_service.dart';
 import '../services/moderator_verification_service.dart';
 import '../services/role_service.dart';
 import '../theme/m3_expressive_theme.dart';
+import '../widgets/m3_expressive_shape_loader.dart';
 import '../widgets/superuser_badge.dart';
 import '../widgets/utopia_snackbar.dart';
 
@@ -356,7 +357,10 @@ class _UserModerationScreenState extends State<UserModerationScreen> {
                 Expanded(
                   child: _loading
                       ? Center(
-                          child: CircularProgressIndicator(color: cs.primary),
+                          child: M3ExpressiveShapeLoader(
+                            size: 48,
+                            color: cs.primary,
+                          ),
                         )
                       : filtered.isEmpty
                           ? Center(
@@ -1249,14 +1253,10 @@ class _UserModerationEditorSheetState
                 child: FilledButton.icon(
                   onPressed: _saving ? null : _save,
                   icon: _saving
-                      ? SizedBox(
-                          width: 18,
-                          height: 18,
-                          child: CircularProgressIndicator(
-                            strokeWidth: 2,
-                            color:
-                                isRestricting ? cs.onError : cs.onPrimary,
-                          ),
+                      ? M3ExpressiveShapeLoader(
+                          size: 18,
+                          showContainer: false,
+                          color: isRestricting ? cs.onError : cs.onPrimary,
                         )
                       : const Icon(Icons.shield_outlined, size: 18),
                   label: Text(

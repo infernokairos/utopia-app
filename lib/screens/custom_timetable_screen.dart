@@ -4,7 +4,7 @@ import 'package:google_fonts/google_fonts.dart';
 import '../main.dart';
 import '../models/user_timetable.dart';
 import '../services/user_timetable_service.dart';
-import '../widgets/utopia_loader.dart';
+import '../widgets/m3_expressive_shape_loader.dart';
 import '../widgets/utopia_snackbar.dart';
 
 class CustomTimetableScreen extends StatefulWidget {
@@ -920,7 +920,7 @@ class _CustomTimetableScreenState extends State<CustomTimetableScreen>
         ),
       ),
       body: _loading
-          ? const Center(child: UtopiaLoader(scale: 0.7))
+          ? const Center(child: M3ExpressiveShapeLoader(size: 48))
           : TabBarView(
               controller: _tabController,
               children: _dayKeys.map(_buildDayEditor).toList(),
@@ -940,13 +940,10 @@ class _CustomTimetableScreenState extends State<CustomTimetableScreen>
               ),
               onPressed: _saving || _loading ? null : _saveTimetable,
               child: _saving
-                  ? SizedBox(
-                      width: 20,
-                      height: 20,
-                      child: CircularProgressIndicator(
-                        color: U.bg,
-                        strokeWidth: 2,
-                      ),
+                  ? M3ExpressiveShapeLoader(
+                      size: 20,
+                      showContainer: false,
+                      color: U.bg,
                     )
                   : Text(
                       'Save Timetable',

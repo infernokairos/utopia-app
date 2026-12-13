@@ -5,6 +5,7 @@ import 'package:google_fonts/google_fonts.dart';
 import '../main.dart';
 import '../services/search_service.dart';
 import '../widgets/app_motion.dart';
+import '../widgets/m3_expressive_shape_loader.dart';
 import 'note_viewer_screen.dart';
 
 class SearchScreen extends StatefulWidget {
@@ -117,13 +118,8 @@ class _SearchScreenState extends State<SearchScreen> {
             const SizedBox(height: 16),
             Expanded(
               child: _searching
-                  ? ListView(
-                      padding: const EdgeInsets.symmetric(horizontal: 16),
-                      children: const [
-                        SkeletonBox(height: 82, margin: EdgeInsets.only(bottom: 10)),
-                        SkeletonBox(height: 82, margin: EdgeInsets.only(bottom: 10)),
-                        SkeletonBox(height: 82, margin: EdgeInsets.only(bottom: 10)),
-                      ],
+                  ? const Center(
+                      child: M3ExpressiveShapeLoader(size: 48),
                     )
                   : !_hasSearched
                       ? Center(child: Column(

@@ -1,8 +1,6 @@
 import 'dart:math';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import '../main.dart';
-import '../theme/m3_expressive_theme.dart';
 
 /// Material 3 Expressive Spring Motion Tokens
 class M3Motion {
@@ -193,72 +191,4 @@ Route<T> buildContainerRoute<T>(Widget page) {
       );
     },
   );
-}
-
-/// Shimmer skeleton loader with Material 3 shape support
-class SkeletonBox extends StatefulWidget {
-  const SkeletonBox({
-    super.key,
-    required this.height,
-    this.width,
-    this.radius = M3Shapes.large,
-    this.margin,
-  });
-
-  final double height;
-  final double? width;
-  final double radius;
-  final EdgeInsetsGeometry? margin;
-
-  @override
-  State<SkeletonBox> createState() => _SkeletonBoxState();
-}
-
-class _SkeletonBoxState extends State<SkeletonBox>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _controller;
-
-  @override
-  void initState() {
-    super.initState();
-    _controller = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 1400),
-    )..repeat(reverse: true);
-  }
-
-  @override
-  void dispose() {
-    _controller.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final base = U.surfaceContainer;
-    final highlight = U.surfaceContainerHighest;
-    return AnimatedBuilder(
-      animation: _controller,
-      builder: (context, child) {
-        final t = Curves.easeInOut.transform(_controller.value);
-        return Container(
-          width: widget.width,
-          height: widget.height,
-          margin: widget.margin,
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(widget.radius),
-            gradient: LinearGradient(
-              colors: [
-                Color.lerp(base, highlight, t * 0.6)!,
-                Color.lerp(highlight, base, t * 0.6)!,
-                Color.lerp(base, highlight, t * 0.6)!,
-              ],
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
-            ),
-          ),
-        );
-      },
-    );
-  }
 }

@@ -2,7 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import '../widgets/utopia_loader.dart';
+import '../widgets/m3_expressive_shape_loader.dart';
 import 'package:google_fonts/google_fonts.dart';
 
 import '../main.dart';
@@ -146,10 +146,9 @@ class _TotalAttendanceScreenState extends State<TotalAttendanceScreen> {
           if (_refreshing)
             const Padding(
               padding: EdgeInsets.only(right: 20),
-              child: SizedBox(
-                width: 20,
-                height: 20,
-                child: const UtopiaLoader(scale: 0.6),
+              child: const M3ExpressiveShapeLoader(
+                size: 20,
+                showContainer: false,
               ),
             )
           else

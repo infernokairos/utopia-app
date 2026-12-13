@@ -33,6 +33,7 @@ import 'services/role_service.dart';
 import 'screens/academic_resource_detail_screen.dart';
 import 'screens/event_details_screen.dart';
 import 'services/academics_service.dart';
+import 'widgets/m3_expressive_shape_loader.dart';
 import 'services/event_service.dart';
 import 'theme/m3_expressive_theme.dart';
 import 'widgets/app_motion.dart';
@@ -810,13 +811,9 @@ class AppLoadingOverlay extends StatelessWidget {
                       child: Column(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          SizedBox(
-                            width: 32,
-                            height: 32,
-                            child: CircularProgressIndicator(
-                              strokeWidth: 3,
-                              color: U.primary,
-                            ),
+                          M3ExpressiveShapeLoader(
+                            size: 44,
+                            color: U.primary,
                           ),
                           const SizedBox(height: 16),
                           Text(
