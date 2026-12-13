@@ -18,6 +18,7 @@ import '../widgets/m3_expressive_shape_loader.dart';
 import '../models/user_timetable.dart';
 import '../services/user_timetable_service.dart';
 import '../theme/m3_expressive_theme.dart';
+import '../widgets/desktop_shell_scope.dart';
 import 'total_attendance_screen.dart';
 import 'attendance_what_if_tab.dart';
 
@@ -2310,19 +2311,24 @@ class _AttendanceScreenState extends State<AttendanceScreen>
     _maybePromptUiStyleChoice();
     final cs = Theme.of(context).colorScheme;
     final showLoadedActions = _state == _AttendanceViewState.loaded;
+    final canPop = Navigator.canPop(context);
+    final isDesktop = isDesktopLayout(context);
     return Scaffold(
       backgroundColor: _isClassicUi ? U.bg : cs.surfaceContainerLowest,
       appBar: AppBar(
         backgroundColor: _isClassicUi ? U.bg : cs.surfaceContainerLowest,
         elevation: 0,
         scrolledUnderElevation: 0,
-        titleSpacing: 0,
-        leading: IconButton(
-          icon: _isClassicUi
-              ? Icon(Icons.arrow_back_ios_new_rounded, color: U.text, size: 20)
-              : Icon(Icons.arrow_back_rounded, color: cs.onSurface),
-          onPressed: () => Navigator.pop(context),
-        ),
+        automaticallyImplyLeading: false,
+        titleSpacing: canPop ? 0 : (isDesktop ? 28 : 20),
+        leading: canPop
+            ? IconButton(
+                icon: _isClassicUi
+                    ? Icon(Icons.arrow_back_ios_new_rounded, color: U.text, size: 20)
+                    : Icon(Icons.arrow_back_rounded, color: cs.onSurface),
+                onPressed: () => Navigator.pop(context),
+              )
+            : null,
         title: _isClassicUi
             ? Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -2634,6 +2640,65 @@ class _AttendanceScreenState extends State<AttendanceScreen>
 
   Widget _buildLoadedState() {
     final cs = Theme.of(context).colorScheme;
+    final isDesktop = isDesktopLayout(context);
+
+    final tabContent = AnimatedSwitcher(
+      duration: Duration(milliseconds: _isClassicUi ? 240 : 220),
+      child: () {
+        switch (_currentTabIndex) {
+          case 1:
+            return AttendanceWhatIfTab(
+              key: const ValueKey('attendance_what_if_tab'),
+              attendanceData: _attendanceData,
+              targetPercentage: _targetPercentage,
+              isColoredMode: _isColoredMode,
+              isClassicUi: _isClassicUi,
+              onTargetChanged: (newTarget) => _setTarget(newTarget),
+              onRefresh: _refresh,
+            );
+          case 2:
+            return _buildInsightsTab();
+          case 0:
+          default:
+            return _buildOverviewTab();
+        }
+      }(),
+    );
+
+    if (isDesktop) {
+      return Scaffold(
+        backgroundColor:
+            _isClassicUi ? Colors.transparent : cs.surfaceContainerLowest,
+        body: Column(
+          children: [
+            Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 1080),
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(28, 4, 28, 8),
+                  child: Row(
+                    children: [
+                      _buildDesktopTabStrip(cs),
+                      const Spacer(),
+                      _buildTopSyncBar(),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+            Expanded(
+              child: Center(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 1080),
+                  child: tabContent,
+                ),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
     return Scaffold(
       backgroundColor:
           _isClassicUi ? Colors.transparent : cs.surfaceContainerLowest,
@@ -2641,33 +2706,60 @@ class _AttendanceScreenState extends State<AttendanceScreen>
       body: Column(
         children: [
           _buildTopSyncBar(),
-          Expanded(
-            child: AnimatedSwitcher(
-              duration: Duration(milliseconds: _isClassicUi ? 240 : 220),
-              child: () {
-                switch (_currentTabIndex) {
-                  case 1:
-                    return AttendanceWhatIfTab(
-                      key: const ValueKey('attendance_what_if_tab'),
-                      attendanceData: _attendanceData,
-                      targetPercentage: _targetPercentage,
-                      isColoredMode: _isColoredMode,
-                      isClassicUi: _isClassicUi,
-                      onTargetChanged: (newTarget) => _setTarget(newTarget),
-                      onRefresh: _refresh,
-                    );
-                  case 2:
-                    return _buildInsightsTab();
-                  case 0:
-                  default:
-                    return _buildOverviewTab();
-                }
-              }(),
-            ),
-          ),
+          Expanded(child: tabContent),
         ],
       ),
       bottomNavigationBar: _buildBottomNavBar(),
+    );
+  }
+
+  Widget _buildDesktopTabStrip(ColorScheme cs) {
+    const tabs = ['Overview', 'What-If', 'Insights'];
+    return Container(
+      padding: const EdgeInsets.all(4),
+      decoration: BoxDecoration(
+        color: cs.surfaceContainer,
+        borderRadius: M3Shapes.fullRadius,
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          for (var i = 0; i < tabs.length; i++)
+            GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: () {
+                HapticFeedback.selectionClick();
+                if (_currentTabIndex != i) {
+                  setState(() => _currentTabIndex = i);
+                }
+              },
+              child: AnimatedContainer(
+                duration: const Duration(milliseconds: 180),
+                curve: Curves.easeOutCubic,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 18,
+                  vertical: 7,
+                ),
+                decoration: BoxDecoration(
+                  color: _currentTabIndex == i ? cs.primary : Colors.transparent,
+                  borderRadius: M3Shapes.fullRadius,
+                ),
+                child: Text(
+                  tabs[i],
+                  style: GoogleFonts.inter(
+                    fontSize: 13,
+                    fontWeight: _currentTabIndex == i
+                        ? FontWeight.w600
+                        : FontWeight.w500,
+                    color: _currentTabIndex == i
+                        ? cs.onPrimary
+                        : cs.onSurfaceVariant,
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
     );
   }
 

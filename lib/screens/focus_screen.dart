@@ -16,6 +16,7 @@ import '../services/notification_service.dart';
 import '../services/secure_storage_service.dart';
 import '../services/uni_chat_service.dart';
 import '../widgets/app_motion.dart';
+import '../widgets/desktop_shell_scope.dart';
 import '../widgets/utopia_snackbar.dart';
 import 'academics_screen.dart';
 import 'attendance_screen.dart';
@@ -351,6 +352,16 @@ class _FocusScreenState extends State<FocusScreen> {
         _attendancePct != null &&
         _attendancePct! > 0;
 
+    final isDesktop = isDesktopLayout(context);
+    if (isDesktop) {
+      return _buildDesktopHome(
+        context: context,
+        colorScheme: colorScheme,
+        showAttendanceCard: showAttendanceCard,
+        hasAttendancePct: hasAttendancePct,
+      );
+    }
+
     return Scaffold(
       backgroundColor: colorScheme.surfaceContainerLowest,
       body: SafeArea(
@@ -524,6 +535,387 @@ class _FocusScreenState extends State<FocusScreen> {
           ),
         ),
       ),
+    );
+  }
+
+  Widget _buildDesktopHome({
+    required BuildContext context,
+    required ColorScheme colorScheme,
+    required bool showAttendanceCard,
+    required bool hasAttendancePct,
+  }) {
+    final desktopScope = DesktopShellScope.maybeOf(context);
+    final screenWidth = MediaQuery.sizeOf(context).width;
+    final exploreCrossAxisCount = screenWidth >= 1220 ? 4 : 3;
+
+    void navigateOrPush(DesktopTab tab, WidgetBuilder builder) {
+      if (desktopScope != null) {
+        desktopScope.onSelectTab(tab);
+      } else {
+        Navigator.push(context, MaterialPageRoute(builder: builder));
+      }
+    }
+
+    return Scaffold(
+      backgroundColor: colorScheme.surfaceContainerLowest,
+      body: SafeArea(
+        bottom: false,
+        child: ListView(
+          physics: const BouncingScrollPhysics(),
+          padding: const EdgeInsets.fromLTRB(36, 28, 36, 40),
+          children: [
+            Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 1120),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    // ── Desktop Header ──
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.center,
+                      children: [
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              ValueListenableBuilder<bool>(
+                                valueListenable: FocusScreen.hideTitleForHandoff,
+                                builder: (context, hideTitle, child) {
+                                  return Opacity(
+                                    opacity: hideTitle ? 0.0 : 1.0,
+                                    child: child,
+                                  );
+                                },
+                                child: Text.rich(
+                                  key: FocusScreen.titleKey,
+                                  TextSpan(
+                                    text: 'utopia',
+                                    style: GoogleFonts.inter(
+                                      fontSize: 34,
+                                      fontWeight: FontWeight.w700,
+                                      letterSpacing: -1.2,
+                                      color: colorScheme.onSurface,
+                                    ),
+                                    children: [
+                                      TextSpan(
+                                        text: '.',
+                                        style: TextStyle(
+                                          color: colorScheme.primary,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                  maxLines: 1,
+                                ),
+                              ),
+                              const SizedBox(height: 4),
+                              Text(
+                                _universityName.isNotEmpty
+                                    ? _universityName
+                                    : 'Campus workspace',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: GoogleFonts.inter(
+                                  fontSize: 13.5,
+                                  fontWeight: FontWeight.w500,
+                                  color: colorScheme.onSurfaceVariant,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(width: 16),
+                        Material(
+                          color: Colors.transparent,
+                          child: InkWell(
+                            onTap: () async {
+                              if (desktopScope != null) {
+                                desktopScope.onSelectTab(
+                                  DesktopTab.notifications,
+                                );
+                              } else {
+                                await Navigator.push(
+                                  context,
+                                  MaterialPageRoute(
+                                    builder: (_) =>
+                                        const EventNotificationsScreen(),
+                                  ),
+                                );
+                                _loadNotificationCount();
+                              }
+                            },
+                            borderRadius: BorderRadius.circular(999),
+                            child: Ink(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 16,
+                                vertical: 10,
+                              ),
+                              decoration: BoxDecoration(
+                                color: colorScheme.surfaceContainer,
+                                borderRadius: BorderRadius.circular(999),
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(
+                                    Icons.notifications_none_rounded,
+                                    size: 19,
+                                    color: _notificationCount > 0
+                                        ? colorScheme.primary
+                                        : colorScheme.onSurfaceVariant,
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Text(
+                                    _notificationCount > 0
+                                        ? 'Notifications ($_notificationCount)'
+                                        : 'Notifications',
+                                    style: GoogleFonts.inter(
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.w600,
+                                      color: colorScheme.onSurface,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 28),
+
+                    // ── Primary Hero Card ──
+                    if (showAttendanceCard)
+                      _PrimaryBannerCard(
+                        icon: Icons.donut_large_rounded,
+                        title: 'Attendance',
+                        subtitle: _attendanceSubtitle,
+                        trailingValue: hasAttendancePct
+                            ? '${_attendancePct!.toStringAsFixed(1)}%'
+                            : null,
+                        onTap: () {
+                          if (_hasSelectedUniversity && desktopScope != null) {
+                            desktopScope.onSelectTab(DesktopTab.attendance);
+                          } else {
+                            _openAttendance();
+                          }
+                        },
+                      )
+                    else
+                      _PrimaryBannerCard(
+                        icon: Icons.rocket_launch_outlined,
+                        title: 'Projects',
+                        subtitle: 'Explore & showcase campus builds',
+                        onTap: () => navigateOrPush(
+                          DesktopTab.projects,
+                          (_) => const ProjectsFeedScreen(),
+                        ),
+                      ),
+                    const SizedBox(height: 32),
+
+                    // ── Explore Grid (Compact Landscape Cards for PC) ──
+                    Text(
+                      'Explore',
+                      style: GoogleFonts.inter(
+                        fontSize: 19,
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: -0.4,
+                        color: colorScheme.onSurface,
+                      ),
+                    ),
+                    const SizedBox(height: 14),
+                    GridView.count(
+                      shrinkWrap: true,
+                      physics: const NeverScrollableScrollPhysics(),
+                      crossAxisCount: exploreCrossAxisCount,
+                      crossAxisSpacing: 16,
+                      mainAxisSpacing: 16,
+                      childAspectRatio: 1.48,
+                      children: [
+                        _CampusChatDesktopCard(
+                          onOpen: (uniId) => navigateOrPush(
+                            DesktopTab.campusChat,
+                            (_) => UniChatScreen(universityId: uniId),
+                          ),
+                        ),
+                        _DesktopHubCard(
+                          title: 'Academics',
+                          subtitle: 'Notes, past papers & files',
+                          icon: Icons.menu_book_rounded,
+                          onTap: () => navigateOrPush(
+                            DesktopTab.academics,
+                            (_) => AcademicsScreen(universityId: _universityId),
+                          ),
+                        ),
+                        _DesktopHubCard(
+                          title: 'Friends',
+                          subtitle: 'Direct messages & links',
+                          icon: Icons.people_outline_rounded,
+                          onTap: () => navigateOrPush(
+                            DesktopTab.friends,
+                            (_) => const FriendsScreen(),
+                          ),
+                        ),
+                        if (showAttendanceCard)
+                          _DesktopHubCard(
+                            title: 'Projects',
+                            subtitle: 'Campus builds & showcases',
+                            icon: Icons.rocket_launch_outlined,
+                            onTap: () => navigateOrPush(
+                              DesktopTab.projects,
+                              (_) => const ProjectsFeedScreen(),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _DesktopHubCard extends StatelessWidget {
+  final String title;
+  final String subtitle;
+  final IconData icon;
+  final bool showBadge;
+  final VoidCallback onTap;
+
+  const _DesktopHubCard({
+    required this.title,
+    required this.subtitle,
+    required this.icon,
+    this.showBadge = false,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(20),
+        hoverColor: cs.onSurface.withValues(alpha: 0.04),
+        child: Ink(
+          decoration: BoxDecoration(
+            color: cs.surfaceContainer,
+            borderRadius: BorderRadius.circular(20),
+          ),
+          padding: const EdgeInsets.all(20),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Row(
+                children: [
+                  Container(
+                    width: 40,
+                    height: 40,
+                    decoration: BoxDecoration(
+                      color: cs.surfaceContainerHigh,
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Icon(icon, size: 20, color: cs.primary),
+                  ),
+                  const Spacer(),
+                  if (showBadge)
+                    Container(
+                      width: 8,
+                      height: 8,
+                      decoration: BoxDecoration(
+                        color: cs.primary,
+                        shape: BoxShape.circle,
+                      ),
+                    )
+                  else
+                    Icon(
+                      Icons.arrow_outward_rounded,
+                      size: 17,
+                      color: cs.onSurfaceVariant.withValues(alpha: 0.5),
+                    ),
+                ],
+              ),
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: GoogleFonts.inter(
+                      fontSize: 16,
+                      fontWeight: FontWeight.w600,
+                      letterSpacing: -0.3,
+                      color: cs.onSurface,
+                    ),
+                  ),
+                  const SizedBox(height: 3),
+                  Text(
+                    subtitle,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: GoogleFonts.inter(
+                      fontSize: 12.5,
+                      color: cs.onSurfaceVariant,
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _CampusChatDesktopCard extends StatelessWidget {
+  final ValueChanged<String> onOpen;
+
+  const _CampusChatDesktopCard({required this.onOpen});
+
+  @override
+  Widget build(BuildContext context) {
+    final currentUid = FirebaseAuth.instance.currentUser?.uid ?? '';
+    return StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
+      stream: currentUid.isNotEmpty
+          ? FirebaseFirestore.instance
+              .collection('users')
+              .doc(currentUid)
+              .snapshots()
+          : const Stream.empty(),
+      builder: (context, userSnap) {
+        final liveUniId =
+            userSnap.data?.data()?['selectedUniversityId'] as String?;
+        final uniId = (liveUniId != null && liveUniId.isNotEmpty)
+            ? liveUniId
+            : (U.cachedUniversityId.isNotEmpty
+                ? U.cachedUniversityId
+                : 'support');
+
+        return StreamBuilder<bool>(
+          stream: UniChatService().unreadStatusStream(uniId),
+          initialData: false,
+          builder: (context, snapshot) {
+            final hasUnread = snapshot.data ?? false;
+            return _DesktopHubCard(
+              title: 'Campus Chat',
+              subtitle: hasUnread ? 'New messages' : 'University community',
+              icon: Icons.forum_outlined,
+              showBadge: hasUnread,
+              onTap: () => onOpen(uniId),
+            );
+          },
+        );
+      },
     );
   }
 }

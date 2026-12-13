@@ -39,6 +39,7 @@ import 'utopia_section_screen.dart';
 import 'whatsapp_profile_crop_screen.dart';
 import '../theme/m3_expressive_theme.dart';
 import '../widgets/app_motion.dart';
+import '../widgets/desktop_shell_scope.dart';
 
 const List<String> kBTechBranches = [
   'Agri Engg',
@@ -366,340 +367,428 @@ class _ProfileScreenState extends State<ProfileScreen> {
                 ? rawPhotoUrl
                 : user?.photoURL;
             final email = user?.email ?? '';
+            final isDesktop = isDesktopLayout(context);
 
-            return ListView(
-              physics: const BouncingScrollPhysics(),
-              padding: const EdgeInsets.fromLTRB(20, 24, 20, 36),
-              children: [
-                // ── Interceptor-style Header Row ──
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 4),
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    crossAxisAlignment: CrossAxisAlignment.center,
-                    children: [
-                      if (widget.showBackButton &&
-                          (ModalRoute.of(context)?.isFirst == false))
-                        Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            IconButton(
-                              onPressed: () => Navigator.pop(context),
-                              icon: const Icon(Icons.arrow_back_rounded),
-                              color: cs.onSurface,
-                              padding: EdgeInsets.zero,
-                              constraints: const BoxConstraints(),
-                            ),
-                            const SizedBox(width: 12),
-                            Text(
-                              'Profile',
-                              style: GoogleFonts.inter(
-                                fontSize: 22,
-                                fontWeight: FontWeight.w700,
-                                letterSpacing: -0.4,
-                                color: cs.onSurface,
-                              ),
-                            ),
-                          ],
-                        )
-                      else
-                        Text.rich(
-                          TextSpan(
-                            text: 'profile',
-                            style: GoogleFonts.inter(
-                              fontSize: 32,
-                              fontWeight: FontWeight.w700,
-                              letterSpacing: -1.2,
-                              color: cs.onSurface,
-                            ),
-                            children: [
-                              TextSpan(
-                                text: '.',
-                                style: TextStyle(color: cs.primary),
-                              ),
-                            ],
-                          ),
-                          maxLines: 1,
+            final headerRow = Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 4),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  if (widget.showBackButton &&
+                      (ModalRoute.of(context)?.isFirst == false))
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        IconButton(
+                          onPressed: () => Navigator.pop(context),
+                          icon: const Icon(Icons.arrow_back_rounded),
+                          color: cs.onSurface,
+                          padding: EdgeInsets.zero,
+                          constraints: const BoxConstraints(),
                         ),
-                      Row(
-                        mainAxisSize: MainAxisSize.min,
+                        const SizedBox(width: 12),
+                        Text(
+                          'Profile',
+                          style: GoogleFonts.inter(
+                            fontSize: 22,
+                            fontWeight: FontWeight.w700,
+                            letterSpacing: -0.4,
+                            color: cs.onSurface,
+                          ),
+                        ),
+                      ],
+                    )
+                  else
+                    Text.rich(
+                      TextSpan(
+                        text: 'profile',
+                        style: GoogleFonts.inter(
+                          fontSize: 32,
+                          fontWeight: FontWeight.w700,
+                          letterSpacing: -1.2,
+                          color: cs.onSurface,
+                        ),
                         children: [
-                          if (user != null)
-                            IconButton(
-                              onPressed: () {
-                                Navigator.of(context).push(
-                                  buildForwardRoute(
-                                    UserProfileScreen(
-                                      uid: user.uid,
-                                      displayName: displayName,
-                                      email: email,
-                                      photoUrl: displayPhotoUrl,
-                                    ),
-                                  ),
-                                );
-                              },
-                              icon: const Icon(Icons.arrow_outward_rounded),
-                              color: cs.onSurfaceVariant,
-                              iconSize: 21,
-                              tooltip: 'View public profile',
-                            ),
-                          IconButton(
-                            onPressed: () {
-                              SharePlus.instance.share(
-                                ShareParams(
-                                  text: AppUpdateService.defaultStoreUrl,
-                                ),
-                              );
-                            },
-                            icon: const Icon(Icons.ios_share_rounded),
-                            color: cs.onSurfaceVariant,
-                            iconSize: 20,
-                            tooltip: 'Share app',
+                          TextSpan(
+                            text: '.',
+                            style: TextStyle(color: cs.primary),
                           ),
                         ],
                       ),
+                      maxLines: 1,
+                    ),
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (user != null)
+                        IconButton(
+                          onPressed: () {
+                            Navigator.of(context).push(
+                              buildForwardRoute(
+                                UserProfileScreen(
+                                  uid: user.uid,
+                                  displayName: displayName,
+                                  email: email,
+                                  photoUrl: displayPhotoUrl,
+                                ),
+                              ),
+                            );
+                          },
+                          icon: const Icon(Icons.arrow_outward_rounded),
+                          color: cs.onSurfaceVariant,
+                          iconSize: 21,
+                          tooltip: 'View public profile',
+                        ),
+                      IconButton(
+                        onPressed: () {
+                          SharePlus.instance.share(
+                            ShareParams(
+                              text: AppUpdateService.defaultStoreUrl,
+                            ),
+                          );
+                        },
+                        icon: const Icon(Icons.ios_share_rounded),
+                        color: cs.onSurfaceVariant,
+                        iconSize: 20,
+                        tooltip: 'Share app',
+                      ),
                     ],
                   ),
-                ),
-                const SizedBox(height: 22),
+                ],
+              ),
+            );
 
-                // ── Profile Identity Card (stroke-free surfaceContainer) ──
-                Container(
-                  padding: const EdgeInsets.all(20),
-                  decoration: BoxDecoration(
-                    color: cs.surfaceContainer,
-                    borderRadius: BorderRadius.circular(20),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
+            final identityCard = Container(
+              padding: const EdgeInsets.all(20),
+              decoration: BoxDecoration(
+                color: cs.surfaceContainer,
+                borderRadius: BorderRadius.circular(20),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
                     children: [
-                      Row(
-                        children: [
-                          CircleAvatar(
-                            radius: 30,
-                            backgroundColor: cs.primaryContainer,
-                            backgroundImage:
-                                displayPhotoUrl != null && displayPhotoUrl.isNotEmpty
-                                    ? CachedNetworkImageProvider(displayPhotoUrl)
-                                    : null,
-                            child: (displayPhotoUrl == null || displayPhotoUrl.isEmpty)
-                                ? Text(
-                                    (displayName.isNotEmpty ? displayName[0] : 'U')
-                                        .toUpperCase(),
-                                    style: GoogleFonts.inter(
-                                      color: cs.onPrimaryContainer,
-                                      fontSize: 22,
-                                      fontWeight: FontWeight.w700,
-                                    ),
-                                  )
+                      CircleAvatar(
+                        radius: 30,
+                        backgroundColor: cs.primaryContainer,
+                        backgroundImage:
+                            displayPhotoUrl != null && displayPhotoUrl.isNotEmpty
+                                ? CachedNetworkImageProvider(displayPhotoUrl)
                                 : null,
-                          ),
-                          const SizedBox(width: 16),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Row(
-                                  children: [
-                                    Flexible(
-                                      child: Text(
-                                        displayName,
-                                        style: GoogleFonts.inter(
-                                          color: cs.onSurface,
-                                          fontSize: 19,
-                                          fontWeight: FontWeight.w700,
-                                          letterSpacing: -0.4,
-                                        ),
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                      ),
-                                    ),
-                                    if (_userRole != AppUserRole.user) ...[
-                                      const SizedBox(width: 6),
-                                      RoleBadge(role: _userRole, size: 16),
-                                    ],
-                                  ],
+                        child: (displayPhotoUrl == null || displayPhotoUrl.isEmpty)
+                            ? Text(
+                                (displayName.isNotEmpty ? displayName[0] : 'U')
+                                    .toUpperCase(),
+                                style: GoogleFonts.inter(
+                                  color: cs.onPrimaryContainer,
+                                  fontSize: 22,
+                                  fontWeight: FontWeight.w700,
                                 ),
-                                if (email.isNotEmpty) ...[
-                                  const SizedBox(height: 2),
-                                  GestureDetector(
-                                    onTap: () {
-                                      Clipboard.setData(ClipboardData(text: email));
-                                      ScaffoldMessenger.of(context).showSnackBar(
-                                        SnackBar(
-                                          content: Text(
-                                            'Email copied',
-                                            style: GoogleFonts.inter(fontSize: 13),
-                                          ),
-                                          behavior: SnackBarBehavior.floating,
-                                          duration: const Duration(milliseconds: 1500),
-                                        ),
-                                      );
-                                    },
-                                    child: Text(
-                                      email,
-                                      style: GoogleFonts.inter(
-                                        color: cs.onSurfaceVariant,
-                                        fontSize: 12.5,
-                                      ),
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
+                              )
+                            : null,
+                      ),
+                      const SizedBox(width: 16),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                Flexible(
+                                  child: Text(
+                                    displayName,
+                                    style: GoogleFonts.inter(
+                                      color: cs.onSurface,
+                                      fontSize: 19,
+                                      fontWeight: FontWeight.w700,
+                                      letterSpacing: -0.4,
                                     ),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
                                   ),
+                                ),
+                                if (_userRole != AppUserRole.user) ...[
+                                  const SizedBox(width: 6),
+                                  RoleBadge(role: _userRole, size: 16),
                                 ],
                               ],
                             ),
-                          ),
-                        ],
-                      ),
-                      if (bio.isNotEmpty) ...[
-                        const SizedBox(height: 14),
-                        Text(
-                          bio,
-                          style: GoogleFonts.inter(
-                            color: cs.onSurfaceVariant,
-                            fontSize: 13.5,
-                            height: 1.45,
-                          ),
-                          maxLines: 3,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ],
-                      if (websiteUrl.isNotEmpty) ...[
-                        SizedBox(height: bio.isNotEmpty ? 8 : 12),
-                        WebsiteInlineLink(url: websiteUrl),
-                      ],
-                      if (branch.isNotEmpty ||
-                          instagramId.isNotEmpty ||
-                          githubId.isNotEmpty ||
-                          discordId.isNotEmpty ||
-                          letterboxdId.isNotEmpty ||
-                          wavesCount > 0 ||
-                          (rollNumber.isNotEmpty && showRollNumber)) ...[
-                        const SizedBox(height: 14),
-                        Wrap(
-                          crossAxisAlignment: WrapCrossAlignment.center,
-                          spacing: 8,
-                          runSpacing: 8,
-                          children: [
-                            if (branch.isNotEmpty)
-                              _FlatChip(
-                                icon: Icons.school_outlined,
-                                label: branch,
-                                color: cs.primary,
+                            if (email.isNotEmpty) ...[
+                              const SizedBox(height: 2),
+                              GestureDetector(
+                                onTap: () {
+                                  Clipboard.setData(ClipboardData(text: email));
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(
+                                      content: Text(
+                                        'Email copied',
+                                        style: GoogleFonts.inter(fontSize: 13),
+                                      ),
+                                      behavior: SnackBarBehavior.floating,
+                                      duration: const Duration(milliseconds: 1500),
+                                    ),
+                                  );
+                                },
+                                child: Text(
+                                  email,
+                                  style: GoogleFonts.inter(
+                                    color: cs.onSurfaceVariant,
+                                    fontSize: 12.5,
+                                  ),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
                               ),
-                            if (rollNumber.isNotEmpty && showRollNumber)
-                              _FlatChip(
-                                icon: Icons.badge_outlined,
-                                label: rollNumber,
-                                color: cs.onSurfaceVariant,
-                              ),
-                            if (instagramId.isNotEmpty)
-                              InstagramBadge(handle: instagramId),
-                            if (githubId.isNotEmpty)
-                              GithubBadge(handle: githubId),
-                            if (discordId.isNotEmpty)
-                              DiscordBadge(handle: discordId),
-                            if (letterboxdId.isNotEmpty)
-                              LetterboxdBadge(handle: letterboxdId),
-                            WaveCountBadge(count: wavesCount),
+                            ],
                           ],
                         ),
-                      ],
-                      const SizedBox(height: 12),
-                      // ── Joined date ──
-                      if (user?.metadata.creationTime != null)
-                        _JoinedDateRow(joinedDate: user!.metadata.creationTime!),
-                      const SizedBox(height: 12),
-                      SizedBox(
-                        width: double.infinity,
-                        child: FilledButton.tonalIcon(
-                          onPressed: () => _openEditProfile(
-                            name: displayName,
-                            bio: bio,
-                            instagram: instagramId,
-                            github: githubId,
-                            discord: discordId,
-                            letterboxd: letterboxdId,
-                            website: websiteUrl,
-                            branch: branch,
-                            rollNumber: rollNumber,
-                            photoUrl: displayPhotoUrl,
-                          ),
-                          icon: Icon(Icons.edit_outlined, size: 16, color: cs.onSurface),
-                          label: Text(
-                            'Edit profile',
-                            style: GoogleFonts.inter(
-                              fontSize: 13.5,
-                              fontWeight: FontWeight.w600,
-                              color: cs.onSurface,
-                            ),
-                          ),
-                          style: FilledButton.styleFrom(
-                            backgroundColor: cs.surfaceContainerHigh,
-                            foregroundColor: cs.onSurface,
-                            elevation: 0,
-                            padding: const EdgeInsets.symmetric(vertical: 11),
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(12),
-                            ),
-                          ),
-                        ),
                       ),
-                      if (user != null) ...[
-                        const SizedBox(height: 16),
-                        Divider(
-                          height: 1,
-                          thickness: 1,
-                          color: cs.outlineVariant.withValues(alpha: 0.22),
-                        ),
-                        const SizedBox(height: 12),
-                        _UserProjectsProfileSection(userId: user.uid),
-                      ],
                     ],
                   ),
-                ),
-                const SizedBox(height: 24),
-
-                // ── Section 1: Appearance (exact Interceptor Chrome M3 Settings layout) ──
-                const _ProfileSectionHeader('Appearance'),
-                _ProfileSettingsGroup(
-                  children: [
-                    _ProfileSettingsTile(
-                      leading: Icon(
-                        Icons.dark_mode_outlined,
-                        size: 22,
+                  if (bio.isNotEmpty) ...[
+                    const SizedBox(height: 14),
+                    Text(
+                      bio,
+                      style: GoogleFonts.inter(
                         color: cs.onSurfaceVariant,
+                        fontSize: 13.5,
+                        height: 1.45,
                       ),
-                      title: 'Dark theme',
-                      subtitle: theme.isDark ? 'On' : 'Off',
-                      trailing: Switch.adaptive(
-                        value: theme.isDark,
-                        activeTrackColor: cs.primary,
-                        onChanged: _toggleDarkMode,
-                      ),
-                      onTap: () => _toggleDarkMode(!theme.isDark),
+                      maxLines: 3,
+                      overflow: TextOverflow.ellipsis,
                     ),
+                  ],
+                  if (websiteUrl.isNotEmpty) ...[
+                    SizedBox(height: bio.isNotEmpty ? 8 : 12),
+                    WebsiteInlineLink(url: websiteUrl),
+                  ],
+                  if (branch.isNotEmpty ||
+                      instagramId.isNotEmpty ||
+                      githubId.isNotEmpty ||
+                      discordId.isNotEmpty ||
+                      letterboxdId.isNotEmpty ||
+                      wavesCount > 0 ||
+                      (rollNumber.isNotEmpty && showRollNumber)) ...[
+                    const SizedBox(height: 14),
+                    Wrap(
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        if (branch.isNotEmpty)
+                          _FlatChip(
+                            icon: Icons.school_outlined,
+                            label: branch,
+                            color: cs.primary,
+                          ),
+                        if (rollNumber.isNotEmpty && showRollNumber)
+                          _FlatChip(
+                            icon: Icons.badge_outlined,
+                            label: rollNumber,
+                            color: cs.onSurfaceVariant,
+                          ),
+                        if (instagramId.isNotEmpty)
+                          InstagramBadge(handle: instagramId),
+                        if (githubId.isNotEmpty)
+                          GithubBadge(handle: githubId),
+                        if (discordId.isNotEmpty)
+                          DiscordBadge(handle: discordId),
+                        if (letterboxdId.isNotEmpty)
+                          LetterboxdBadge(handle: letterboxdId),
+                        WaveCountBadge(count: wavesCount),
+                      ],
+                    ),
+                  ],
+                  const SizedBox(height: 12),
+                  // ── Joined date ──
+                  if (user?.metadata.creationTime != null)
+                    _JoinedDateRow(joinedDate: user!.metadata.creationTime!),
+                  const SizedBox(height: 12),
+                  SizedBox(
+                    width: double.infinity,
+                    child: FilledButton.tonalIcon(
+                      onPressed: () => _openEditProfile(
+                        name: displayName,
+                        bio: bio,
+                        instagram: instagramId,
+                        github: githubId,
+                        discord: discordId,
+                        letterboxd: letterboxdId,
+                        website: websiteUrl,
+                        branch: branch,
+                        rollNumber: rollNumber,
+                        photoUrl: displayPhotoUrl,
+                      ),
+                      icon: Icon(Icons.edit_outlined, size: 16, color: cs.onSurface),
+                      label: Text(
+                        'Edit profile',
+                        style: GoogleFonts.inter(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w600,
+                          color: cs.onSurface,
+                        ),
+                      ),
+                      style: FilledButton.styleFrom(
+                        backgroundColor: cs.surfaceContainerHigh,
+                        foregroundColor: cs.onSurface,
+                        elevation: 0,
+                        padding: const EdgeInsets.symmetric(vertical: 11),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                      ),
+                    ),
+                  ),
+                  if (user != null) ...[
+                    const SizedBox(height: 16),
+                    Divider(
+                      height: 1,
+                      thickness: 1,
+                      color: cs.outlineVariant.withValues(alpha: 0.22),
+                    ),
+                    const SizedBox(height: 12),
+                    _UserProjectsProfileSection(userId: user.uid),
+                  ],
+                ],
+              ),
+            );
+
+            final settingsColumnItems = <Widget>[
+              // ── Section 1: Appearance (exact Interceptor Chrome M3 Settings layout) ──
+              const _ProfileSectionHeader('Appearance'),
+              _ProfileSettingsGroup(
+                children: [
+                  _ProfileSettingsTile(
+                    leading: Icon(
+                      Icons.dark_mode_outlined,
+                      size: 22,
+                      color: cs.onSurfaceVariant,
+                    ),
+                    title: 'Dark theme',
+                    subtitle: theme.isDark ? 'On' : 'Off',
+                    trailing: Switch.adaptive(
+                      value: theme.isDark,
+                      activeTrackColor: cs.primary,
+                      onChanged: _toggleDarkMode,
+                    ),
+                    onTap: () => _toggleDarkMode(!theme.isDark),
+                  ),
+                  _ProfileSettingsTile(
+                    leading: Icon(
+                      Icons.palette_outlined,
+                      size: 22,
+                      color: cs.onSurfaceVariant,
+                    ),
+                    title: 'Theme accent',
+                    subtitle: _updatingTheme
+                        ? 'Updating...'
+                        : U.themeForKey(U.currentThemeKey).label,
+                    trailing: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Container(
+                          width: 14,
+                          height: 14,
+                          decoration: BoxDecoration(
+                            color: cs.primary,
+                            shape: BoxShape.circle,
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Icon(
+                          Icons.chevron_right_rounded,
+                          size: 20,
+                          color: cs.onSurfaceVariant.withValues(alpha: 0.6),
+                        ),
+                      ],
+                    ),
+                    onTap: _selectThemeStyle,
+                  ),
+                ],
+              ),
+              const SizedBox(height: 24),
+
+              // ── Section 2: General ──
+              const _ProfileSectionHeader('General'),
+              _ProfileSettingsGroup(
+                children: [
+                  _ProfileSettingsTile(
+                    leading: Icon(
+                      Icons.school_outlined,
+                      size: 22,
+                      color: cs.onSurfaceVariant,
+                    ),
+                    title: 'University Campus',
+                    subtitle: () {
+                      final userUniName = (userData['universityName'] ??
+                              userData['university'] ??
+                              '')
+                          .toString()
+                          .trim();
+                      final userUniId =
+                          (userData['selectedUniversityId'] ?? '')
+                              .toString()
+                              .trim();
+                      if (userUniName.isNotEmpty) return userUniName;
+                      if (U.cachedUniversityName.isNotEmpty) {
+                        return U.cachedUniversityName;
+                      }
+                      if (userUniId.isNotEmpty) return userUniId;
+                      return 'Not selected';
+                    }(),
+                    trailing: Icon(
+                      Icons.chevron_right_rounded,
+                      size: 20,
+                      color: cs.onSurfaceVariant.withValues(alpha: 0.6),
+                    ),
+                    onTap: () async {
+                      await Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                          builder: (_) => const UniversitySelectionScreen(),
+                        ),
+                      );
+                      if (mounted) setState(() {});
+                    },
+                  ),
+                  _ProfileSettingsTile(
+                    leading: Icon(
+                      Icons.verified_user_outlined,
+                      size: 22,
+                      color: cs.onSurfaceVariant,
+                    ),
+                    title: 'Become moderator',
+                    subtitle: 'Verify student status to upload Academics files',
+                    trailing: Icon(
+                      Icons.chevron_right_rounded,
+                      size: 20,
+                      color: cs.onSurfaceVariant.withValues(alpha: 0.6),
+                    ),
+                    onTap: () async {
+                      await Navigator.push(
+                        context,
+                        buildForwardRoute(const BecomeModeratorScreen()),
+                      );
+                      _refreshRole();
+                    },
+                  ),
+                  if (_userRole == AppUserRole.superuser)
                     _ProfileSettingsTile(
                       leading: Icon(
-                        Icons.palette_outlined,
+                        Icons.admin_panel_settings_outlined,
                         size: 22,
-                        color: cs.onSurfaceVariant,
+                        color: cs.primary,
                       ),
-                      title: 'Theme accent',
-                      subtitle: _updatingTheme
-                          ? 'Updating...'
-                          : U.themeForKey(U.currentThemeKey).label,
+                      title: 'Super controls',
+                      subtitle: 'Analytics, moderation & release config',
                       trailing: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          Container(
-                            width: 14,
-                            height: 14,
-                            decoration: BoxDecoration(
-                              color: cs.primary,
-                              shape: BoxShape.circle,
-                            ),
+                          const RoleBadge(
+                            role: AppUserRole.superuser,
+                            size: 15,
                           ),
                           const SizedBox(width: 8),
                           Icon(
@@ -709,226 +798,178 @@ class _ProfileScreenState extends State<ProfileScreen> {
                           ),
                         ],
                       ),
-                      onTap: _selectThemeStyle,
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 24),
-
-                // ── Section 2: General ──
-                const _ProfileSectionHeader('General'),
-                _ProfileSettingsGroup(
-                  children: [
-                    _ProfileSettingsTile(
-                      leading: Icon(
-                        Icons.school_outlined,
-                        size: 22,
-                        color: cs.onSurfaceVariant,
-                      ),
-                      title: 'University Campus',
-                      subtitle: () {
-                        final userUniName = (userData['universityName'] ??
-                                userData['university'] ??
-                                '')
-                            .toString()
-                            .trim();
-                        final userUniId =
-                            (userData['selectedUniversityId'] ?? '')
-                                .toString()
-                                .trim();
-                        if (userUniName.isNotEmpty) return userUniName;
-                        if (U.cachedUniversityName.isNotEmpty) {
-                          return U.cachedUniversityName;
-                        }
-                        if (userUniId.isNotEmpty) return userUniId;
-                        return 'Not selected';
-                      }(),
-                      trailing: Icon(
-                        Icons.chevron_right_rounded,
-                        size: 20,
-                        color: cs.onSurfaceVariant.withValues(alpha: 0.6),
-                      ),
                       onTap: () async {
                         await Navigator.push(
                           context,
-                          MaterialPageRoute(
-                            builder: (_) => const UniversitySelectionScreen(),
-                          ),
-                        );
-                        if (mounted) setState(() {});
-                      },
-                    ),
-                    _ProfileSettingsTile(
-                      leading: Icon(
-                        Icons.verified_user_outlined,
-                        size: 22,
-                        color: cs.onSurfaceVariant,
-                      ),
-                      title: 'Become moderator',
-                      subtitle: 'Verify student status to upload Academics files',
-                      trailing: Icon(
-                        Icons.chevron_right_rounded,
-                        size: 20,
-                        color: cs.onSurfaceVariant.withValues(alpha: 0.6),
-                      ),
-                      onTap: () async {
-                        await Navigator.push(
-                          context,
-                          buildForwardRoute(const BecomeModeratorScreen()),
+                          buildForwardRoute(const DeveloperPanelScreen()),
                         );
                         _refreshRole();
                       },
                     ),
-                    if (_userRole == AppUserRole.superuser)
-                      _ProfileSettingsTile(
-                        leading: Icon(
-                          Icons.admin_panel_settings_outlined,
-                          size: 22,
-                          color: cs.primary,
-                        ),
-                        title: 'Super controls',
-                        subtitle: 'Analytics, moderation & release config',
-                        trailing: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            const RoleBadge(
-                              role: AppUserRole.superuser,
-                              size: 15,
-                            ),
-                            const SizedBox(width: 8),
-                            Icon(
-                              Icons.chevron_right_rounded,
-                              size: 20,
-                              color: cs.onSurfaceVariant.withValues(alpha: 0.6),
-                            ),
-                          ],
-                        ),
-                        onTap: () async {
-                          await Navigator.push(
-                            context,
-                            buildForwardRoute(const DeveloperPanelScreen()),
-                          );
-                          _refreshRole();
-                        },
-                      ),
-                    if (_userRole == AppUserRole.superuser ||
-                        _userRole == AppUserRole.admin)
-                      _ProfileSettingsTile(
-                        leading: Icon(
-                          Icons.shield_outlined,
-                          size: 22,
-                          color: cs.onSurfaceVariant,
-                        ),
-                        title: 'Admin controls',
-                        subtitle: 'Verification, access & community moderation',
-                        trailing: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            const RoleBadge(
-                              role: AppUserRole.admin,
-                              size: 15,
-                            ),
-                            const SizedBox(width: 8),
-                            Icon(
-                              Icons.chevron_right_rounded,
-                              size: 20,
-                              color: cs.onSurfaceVariant.withValues(alpha: 0.6),
-                            ),
-                          ],
-                        ),
-                        onTap: () async {
-                          await Navigator.push(
-                            context,
-                            buildForwardRoute(const AdminControlsScreen()),
-                          );
-                          _refreshRole();
-                        },
-                      ),
+                  if (_userRole == AppUserRole.superuser ||
+                      _userRole == AppUserRole.admin)
                     _ProfileSettingsTile(
                       leading: Icon(
-                        Icons.info_outline_rounded,
+                        Icons.shield_outlined,
                         size: 22,
                         color: cs.onSurfaceVariant,
                       ),
-                      title: 'About UTOPIA',
-                      subtitle: 'Info & releases',
-                      trailing: Icon(
-                        Icons.chevron_right_rounded,
-                        size: 20,
-                        color: cs.onSurfaceVariant.withValues(alpha: 0.6),
+                      title: 'Admin controls',
+                      subtitle: 'Verification, access & community moderation',
+                      trailing: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const RoleBadge(
+                            role: AppUserRole.admin,
+                            size: 15,
+                          ),
+                          const SizedBox(width: 8),
+                          Icon(
+                            Icons.chevron_right_rounded,
+                            size: 20,
+                            color: cs.onSurfaceVariant.withValues(alpha: 0.6),
+                          ),
+                        ],
                       ),
-                      onTap: () => Navigator.push(
-                        context,
-                        MaterialPageRoute(
-                          builder: (_) => const UtopiaSectionScreen(),
-                        ),
-                      ),
+                      onTap: () async {
+                        await Navigator.push(
+                          context,
+                          buildForwardRoute(const AdminControlsScreen()),
+                        );
+                        _refreshRole();
+                      },
                     ),
-                    _ProfileSettingsTile(
-                      leading: Icon(
-                        Icons.chat_bubble_outline_rounded,
-                        size: 22,
-                        color: cs.onSurfaceVariant,
-                      ),
-                      title: 'Feedback & Support',
-                      subtitle: 'Bugs & features',
-                      trailing: Icon(
-                        Icons.chevron_right_rounded,
-                        size: 20,
-                        color: cs.onSurfaceVariant.withValues(alpha: 0.6),
-                      ),
-                      onTap: _openRaiseIssue,
+                  _ProfileSettingsTile(
+                    leading: Icon(
+                      Icons.info_outline_rounded,
+                      size: 22,
+                      color: cs.onSurfaceVariant,
                     ),
-                  ],
-                ),
-                const SizedBox(height: 28),
-
-                // ── Sign Out ──
-                Center(
-                  child: FilledButton.tonalIcon(
-                    onPressed: _showSignOutDialog,
-                    icon: Icon(
-                      Icons.logout_rounded,
-                      size: 18,
-                      color: cs.error,
+                    title: 'About UTOPIA',
+                    subtitle: 'Info & releases',
+                    trailing: Icon(
+                      Icons.chevron_right_rounded,
+                      size: 20,
+                      color: cs.onSurfaceVariant.withValues(alpha: 0.6),
                     ),
-                    label: Text(
-                      'Sign out',
-                      style: GoogleFonts.inter(
-                        fontSize: 14,
-                        fontWeight: FontWeight.w600,
-                        letterSpacing: -0.2,
-                        color: cs.error,
-                      ),
-                    ),
-                    style: FilledButton.styleFrom(
-                      backgroundColor: cs.error.withValues(alpha: 0.1),
-                      foregroundColor: cs.error,
-                      elevation: 0,
-                      minimumSize: const Size(0, 44),
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 22,
-                        vertical: 11,
-                      ),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: M3Shapes.fullRadius,
+                    onTap: () => Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => const UtopiaSectionScreen(),
                       ),
                     ),
                   ),
-                ),
-                const SizedBox(height: 24),
+                  _ProfileSettingsTile(
+                    leading: Icon(
+                      Icons.chat_bubble_outline_rounded,
+                      size: 22,
+                      color: cs.onSurfaceVariant,
+                    ),
+                    title: 'Feedback & Support',
+                    subtitle: 'Bugs & features',
+                    trailing: Icon(
+                      Icons.chevron_right_rounded,
+                      size: 20,
+                      color: cs.onSurfaceVariant.withValues(alpha: 0.6),
+                    ),
+                    onTap: _openRaiseIssue,
+                  ),
+                ],
+              ),
+              const SizedBox(height: 28),
 
-                Center(
-                  child: Text(
-                    'utopia.',
+              // ── Sign Out ──
+              Center(
+                child: FilledButton.tonalIcon(
+                  onPressed: _showSignOutDialog,
+                  icon: Icon(
+                    Icons.logout_rounded,
+                    size: 18,
+                    color: cs.error,
+                  ),
+                  label: Text(
+                    'Sign out',
                     style: GoogleFonts.inter(
-                      color: cs.onSurfaceVariant.withValues(alpha: 0.5),
-                      fontSize: 12,
+                      fontSize: 14,
                       fontWeight: FontWeight.w600,
                       letterSpacing: -0.2,
+                      color: cs.error,
+                    ),
+                  ),
+                  style: FilledButton.styleFrom(
+                    backgroundColor: cs.error.withValues(alpha: 0.1),
+                    foregroundColor: cs.error,
+                    elevation: 0,
+                    minimumSize: const Size(0, 44),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 22,
+                      vertical: 11,
+                    ),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: M3Shapes.fullRadius,
                     ),
                   ),
                 ),
+              ),
+              const SizedBox(height: 24),
+
+              Center(
+                child: Text(
+                  'utopia.',
+                  style: GoogleFonts.inter(
+                    color: cs.onSurfaceVariant.withValues(alpha: 0.5),
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    letterSpacing: -0.2,
+                  ),
+                ),
+              ),
+            ];
+
+            if (isDesktop) {
+              return ListView(
+                physics: const BouncingScrollPhysics(),
+                padding: const EdgeInsets.fromLTRB(36, 28, 36, 40),
+                children: [
+                  Center(
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 1080),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          headerRow,
+                          const SizedBox(height: 24),
+                          Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Expanded(flex: 5, child: identityCard),
+                              const SizedBox(width: 24),
+                              Expanded(
+                                flex: 6,
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                                  children: settingsColumnItems,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              );
+            }
+
+            return ListView(
+              physics: const BouncingScrollPhysics(),
+              padding: const EdgeInsets.fromLTRB(20, 24, 20, 36),
+              children: [
+                headerRow,
+                const SizedBox(height: 22),
+                identityCard,
+                const SizedBox(height: 24),
+                ...settingsColumnItems,
               ]
                   .animate(interval: 30.ms)
                   .fadeIn(duration: 250.ms, curve: Curves.easeOut),

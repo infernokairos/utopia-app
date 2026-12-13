@@ -15,6 +15,7 @@ import '../services/notification_service.dart';
 import '../services/people_interaction_service.dart';
 import '../theme/m3_expressive_theme.dart';
 import '../widgets/app_motion.dart';
+import '../widgets/desktop_shell_scope.dart';
 import '../widgets/m3_expressive_shape_loader.dart';
 import '../widgets/utopia_snackbar.dart';
 import '../widgets/utopia_wave_button.dart';
@@ -317,31 +318,40 @@ class _EventNotificationsScreenState extends State<EventNotificationsScreen>
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
+    final isDesktop = isDesktopLayout(context);
+    final canPop = Navigator.canPop(context);
 
     return Scaffold(
       backgroundColor: cs.surfaceContainerLowest,
       body: SafeArea(
         child: Center(
           child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 620),
+            constraints: BoxConstraints(maxWidth: isDesktop ? 760 : 620),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 // ── Quiet Interceptor Header ──
                 Padding(
-                  padding: const EdgeInsets.fromLTRB(20, 14, 14, 12),
+                  padding: EdgeInsets.fromLTRB(
+                    isDesktop ? 28 : 20,
+                    isDesktop ? 22 : 14,
+                    14,
+                    12,
+                  ),
                   child: Row(
                     crossAxisAlignment: CrossAxisAlignment.center,
                     children: [
-                      IconButton(
-                        onPressed: () => Navigator.pop(context),
-                        icon: const Icon(Icons.arrow_back_rounded),
-                        color: cs.onSurface,
-                        padding: EdgeInsets.zero,
-                        constraints: const BoxConstraints(),
-                        tooltip: 'Back',
-                      ),
-                      const SizedBox(width: 12),
+                      if (canPop) ...[
+                        IconButton(
+                          onPressed: () => Navigator.pop(context),
+                          icon: const Icon(Icons.arrow_back_rounded),
+                          color: cs.onSurface,
+                          padding: EdgeInsets.zero,
+                          constraints: const BoxConstraints(),
+                          tooltip: 'Back',
+                        ),
+                        const SizedBox(width: 12),
+                      ],
                       Expanded(
                         child: Text.rich(
                           TextSpan(

@@ -8,6 +8,7 @@ import '../models/project_model.dart';
 import '../services/project_service.dart';
 import '../theme/m3_expressive_theme.dart';
 import '../widgets/app_motion.dart';
+import '../widgets/desktop_shell_scope.dart';
 import '../widgets/m3_expressive_shape_loader.dart';
 import '../widgets/project_card.dart';
 import 'create_project_screen.dart';
@@ -84,14 +85,19 @@ class _ProjectsFeedScreenState extends State<ProjectsFeedScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final screenWidth = MediaQuery.sizeOf(context).width;
+    final isDesktop = screenWidth >= kDesktopBreakpoint;
+    final canPop = Navigator.canPop(context);
+
     return Scaffold(
       backgroundColor: U.bg,
       appBar: AppBar(
         backgroundColor: U.bg,
         elevation: 0,
         scrolledUnderElevation: 0,
-        titleSpacing: Navigator.canPop(context) ? 0 : 16,
-        leading: Navigator.canPop(context)
+        automaticallyImplyLeading: false,
+        titleSpacing: canPop ? 0 : (isDesktop ? 28 : 16),
+        leading: canPop
             ? IconButton(
                 icon: Icon(Icons.arrow_back_ios_new_rounded, color: U.text, size: 20),
                 onPressed: () => Navigator.of(context).pop(),
@@ -167,7 +173,14 @@ class _ProjectsFeedScreenState extends State<ProjectsFeedScreen> {
           child: Column(
             children: [
               // Search & Filter Header
-              _buildSearchAndFilterHeader(),
+              Center(
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(
+                    maxWidth: isDesktop ? 1160 : double.infinity,
+                  ),
+                  child: _buildSearchAndFilterHeader(isDesktop: isDesktop),
+                ),
+              ),
 
               // Stream of Projects
               Expanded(
@@ -223,6 +236,65 @@ class _ProjectsFeedScreenState extends State<ProjectsFeedScreen> {
                       return _buildEmptyState();
                     }
 
+                    if (isDesktop) {
+                      final cols = screenWidth >= 1360 ? 3 : 2;
+                      final rowCount = (filtered.length / cols).ceil();
+                      return ListView.separated(
+                        physics: const BouncingScrollPhysics(),
+                        padding: const EdgeInsets.fromLTRB(28, 12, 28, 36),
+                        itemCount: rowCount,
+                        separatorBuilder: (_, _) => const SizedBox(height: 18),
+                        itemBuilder: (context, rowIndex) {
+                          final start = rowIndex * cols;
+                          return Center(
+                            child: ConstrainedBox(
+                              constraints: const BoxConstraints(maxWidth: 1160),
+                              child: Row(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  for (var col = 0; col < cols; col++) ...[
+                                    if (col > 0) const SizedBox(width: 18),
+                                    Expanded(
+                                      child: start + col < filtered.length
+                                          ? ProjectCard(
+                                              project: filtered[start + col],
+                                              onTap: () {
+                                                final project =
+                                                    filtered[start + col];
+                                                Navigator.of(context).push(
+                                                  MaterialPageRoute(
+                                                    builder: (_) =>
+                                                        ProjectDetailScreen(
+                                                      projectId: project.id,
+                                                      initialProject: project,
+                                                    ),
+                                                  ),
+                                                );
+                                              },
+                                              onEdit: () {
+                                                final project =
+                                                    filtered[start + col];
+                                                Navigator.of(context).push(
+                                                  MaterialPageRoute(
+                                                    builder: (_) =>
+                                                        CreateProjectScreen(
+                                                      existingProject: project,
+                                                    ),
+                                                  ),
+                                                );
+                                              },
+                                            )
+                                          : const SizedBox.shrink(),
+                                    ),
+                                  ],
+                                ],
+                              ),
+                            ),
+                          );
+                        },
+                      );
+                    }
+
                     return ListView.separated(
                       physics: const BouncingScrollPhysics(),
                       padding: const EdgeInsets.fromLTRB(20, 12, 20, 28),
@@ -261,9 +333,14 @@ class _ProjectsFeedScreenState extends State<ProjectsFeedScreen> {
 
   // ── Search & Filter Strip ──
 
-  Widget _buildSearchAndFilterHeader() {
+  Widget _buildSearchAndFilterHeader({bool isDesktop = false}) {
     return Container(
-      padding: const EdgeInsets.fromLTRB(20, 6, 20, 12),
+      padding: EdgeInsets.fromLTRB(
+        isDesktop ? 28 : 20,
+        6,
+        isDesktop ? 28 : 20,
+        12,
+      ),
       child: Column(
         children: [
           // Hyper Material 3 Search Bar matching People Screen

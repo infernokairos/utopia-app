@@ -24,6 +24,7 @@ import '../services/role_service.dart';
 import '../services/uni_chat_service.dart';
 import '../widgets/app_motion.dart';
 import '../widgets/chat_media_picker.dart';
+import '../widgets/desktop_shell_scope.dart';
 import '../widgets/m3_expressive_shape_loader.dart';
 import '../widgets/superuser_badge.dart';
 import '../widgets/unread_indicator_dot.dart';
@@ -1992,6 +1993,8 @@ class _UniChatScreenState extends State<UniChatScreen> {
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     final isDarkTheme = Theme.of(context).brightness == Brightness.dark;
+    final isDesktop = isDesktopLayout(context);
+    final canPop = Navigator.canPop(context);
 
     return Scaffold(
       backgroundColor: cs.surfaceContainerLowest,
@@ -1999,7 +2002,8 @@ class _UniChatScreenState extends State<UniChatScreen> {
         backgroundColor: cs.surfaceContainerLowest,
         elevation: 0,
         scrolledUnderElevation: 0,
-        titleSpacing: 0,
+        automaticallyImplyLeading: false,
+        titleSpacing: (_searchActive || canPop) ? 0 : 20,
         bottom: PreferredSize(
           preferredSize: const Size.fromHeight(0.6),
           child: Divider(
@@ -2019,10 +2023,12 @@ class _UniChatScreenState extends State<UniChatScreen> {
                   });
                 },
               )
-            : IconButton(
-                icon: Icon(Icons.arrow_back_rounded, color: cs.onSurface),
-                onPressed: () => Navigator.pop(context),
-              ),
+            : (canPop
+                ? IconButton(
+                    icon: Icon(Icons.arrow_back_rounded, color: cs.onSurface),
+                    onPressed: () => Navigator.pop(context),
+                  )
+                : null),
         title: _searchActive
             ? Container(
                 height: 40,
@@ -2301,7 +2307,10 @@ class _UniChatScreenState extends State<UniChatScreen> {
                     return ListView.builder(
                       reverse: true,
                       controller: _scrollController,
-                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                      padding: EdgeInsets.symmetric(
+                        horizontal: isDesktop ? 24 : 14,
+                        vertical: 10,
+                      ),
                       itemCount: docs.length,
                       itemBuilder: (context, index) {
                         final data = docs[index].data() as Map<String, dynamic>;
@@ -2313,7 +2322,7 @@ class _UniChatScreenState extends State<UniChatScreen> {
                         final isGroupedAbove = _isSameGroup(docs, index, index + 1);
                         final isGroupedBelow = _isSameGroup(docs, index, index - 1);
 
-                        return Column(
+                        final msgColumn = Column(
                           children: [
                             // Date separator (clean Interceptor pill)
                             if (showDateSep && ts != null)
@@ -2368,6 +2377,14 @@ class _UniChatScreenState extends State<UniChatScreen> {
                               ),
                             ),
                           ],
+                        );
+
+                        if (!isDesktop) return msgColumn;
+                        return Center(
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 880),
+                            child: msgColumn,
+                          ),
                         );
                       },
                     );
@@ -2704,129 +2721,157 @@ class _UniChatScreenState extends State<UniChatScreen> {
               ),
             ),
             padding: EdgeInsets.fromLTRB(
-              14,
+              isDesktop ? 24 : 14,
               8,
-              14,
+              isDesktop ? 24 : 14,
               MediaQuery.paddingOf(context).bottom + 10,
             ),
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.end,
-              children: [
-                // File & Image Attachment Button
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 2, right: 8),
-                  child: Material(
-                    color: Colors.transparent,
-                    child: InkWell(
-                      onTap: _sending ? null : _showAttachmentSheet,
-                      customBorder: const CircleBorder(),
-                      child: Container(
-                        width: 42,
-                        height: 42,
-                        decoration: BoxDecoration(
-                          color: cs.surfaceContainer,
-                          shape: BoxShape.circle,
-                        ),
-                        child: Center(
-                          child: Icon(
-                            Icons.add_rounded,
-                            color: cs.onSurfaceVariant,
-                            size: 22,
+            child: Center(
+              child: ConstrainedBox(
+                constraints: BoxConstraints(
+                  maxWidth: isDesktop ? 880 : double.infinity,
+                ),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    // File & Image Attachment Button
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 2, right: 8),
+                      child: Material(
+                        color: Colors.transparent,
+                        child: InkWell(
+                          onTap: _sending ? null : _showAttachmentSheet,
+                          customBorder: const CircleBorder(),
+                          child: Container(
+                            width: 42,
+                            height: 42,
+                            decoration: BoxDecoration(
+                              color: cs.surfaceContainer,
+                              shape: BoxShape.circle,
+                            ),
+                            child: Center(
+                              child: Icon(
+                                Icons.add_rounded,
+                                color: cs.onSurfaceVariant,
+                                size: 22,
+                              ),
+                            ),
                           ),
                         ),
                       ),
                     ),
-                  ),
-                ),
 
-                // Clean stroke-free input pill with quick GIF button
-                Expanded(
-                  child: Container(
-                    decoration: BoxDecoration(
-                      color: cs.surfaceContainerHigh,
-                      borderRadius: BorderRadius.circular(24),
-                    ),
-                    child: TextField(
-                      controller: _controller,
-                      focusNode: _focusNode,
-                      minLines: 1,
-                      maxLines: 5,
-                      style: GoogleFonts.inter(
-                        color: cs.onSurface,
-                        fontSize: 15,
-                      ),
-                      decoration: InputDecoration(
-                        hintText: _editingMessageId != null
-                            ? 'Edit message...'
-                            : (_pendingAttachment != null
-                                ? 'Add a caption (optional)...'
-                                : 'Message campus...'),
-                        hintStyle: GoogleFonts.inter(
-                          color: cs.onSurfaceVariant.withValues(alpha: 0.65),
-                          fontSize: 14.5,
-                        ),
-                        suffixIcon: _editingMessageId == null && _pendingAttachment == null
-                            ? IconButton(
-                                onPressed: _sending ? null : _openMediaPicker,
-                                tooltip: 'GIFs & Stickers',
-                                icon: Icon(
-                                  Icons.gif_box_outlined,
-                                  color: cs.onSurfaceVariant,
-                                  size: 22,
-                                ),
-                              )
-                            : null,
-                        filled: false,
-                        contentPadding: const EdgeInsets.symmetric(
-                          horizontal: 18,
-                          vertical: 11,
-                        ),
-                        border: InputBorder.none,
-                        enabledBorder: InputBorder.none,
-                        focusedBorder: InputBorder.none,
-                        disabledBorder: InputBorder.none,
-                      ),
-                      onSubmitted: (_) => _send(),
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 8),
-
-                // Flat Send Button
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 2),
-                  child: Material(
-                    color: Colors.transparent,
-                    child: InkWell(
-                      onTap: _send,
-                      customBorder: const CircleBorder(),
+                    // Clean stroke-free input pill with quick GIF button
+                    Expanded(
                       child: Container(
-                        width: 42,
-                        height: 42,
                         decoration: BoxDecoration(
-                          color: cs.primary,
-                          shape: BoxShape.circle,
+                          color: cs.surfaceContainerHigh,
+                          borderRadius: BorderRadius.circular(24),
                         ),
-                        child: Center(
-                          child: _sending
-                              ? M3ExpressiveShapeLoader(
-                                  size: 18,
-                                  showContainer: false,
-                                  color: cs.onPrimary,
-                                )
-                              : Icon(
-                                  _editingMessageId != null
-                                      ? Icons.check_rounded
-                                      : Icons.arrow_upward_rounded,
-                                  color: cs.onPrimary,
-                                  size: 20,
-                                ),
+                        child: Focus(
+                          canRequestFocus: false,
+                          skipTraversal: true,
+                          onKeyEvent: (node, event) {
+                            if (isDesktop &&
+                                event is KeyDownEvent &&
+                                event.logicalKey == LogicalKeyboardKey.enter &&
+                                !HardwareKeyboard.instance.isShiftPressed &&
+                                !HardwareKeyboard.instance.isControlPressed &&
+                                !HardwareKeyboard.instance.isAltPressed) {
+                              _send();
+                              return KeyEventResult.handled;
+                            }
+                            return KeyEventResult.ignored;
+                          },
+                          child: TextField(
+                            controller: _controller,
+                            focusNode: _focusNode,
+                            minLines: 1,
+                            maxLines: 5,
+                            style: GoogleFonts.inter(
+                              color: cs.onSurface,
+                              fontSize: 15,
+                            ),
+                            decoration: InputDecoration(
+                              hintText: _editingMessageId != null
+                                  ? 'Edit message...'
+                                  : (_pendingAttachment != null
+                                      ? 'Add a caption (optional)...'
+                                      : (isDesktop
+                                          ? 'Message campus (Enter to send)...'
+                                          : 'Message campus...')),
+                              hintStyle: GoogleFonts.inter(
+                                color: cs.onSurfaceVariant
+                                    .withValues(alpha: 0.65),
+                                fontSize: 14.5,
+                              ),
+                              suffixIcon: _editingMessageId == null &&
+                                      _pendingAttachment == null
+                                  ? IconButton(
+                                      onPressed:
+                                          _sending ? null : _openMediaPicker,
+                                      tooltip: 'GIFs & Stickers',
+                                      icon: Icon(
+                                        Icons.gif_box_outlined,
+                                        color: cs.onSurfaceVariant,
+                                        size: 22,
+                                      ),
+                                    )
+                                  : null,
+                              filled: false,
+                              contentPadding: const EdgeInsets.symmetric(
+                                horizontal: 18,
+                                vertical: 11,
+                              ),
+                              border: InputBorder.none,
+                              enabledBorder: InputBorder.none,
+                              focusedBorder: InputBorder.none,
+                              disabledBorder: InputBorder.none,
+                            ),
+                            onSubmitted: (_) => _send(),
+                          ),
                         ),
                       ),
                     ),
-                  ),
+                    const SizedBox(width: 8),
+
+                    // Flat Send Button
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 2),
+                      child: Material(
+                        color: Colors.transparent,
+                        child: InkWell(
+                          onTap: _send,
+                          customBorder: const CircleBorder(),
+                          child: Container(
+                            width: 42,
+                            height: 42,
+                            decoration: BoxDecoration(
+                              color: cs.primary,
+                              shape: BoxShape.circle,
+                            ),
+                            child: Center(
+                              child: _sending
+                                  ? M3ExpressiveShapeLoader(
+                                      size: 18,
+                                      showContainer: false,
+                                      color: cs.onPrimary,
+                                    )
+                                  : Icon(
+                                      _editingMessageId != null
+                                          ? Icons.check_rounded
+                                          : Icons.arrow_upward_rounded,
+                                      color: cs.onPrimary,
+                                      size: 20,
+                                    ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
-              ],
+              ),
             ),
           ),
         ],

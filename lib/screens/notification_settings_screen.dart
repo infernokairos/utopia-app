@@ -7,6 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../services/notification_service.dart';
 import '../theme/m3_expressive_theme.dart';
+import '../widgets/desktop_shell_scope.dart';
 import '../widgets/m3_expressive_shape_loader.dart';
 
 class NotificationSettingsScreen extends StatefulWidget {
@@ -163,19 +164,28 @@ class _NotificationSettingsScreenState extends State<NotificationSettingsScreen>
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
+    final isDesktop = isDesktopLayout(context);
 
     return Scaffold(
       backgroundColor: cs.surfaceContainerLowest,
       body: SafeArea(
-        child: Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 620),
-            child: _isLoading
-                ? const Center(child: M3ExpressiveShapeLoader(size: 44))
-                : ListView(
-                    physics: const BouncingScrollPhysics(),
-                    padding: const EdgeInsets.fromLTRB(20, 14, 20, 40),
-                    children: [
+        child: _isLoading
+            ? const Center(child: M3ExpressiveShapeLoader(size: 44))
+            : ListView(
+                physics: const BouncingScrollPhysics(),
+                padding: EdgeInsets.fromLTRB(
+                  isDesktop ? 32 : 20,
+                  isDesktop ? 24 : 14,
+                  isDesktop ? 32 : 20,
+                  40,
+                ),
+                children: [
+                  Center(
+                    child: ConstrainedBox(
+                      constraints: BoxConstraints(maxWidth: isDesktop ? 720 : 620),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
                       // ── Quiet Interceptor Header ──
                       Row(
                         crossAxisAlignment: CrossAxisAlignment.center,
@@ -278,10 +288,12 @@ class _NotificationSettingsScreenState extends State<NotificationSettingsScreen>
                           ),
                         ),
                       ),
-                    ],
+                        ],
+                      ),
+                    ),
                   ),
-          ),
-        ),
+                ],
+              ),
       ),
     );
   }

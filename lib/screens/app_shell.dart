@@ -1,21 +1,30 @@
 import 'dart:async';
-import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:cached_network_image/cached_network_image.dart';
+import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_animate/flutter_animate.dart';
-import 'package:shared_preferences/shared_preferences.dart';
-import 'package:cloud_firestore/cloud_firestore.dart';
-import 'package:firebase_auth/firebase_auth.dart';
-import 'package:share_plus/share_plus.dart';
 import 'package:google_fonts/google_fonts.dart';
+import 'package:share_plus/share_plus.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../main.dart';
 import '../services/app_update_service.dart';
+import '../services/follow_service.dart';
+import '../services/uni_chat_service.dart';
 import '../theme/m3_expressive_theme.dart';
 import '../widgets/app_motion.dart';
+import '../widgets/desktop_shell_scope.dart';
+import 'academics_screen.dart';
+import 'attendance_screen.dart';
+import 'event_notifications_screen.dart';
 import 'focus_screen.dart';
+import 'friends_screen.dart';
 import 'people_screen.dart';
 import 'profile_screen.dart';
+import 'projects_feed_screen.dart';
+import 'uni_chat_screen.dart';
 
 class AppShell extends StatefulWidget {
   const AppShell({super.key});
@@ -33,6 +42,15 @@ class AppShell extends StatefulWidget {
 class _AppShellState extends State<AppShell> {
   int _index = 0;
   late final PageController _pageController;
+
+  // PC desktop workspace state
+  DesktopTab _desktopTab = DesktopTab.home;
+  bool _sidebarCollapsed = false;
+  final Set<DesktopTab> _visitedDesktopTabs = {DesktopTab.home};
+  final Map<DesktopTab, GlobalKey<NavigatorState>> _desktopNavKeys = {
+    for (final tab in DesktopTab.values) tab: GlobalKey<NavigatorState>(),
+  };
+  final FollowService _followService = FollowService();
 
   final List<Widget?> _screens = [
     const FocusScreen(),
@@ -142,6 +160,33 @@ class _AppShellState extends State<AppShell> {
     }
   }
 
+  void _selectDesktopTab(DesktopTab tab) {
+    HapticFeedback.selectionClick();
+    FocusManager.instance.primaryFocus?.unfocus();
+    if (_desktopTab == tab) {
+      _desktopNavKeys[tab]?.currentState?.popUntil((r) => r.isFirst);
+      return;
+    }
+    setState(() {
+      _desktopTab = tab;
+      _visitedDesktopTabs.add(tab);
+    });
+  }
+
+  Widget _buildDesktopTabRoot(DesktopTab tab, String uniId) {
+    return switch (tab) {
+      DesktopTab.home => const FocusScreen(),
+      DesktopTab.attendance => const AttendanceScreen(),
+      DesktopTab.campusChat => UniChatScreen(universityId: uniId),
+      DesktopTab.academics => AcademicsScreen(universityId: uniId),
+      DesktopTab.friends => const FriendsScreen(),
+      DesktopTab.projects => const ProjectsFeedScreen(),
+      DesktopTab.people => const PeopleScreen(),
+      DesktopTab.notifications => const EventNotificationsScreen(),
+      DesktopTab.profile => const ProfileScreen(showBackButton: false),
+    };
+  }
+
   @override
   Widget build(BuildContext context) {
     return ValueListenableBuilder<AppTheme>(
@@ -150,7 +195,7 @@ class _AppShellState extends State<AppShell> {
         final cs = theme.colorScheme;
         final isDark = theme.isDark;
         final screenWidth = MediaQuery.sizeOf(context).width;
-        final isDesktopWeb = kIsWeb || screenWidth > 768;
+        final isDesktop = screenWidth >= kDesktopBreakpoint;
 
         final systemUiStyle = SystemUiOverlayStyle(
           statusBarColor: Colors.transparent,
@@ -163,17 +208,17 @@ class _AppShellState extends State<AppShell> {
           systemNavigationBarContrastEnforced: false,
         );
 
-        Widget wrapPage(Widget child) {
-          return _KeepAliveWrapper(
-            child: isDesktopWeb
-                ? Center(
-                    child: ConstrainedBox(
-                      constraints: const BoxConstraints(maxWidth: 960),
-                      child: child,
-                    ),
-                  )
-                : child,
+        if (isDesktop) {
+          return _buildDesktopShell(
+            cs: cs,
+            screenWidth: screenWidth,
+            systemUiStyle: systemUiStyle,
           );
+        }
+
+        // Mobile layout (< 900dp) — kept completely intact
+        Widget wrapPage(Widget child) {
+          return _KeepAliveWrapper(child: child);
         }
 
         return PopScope(
@@ -212,6 +257,620 @@ class _AppShellState extends State<AppShell> {
         );
       },
     );
+  }
+
+  Widget _buildDesktopShell({
+    required ColorScheme cs,
+    required double screenWidth,
+    required SystemUiOverlayStyle systemUiStyle,
+  }) {
+    final currentUid = FirebaseAuth.instance.currentUser?.uid ?? '';
+    final effectiveCompact = _sidebarCollapsed || screenWidth < 1120;
+
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) async {
+        if (didPop) return;
+        final nav = _desktopNavKeys[_desktopTab]?.currentState;
+        if (nav != null && nav.canPop()) {
+          await nav.maybePop();
+          return;
+        }
+        if (_desktopTab != DesktopTab.home) {
+          _selectDesktopTab(DesktopTab.home);
+        }
+      },
+      child: AnnotatedRegion<SystemUiOverlayStyle>(
+        value: systemUiStyle,
+        child: DesktopShellScope(
+          activeTab: _desktopTab,
+          onSelectTab: _selectDesktopTab,
+          child: Scaffold(
+            backgroundColor: cs.surfaceContainerLowest,
+            body: ValueListenableBuilder<int>(
+              valueListenable: U.universityNotifier,
+              builder: (context, _, _) {
+                return StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
+                  stream: currentUid.isNotEmpty
+                      ? FirebaseFirestore.instance
+                          .collection('users')
+                          .doc(currentUid)
+                          .snapshots()
+                      : const Stream.empty(),
+                  builder: (context, userSnap) {
+                    final userData = userSnap.data?.data() ?? const {};
+                    final liveUniId =
+                        (userData['selectedUniversityId'] as String? ?? '')
+                            .trim();
+                    final liveUniName = (userData['universityName'] as String? ??
+                            userData['university'] as String? ??
+                            '')
+                        .trim();
+                    final uniId = liveUniId.isNotEmpty
+                        ? liveUniId
+                        : (U.cachedUniversityId.isNotEmpty
+                            ? U.cachedUniversityId
+                            : 'support');
+                    final uniName = liveUniName.isNotEmpty
+                        ? liveUniName
+                        : U.cachedUniversityName;
+                    final hasSelectedUniversity =
+                        liveUniId.isNotEmpty ||
+                        U.cachedUniversityId.isNotEmpty ||
+                        uniName.isNotEmpty;
+                    final showAttendance = !hasSelectedUniversity ||
+                        U.isAdityaCollege(uniId, uniName);
+
+                    return Row(
+                      children: [
+                        _DesktopSidebar(
+                          activeTab: _desktopTab,
+                          compact: effectiveCompact,
+                          canToggleCollapse: screenWidth >= 1120,
+                          onToggleCollapse: () {
+                            HapticFeedback.selectionClick();
+                            setState(
+                              () => _sidebarCollapsed = !_sidebarCollapsed,
+                            );
+                          },
+                          onSelectTab: _selectDesktopTab,
+                          showAttendance: showAttendance,
+                          universityId: uniId,
+                          currentUid: currentUid,
+                          userData: userData,
+                          followService: _followService,
+                        ),
+                        Expanded(
+                          child: IndexedStack(
+                            index: _desktopTab.index,
+                            children: [
+                              for (final tab in DesktopTab.values)
+                                _visitedDesktopTabs.contains(tab)
+                                    ? Navigator(
+                                        key: _desktopNavKeys[tab],
+                                        onGenerateRoute: (_) =>
+                                            MaterialPageRoute<void>(
+                                          builder: (_) => _buildDesktopTabRoot(
+                                            tab,
+                                            uniId,
+                                          ),
+                                        ),
+                                      )
+                                    : const SizedBox.shrink(),
+                            ],
+                          ),
+                        ),
+                      ],
+                    );
+                  },
+                );
+              },
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _DesktopSidebar extends StatelessWidget {
+  const _DesktopSidebar({
+    required this.activeTab,
+    required this.compact,
+    required this.canToggleCollapse,
+    required this.onToggleCollapse,
+    required this.onSelectTab,
+    required this.showAttendance,
+    required this.universityId,
+    required this.currentUid,
+    required this.userData,
+    required this.followService,
+  });
+
+  final DesktopTab activeTab;
+  final bool compact;
+  final bool canToggleCollapse;
+  final VoidCallback onToggleCollapse;
+  final ValueChanged<DesktopTab> onSelectTab;
+  final bool showAttendance;
+  final String universityId;
+  final String currentUid;
+  final Map<String, dynamic> userData;
+  final FollowService followService;
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final authUser = FirebaseAuth.instance.currentUser;
+    final displayName = UtopiaApp.sanitizeDisplayName(
+      (userData['displayName'] as String?) ?? authUser?.displayName,
+    );
+    final rawPhoto = (userData['photoUrl'] as String?)?.trim();
+    final photoUrl = (rawPhoto != null && rawPhoto.isNotEmpty)
+        ? rawPhoto
+        : authUser?.photoURL;
+
+    return AnimatedContainer(
+      duration: const Duration(milliseconds: 220),
+      curve: Curves.easeOutCubic,
+      width: compact ? 74 : 232,
+      decoration: BoxDecoration(
+        color: cs.surfaceContainerLow,
+        border: Border(
+          right: BorderSide(
+            color: cs.outlineVariant.withValues(alpha: 0.25),
+            width: 1,
+          ),
+        ),
+      ),
+      child: SafeArea(
+        right: false,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            // Top Brand + Collapse Control
+            Padding(
+              padding: EdgeInsets.fromLTRB(
+                compact ? 12 : 20,
+                20,
+                compact ? 12 : 12,
+                16,
+              ),
+              child: compact
+                  ? Center(
+                      child: InkWell(
+                        onTap: () => onSelectTab(DesktopTab.home),
+                        borderRadius: BorderRadius.circular(12),
+                        child: Padding(
+                          padding: const EdgeInsets.all(6),
+                          child: Text.rich(
+                            TextSpan(
+                              text: 'u',
+                              style: GoogleFonts.inter(
+                                fontSize: 22,
+                                fontWeight: FontWeight.w800,
+                                letterSpacing: -0.8,
+                                color: cs.onSurface,
+                              ),
+                              children: [
+                                TextSpan(
+                                  text: '.',
+                                  style: TextStyle(color: cs.primary),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    )
+                  : Row(
+                      children: [
+                        Expanded(
+                          child: GestureDetector(
+                            onTap: () => onSelectTab(DesktopTab.home),
+                            behavior: HitTestBehavior.opaque,
+                            child: Text.rich(
+                              TextSpan(
+                                text: 'utopia',
+                                style: GoogleFonts.inter(
+                                  fontSize: 24,
+                                  fontWeight: FontWeight.w700,
+                                  letterSpacing: -1.0,
+                                  color: cs.onSurface,
+                                ),
+                                children: [
+                                  TextSpan(
+                                    text: '.',
+                                    style: TextStyle(color: cs.primary),
+                                  ),
+                                ],
+                              ),
+                              maxLines: 1,
+                            ),
+                          ),
+                        ),
+                        if (canToggleCollapse)
+                          IconButton(
+                            onPressed: onToggleCollapse,
+                            tooltip: 'Collapse sidebar',
+                            icon: const Icon(
+                              Icons.keyboard_double_arrow_left_rounded,
+                              size: 19,
+                            ),
+                            color: cs.onSurfaceVariant,
+                            visualDensity: VisualDensity.compact,
+                          ),
+                      ],
+                    ),
+            ),
+
+            if (compact && canToggleCollapse)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: Center(
+                  child: IconButton(
+                    onPressed: onToggleCollapse,
+                    tooltip: 'Expand sidebar',
+                    icon: const Icon(
+                      Icons.keyboard_double_arrow_right_rounded,
+                      size: 19,
+                    ),
+                    color: cs.onSurfaceVariant,
+                    visualDensity: VisualDensity.compact,
+                  ),
+                ),
+              ),
+
+            // Primary Navigation
+            Expanded(
+              child: ListView(
+                padding: EdgeInsets.symmetric(
+                  horizontal: compact ? 10 : 12,
+                  vertical: 4,
+                ),
+                children: [
+                  _SidebarItem(
+                    label: 'Home',
+                    icon: Icons.home_outlined,
+                    activeIcon: Icons.home_rounded,
+                    selected: activeTab == DesktopTab.home,
+                    compact: compact,
+                    onTap: () => onSelectTab(DesktopTab.home),
+                  ),
+                  if (showAttendance)
+                    _SidebarItem(
+                      label: 'Attendance',
+                      icon: Icons.donut_large_outlined,
+                      activeIcon: Icons.donut_large_rounded,
+                      selected: activeTab == DesktopTab.attendance,
+                      compact: compact,
+                      onTap: () => onSelectTab(DesktopTab.attendance),
+                    ),
+                  StreamBuilder<bool>(
+                    stream: UniChatService().unreadStatusStream(universityId),
+                    initialData: false,
+                    builder: (context, snap) {
+                      final hasUnread = snap.data ?? false;
+                      return _SidebarItem(
+                        label: 'Campus Chat',
+                        icon: Icons.forum_outlined,
+                        activeIcon: Icons.forum_rounded,
+                        selected: activeTab == DesktopTab.campusChat,
+                        compact: compact,
+                        showDot: hasUnread,
+                        onTap: () => onSelectTab(DesktopTab.campusChat),
+                      );
+                    },
+                  ),
+                  _SidebarItem(
+                    label: 'Academics',
+                    icon: Icons.menu_book_outlined,
+                    activeIcon: Icons.menu_book_rounded,
+                    selected: activeTab == DesktopTab.academics,
+                    compact: compact,
+                    onTap: () => onSelectTab(DesktopTab.academics),
+                  ),
+                  StreamBuilder<int>(
+                    stream: currentUid.isNotEmpty
+                        ? followService.pendingRequestsCountStream(currentUid)
+                        : const Stream.empty(),
+                    initialData: 0,
+                    builder: (context, snap) {
+                      final count = snap.data ?? 0;
+                      return _SidebarItem(
+                        label: 'Friends',
+                        icon: Icons.chat_bubble_outline_rounded,
+                        activeIcon: Icons.chat_bubble_rounded,
+                        selected: activeTab == DesktopTab.friends,
+                        compact: compact,
+                        badgeCount: count,
+                        onTap: () => onSelectTab(DesktopTab.friends),
+                      );
+                    },
+                  ),
+                  _SidebarItem(
+                    label: 'Projects',
+                    icon: Icons.rocket_launch_outlined,
+                    activeIcon: Icons.rocket_launch_rounded,
+                    selected: activeTab == DesktopTab.projects,
+                    compact: compact,
+                    onTap: () => onSelectTab(DesktopTab.projects),
+                  ),
+                  _SidebarItem(
+                    label: 'People',
+                    icon: Icons.groups_outlined,
+                    activeIcon: Icons.groups_rounded,
+                    selected: activeTab == DesktopTab.people,
+                    compact: compact,
+                    onTap: () => onSelectTab(DesktopTab.people),
+                  ),
+                ],
+              ),
+            ),
+
+            // Bottom Utilities (Notifications & Profile)
+            Divider(
+              height: 1,
+              thickness: 1,
+              indent: compact ? 14 : 18,
+              endIndent: compact ? 14 : 18,
+              color: cs.outlineVariant.withValues(alpha: 0.22),
+            ),
+            Padding(
+              padding: EdgeInsets.fromLTRB(
+                compact ? 10 : 12,
+                10,
+                compact ? 10 : 12,
+                14,
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  _SidebarItem(
+                    label: 'Notifications',
+                    icon: Icons.notifications_none_rounded,
+                    activeIcon: Icons.notifications_rounded,
+                    selected: activeTab == DesktopTab.notifications,
+                    compact: compact,
+                    onTap: () => onSelectTab(DesktopTab.notifications),
+                  ),
+                  const SizedBox(height: 4),
+                  _SidebarProfileTile(
+                    displayName: displayName,
+                    photoUrl: photoUrl,
+                    selected: activeTab == DesktopTab.profile,
+                    compact: compact,
+                    onTap: () => onSelectTab(DesktopTab.profile),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _SidebarItem extends StatelessWidget {
+  const _SidebarItem({
+    required this.label,
+    required this.icon,
+    required this.activeIcon,
+    required this.selected,
+    required this.compact,
+    required this.onTap,
+    this.showDot = false,
+    this.badgeCount = 0,
+  });
+
+  final String label;
+  final IconData icon;
+  final IconData activeIcon;
+  final bool selected;
+  final bool compact;
+  final VoidCallback onTap;
+  final bool showDot;
+  final int badgeCount;
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final fg = selected ? cs.onPrimaryContainer : cs.onSurfaceVariant;
+    final iconWidget = Stack(
+      clipBehavior: Clip.none,
+      children: [
+        Icon(selected ? activeIcon : icon, size: 20, color: fg),
+        if (compact && (showDot || badgeCount > 0))
+          Positioned(
+            right: -3,
+            top: -3,
+            child: Container(
+              width: 8,
+              height: 8,
+              decoration: BoxDecoration(
+                color: cs.primary,
+                shape: BoxShape.circle,
+              ),
+            ),
+          ),
+      ],
+    );
+
+    final tile = Padding(
+      padding: const EdgeInsets.symmetric(vertical: 2),
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(14),
+          hoverColor: cs.onSurface.withValues(alpha: 0.04),
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 160),
+            curve: Curves.easeOutCubic,
+            padding: EdgeInsets.symmetric(
+              horizontal: compact ? 0 : 14,
+              vertical: 10,
+            ),
+            decoration: BoxDecoration(
+              color: selected ? cs.primaryContainer : Colors.transparent,
+              borderRadius: BorderRadius.circular(14),
+            ),
+            child: compact
+                ? Center(child: iconWidget)
+                : Row(
+                    children: [
+                      iconWidget,
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Text(
+                          label,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: GoogleFonts.inter(
+                            fontSize: 13.5,
+                            fontWeight:
+                                selected ? FontWeight.w600 : FontWeight.w500,
+                            letterSpacing: -0.1,
+                            color: selected ? cs.onPrimaryContainer : cs.onSurface,
+                          ),
+                        ),
+                      ),
+                      if (badgeCount > 0)
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 7,
+                            vertical: 2,
+                          ),
+                          decoration: BoxDecoration(
+                            color: cs.primary,
+                            borderRadius: M3Shapes.fullRadius,
+                          ),
+                          child: Text(
+                            badgeCount > 9 ? '9+' : '$badgeCount',
+                            style: GoogleFonts.inter(
+                              color: cs.onPrimary,
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        )
+                      else if (showDot)
+                        Container(
+                          width: 7,
+                          height: 7,
+                          decoration: BoxDecoration(
+                            color: cs.primary,
+                            shape: BoxShape.circle,
+                          ),
+                        ),
+                    ],
+                  ),
+          ),
+        ),
+      ),
+    );
+
+    return compact ? Tooltip(message: label, child: tile) : tile;
+  }
+}
+
+class _SidebarProfileTile extends StatelessWidget {
+  const _SidebarProfileTile({
+    required this.displayName,
+    required this.photoUrl,
+    required this.selected,
+    required this.compact,
+    required this.onTap,
+  });
+
+  final String displayName;
+  final String? photoUrl;
+  final bool selected;
+  final bool compact;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final avatar = CircleAvatar(
+      radius: 14,
+      backgroundColor: selected ? cs.primary : cs.primaryContainer,
+      backgroundImage: (photoUrl != null && photoUrl!.isNotEmpty)
+          ? CachedNetworkImageProvider(photoUrl!)
+          : null,
+      child: (photoUrl == null || photoUrl!.isEmpty)
+          ? Text(
+              displayName.isNotEmpty ? displayName[0].toUpperCase() : 'U',
+              style: GoogleFonts.inter(
+                color: selected ? cs.onPrimary : cs.onPrimaryContainer,
+                fontSize: 12,
+                fontWeight: FontWeight.w700,
+              ),
+            )
+          : null,
+    );
+
+    final tile = Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(14),
+        hoverColor: cs.onSurface.withValues(alpha: 0.04),
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 160),
+          padding: EdgeInsets.symmetric(
+            horizontal: compact ? 0 : 12,
+            vertical: 9,
+          ),
+          decoration: BoxDecoration(
+            color: selected ? cs.primaryContainer : Colors.transparent,
+            borderRadius: BorderRadius.circular(14),
+          ),
+          child: compact
+              ? Center(child: avatar)
+              : Row(
+                  children: [
+                    avatar,
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            displayName,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: GoogleFonts.inter(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w600,
+                              color: selected
+                                  ? cs.onPrimaryContainer
+                                  : cs.onSurface,
+                            ),
+                          ),
+                          Text(
+                            'Profile & settings',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: GoogleFonts.inter(
+                              fontSize: 11,
+                              color: selected
+                                  ? cs.onPrimaryContainer.withValues(alpha: 0.78)
+                                  : cs.onSurfaceVariant,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+        ),
+      ),
+    );
+
+    return compact ? Tooltip(message: 'Profile', child: tile) : tile;
   }
 }
 

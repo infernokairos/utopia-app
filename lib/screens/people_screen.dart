@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
+import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_animate/flutter_animate.dart';
@@ -13,6 +14,7 @@ import '../services/follow_service.dart';
 import '../services/people_interaction_service.dart';
 import '../services/role_service.dart';
 import '../widgets/app_motion.dart';
+import '../widgets/desktop_shell_scope.dart';
 import '../widgets/m3_expressive_shape_loader.dart';
 import '../widgets/instagram_badge.dart';
 import '../widgets/report_user_sheet.dart';
@@ -285,6 +287,26 @@ class _PeopleScreenState extends State<PeopleScreen> {
                 return nameA.compareTo(nameB);
               });
 
+            final desktopScope = DesktopShellScope.maybeOf(context);
+            final screenWidth = MediaQuery.sizeOf(context).width;
+            final isDesktop = screenWidth >= kDesktopBreakpoint;
+
+            Widget desktopWrap(Widget sliver) {
+              if (!isDesktop) return sliver;
+              return SliverLayoutBuilder(
+                builder: (context, constraints) {
+                  final side = math.max(
+                    28.0,
+                    (constraints.crossAxisExtent - 1160.0) / 2.0,
+                  );
+                  return SliverPadding(
+                    padding: EdgeInsets.symmetric(horizontal: side),
+                    sliver: sliver,
+                  );
+                },
+              );
+            }
+
             return GestureDetector(
               behavior: HitTestBehavior.translucent,
               onTap: () => _searchFocusNode.unfocus(),
@@ -294,100 +316,121 @@ class _PeopleScreenState extends State<PeopleScreen> {
                 keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
                 slivers: [
                   // ── 1. Interceptor-style Minimal Header Bar ──────────────────────
-                  SliverToBoxAdapter(
-                    child: Padding(
-                      padding: const EdgeInsets.fromLTRB(24, 24, 16, 12),
-                      child: Row(
-                        crossAxisAlignment: CrossAxisAlignment.center,
-                        children: [
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text.rich(
-                                  TextSpan(
-                                    text: 'people',
-                                    style: GoogleFonts.inter(
-                                      color: cs.onSurface,
-                                      fontSize: 32,
-                                      fontWeight: FontWeight.w700,
-                                      letterSpacing: -1.2,
-                                    ),
-                                    children: [
-                                      TextSpan(
-                                        text: '.',
-                                        style: TextStyle(color: cs.primary),
-                                      ),
-                                    ],
-                                  ),
-                                  maxLines: 1,
-                                ),
-                                const SizedBox(height: 2),
-                                Text(
-                                  totalCount > 0
-                                      ? '$totalCount members'
-                                      : 'Campus directory',
-                                  style: GoogleFonts.inter(
-                                    color: cs.onSurfaceVariant,
-                                    fontSize: 12.5,
-                                    fontWeight: FontWeight.w400,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-
-                          // Friends / Requests icon button
-                          StreamBuilder<int>(
-                            stream: _followService.pendingRequestsCountStream(
-                              _currentUid,
-                            ),
-                            builder: (context, reqSnap) {
-                              final reqCount = reqSnap.data ?? 0;
-                              return Stack(
-                                clipBehavior: Clip.none,
+                  desktopWrap(
+                    SliverToBoxAdapter(
+                      child: Padding(
+                        padding: EdgeInsets.fromLTRB(
+                          isDesktop ? 0 : 24,
+                          24,
+                          isDesktop ? 0 : 16,
+                          12,
+                        ),
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.center,
+                          children: [
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
-                                  IconButton(
-                                    onPressed: () {
-                                      _searchFocusNode.unfocus();
-                                      Navigator.of(context).push(
-                                        buildForwardRoute(const FriendsScreen()),
-                                      );
-                                    },
-                                    icon: const Icon(
-                                      Icons.people_outline_rounded,
+                                  Text.rich(
+                                    TextSpan(
+                                      text: 'people',
+                                      style: GoogleFonts.inter(
+                                        color: cs.onSurface,
+                                        fontSize: 32,
+                                        fontWeight: FontWeight.w700,
+                                        letterSpacing: -1.2,
+                                      ),
+                                      children: [
+                                        TextSpan(
+                                          text: '.',
+                                          style: TextStyle(color: cs.primary),
+                                        ),
+                                      ],
                                     ),
-                                    color: cs.onSurfaceVariant,
-                                    iconSize: 23,
-                                    tooltip: 'Friends',
+                                    maxLines: 1,
                                   ),
-                                  if (reqCount > 0)
-                                    Positioned(
-                                      right: 8,
-                                      top: 8,
-                                      child: Container(
-                                        width: 8,
-                                        height: 8,
-                                        decoration: BoxDecoration(
-                                          color: cs.primary,
-                                          shape: BoxShape.circle,
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    totalCount > 0
+                                        ? '$totalCount members'
+                                        : 'Campus directory',
+                                    style: GoogleFonts.inter(
+                                      color: cs.onSurfaceVariant,
+                                      fontSize: 12.5,
+                                      fontWeight: FontWeight.w400,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+
+                            // Friends / Requests icon button
+                            StreamBuilder<int>(
+                              stream: _followService.pendingRequestsCountStream(
+                                _currentUid,
+                              ),
+                              builder: (context, reqSnap) {
+                                final reqCount = reqSnap.data ?? 0;
+                                return Stack(
+                                  clipBehavior: Clip.none,
+                                  children: [
+                                    IconButton(
+                                      onPressed: () {
+                                        _searchFocusNode.unfocus();
+                                        if (desktopScope != null) {
+                                          desktopScope.onSelectTab(
+                                            DesktopTab.friends,
+                                          );
+                                        } else {
+                                          Navigator.of(context).push(
+                                            buildForwardRoute(
+                                              const FriendsScreen(),
+                                            ),
+                                          );
+                                        }
+                                      },
+                                      icon: const Icon(
+                                        Icons.people_outline_rounded,
+                                      ),
+                                      color: cs.onSurfaceVariant,
+                                      iconSize: 23,
+                                      tooltip: 'Friends',
+                                    ),
+                                    if (reqCount > 0)
+                                      Positioned(
+                                        right: 8,
+                                        top: 8,
+                                        child: Container(
+                                          width: 8,
+                                          height: 8,
+                                          decoration: BoxDecoration(
+                                            color: cs.primary,
+                                            shape: BoxShape.circle,
+                                          ),
                                         ),
                                       ),
-                                    ),
-                                ],
-                              );
-                            },
-                          ),
-                        ],
+                                  ],
+                                );
+                              },
+                            ),
+                          ],
+                        ),
                       ),
                     ),
                   ),
 
                   // ── 2. Search Bar (Preserved Pill Style with Interceptor Tokens) ──
-                  SliverToBoxAdapter(
-                    child: Padding(
-                      padding: const EdgeInsets.fromLTRB(20, 6, 20, 12),
-                      child: Row(
+                  desktopWrap(
+                    SliverToBoxAdapter(
+                      child: Padding(
+                        padding: EdgeInsets.fromLTRB(
+                          isDesktop ? 0 : 20,
+                          6,
+                          isDesktop ? 0 : 20,
+                          12,
+                        ),
+                        child: Row(
                         children: [
                           Expanded(
                             child: AnimatedContainer(
@@ -503,18 +546,22 @@ class _PeopleScreenState extends State<PeopleScreen> {
                       ),
                     ),
                   ),
+                  ),
 
                   // ── 3. Filter Chips ────────────────────────────
-                  SliverToBoxAdapter(
-                    child: Padding(
-                      padding: const EdgeInsets.fromLTRB(0, 4, 0, 12),
-                      child: SizedBox(
-                        height: 38,
-                        child: ListView(
-                          scrollDirection: Axis.horizontal,
-                          physics: const BouncingScrollPhysics(),
-                          padding: const EdgeInsets.symmetric(horizontal: 20),
-                          children: [
+                  desktopWrap(
+                    SliverToBoxAdapter(
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(0, 4, 0, 12),
+                        child: SizedBox(
+                          height: 38,
+                          child: ListView(
+                            scrollDirection: Axis.horizontal,
+                            physics: const BouncingScrollPhysics(),
+                            padding: EdgeInsets.symmetric(
+                              horizontal: isDesktop ? 0 : 20,
+                            ),
+                            children: [
                             _buildFilterPill(
                               id: 'All',
                               label: 'All',
@@ -599,10 +646,11 @@ class _PeopleScreenState extends State<PeopleScreen> {
                       ),
                     ),
                   ),
+                  ),
 
                   // ── 4. Main List Content ──────────────────────────────────────
                   if (userSnap.connectionState == ConnectionState.waiting)
-                    const SliverToBoxAdapter(child: _PeopleSkeleton())
+                    desktopWrap(const SliverToBoxAdapter(child: _PeopleSkeleton()))
                   else if (userSnap.hasError)
                     SliverFillRemaining(
                       hasScrollBody: false,
@@ -624,6 +672,66 @@ class _PeopleScreenState extends State<PeopleScreen> {
                                 ? 'No verified members found.'
                                 : 'Try changing your branch filter.'),
                       ).animate().fadeIn(duration: 250.ms).scaleXY(begin: 0.9, end: 1.0, curve: Curves.easeOutBack),
+                    )
+                  else if (isDesktop)
+                    desktopWrap(
+                      SliverPadding(
+                        padding: const EdgeInsets.fromLTRB(0, 4, 0, 32),
+                        sliver: SliverGrid(
+                          key: ValueKey(
+                            'grid-$_selectedFilter-${query.isNotEmpty}',
+                          ),
+                          gridDelegate:
+                              SliverGridDelegateWithFixedCrossAxisCount(
+                            crossAxisCount: screenWidth >= 1280 ? 3 : 2,
+                            crossAxisSpacing: 12,
+                            mainAxisSpacing: 12,
+                            mainAxisExtent: 82,
+                          ),
+                          delegate: SliverChildBuilderDelegate(
+                            (context, index) {
+                              final user = filteredUsers[index];
+                              final uid = user['uid'].toString();
+                              final cleanName = UtopiaApp.sanitizeDisplayName(
+                                (user['displayName'] ?? 'Student').toString(),
+                              );
+
+                              return Container(
+                                decoration: BoxDecoration(
+                                  color: cs.surfaceContainer,
+                                  borderRadius: BorderRadius.circular(18),
+                                ),
+                                clipBehavior: Clip.antiAlias,
+                                child: Center(
+                                  child: _PeerListTile(
+                                    key: ValueKey('peer-grid-$uid'),
+                                    user: user,
+                                    currentUid: _currentUid,
+                                    followService: _followService,
+                                    onTap: () {
+                                      Navigator.of(context).push(
+                                        buildForwardRoute(
+                                          UserProfileScreen(
+                                            uid: uid,
+                                            displayName: cleanName,
+                                            email:
+                                                (user['email'] ?? '').toString(),
+                                            photoUrl:
+                                                user['photoUrl']?.toString(),
+                                          ),
+                                        ),
+                                      );
+                                    },
+                                    onLongPress: () =>
+                                        _openQuickPeekSheet(user),
+                                  ),
+                                ),
+                              );
+                            },
+                            childCount: filteredUsers.length,
+                          ),
+                        ),
+                      ),
                     )
                   else
                     SliverPadding(

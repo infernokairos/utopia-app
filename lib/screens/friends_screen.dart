@@ -14,6 +14,7 @@ import '../services/chat_service.dart';
 import '../services/follow_service.dart';
 import '../theme/m3_expressive_theme.dart';
 import '../widgets/app_motion.dart';
+import '../widgets/desktop_shell_scope.dart';
 import '../widgets/m3_expressive_shape_loader.dart';
 import '../widgets/superuser_badge.dart';
 import '../widgets/utopia_snackbar.dart';
@@ -74,6 +75,7 @@ class _FriendsScreenState extends State<FriendsScreen> {
   final FocusNode _searchFocusNode = FocusNode();
   bool _isSearchFocused = false;
   _FriendsFilter _activeFilter = _FriendsFilter.all;
+  Map<String, dynamic>? _selectedChatUser;
 
   // Live stream state
   StreamSubscription<Map<String, Map<String, dynamic>>>? _recentChatsSub;
@@ -613,6 +615,11 @@ class _FriendsScreenState extends State<FriendsScreen> {
 
   void _openChat(Map<String, dynamic> user) {
     _searchFocusNode.unfocus();
+    if (MediaQuery.sizeOf(context).width >= 960) {
+      HapticFeedback.selectionClick();
+      setState(() => _selectedChatUser = user);
+      return;
+    }
     final uid = user['uid'].toString();
     final displayName = UtopiaApp.sanitizeDisplayName(
       (user['displayName'] ?? 'Friend').toString(),
@@ -971,14 +978,15 @@ class _FriendsScreenState extends State<FriendsScreen> {
             ? '${allUsers.length} ${allUsers.length == 1 ? 'friend' : 'friends'}'
             : 'Direct messages');
 
-    return Scaffold(
-      backgroundColor: cs.surfaceContainerLowest,
-      body: SafeArea(
-        bottom: false,
-        child: GestureDetector(
-          behavior: HitTestBehavior.translucent,
-          onTap: () => _searchFocusNode.unfocus(),
-          child: CustomScrollView(
+    final desktopScope = DesktopShellScope.maybeOf(context);
+    final isSplitPane = MediaQuery.sizeOf(context).width >= 960;
+
+    final listPane = SafeArea(
+      bottom: false,
+      child: GestureDetector(
+        behavior: HitTestBehavior.translucent,
+        onTap: () => _searchFocusNode.unfocus(),
+        child: CustomScrollView(
             physics: const BouncingScrollPhysics(
               parent: AlwaysScrollableScrollPhysics(),
             ),
@@ -1364,9 +1372,13 @@ class _FriendsScreenState extends State<FriendsScreen> {
                         'Link up with classmates in People to start messaging.',
                     actionLabel: 'Browse People',
                     onAction: () {
-                      Navigator.of(context).push(
-                        buildForwardRoute(const PeopleScreen()),
-                      );
+                      if (desktopScope != null) {
+                        desktopScope.onSelectTab(DesktopTab.people);
+                      } else {
+                        Navigator.of(context).push(
+                          buildForwardRoute(const PeopleScreen()),
+                        );
+                      }
                     },
                   ),
                 )
@@ -1422,6 +1434,8 @@ class _FriendsScreenState extends State<FriendsScreen> {
                         summary: summary,
                         currentUid: _currentUid,
                         isTyping: isTyping,
+                        selected: isSplitPane &&
+                            _selectedChatUser?['uid']?.toString() == uid,
                         onTap: () => _openChat(user),
                         onAvatarTap: () => _openProfile(user),
                         onLongPress: () => _showRowActions(user, summary),
@@ -1432,6 +1446,86 @@ class _FriendsScreenState extends State<FriendsScreen> {
             ],
           ),
         ),
+    );
+
+    if (!isSplitPane) {
+      return Scaffold(
+        backgroundColor: cs.surfaceContainerLowest,
+        body: listPane,
+      );
+    }
+
+    final selected = _selectedChatUser;
+    final selectedUid = selected?['uid']?.toString() ?? '';
+    final selectedName = selected != null
+        ? UtopiaApp.sanitizeDisplayName(
+            (selected['displayName'] ?? 'Friend').toString(),
+          )
+        : '';
+
+    return Scaffold(
+      backgroundColor: cs.surfaceContainerLowest,
+      body: Row(
+        children: [
+          SizedBox(width: 360, child: listPane),
+          VerticalDivider(
+            width: 1,
+            thickness: 1,
+            color: cs.outlineVariant.withValues(alpha: 0.22),
+          ),
+          Expanded(
+            child: selected != null && selectedUid.isNotEmpty
+                ? ChatScreen(
+                    key: ValueKey('split-chat-$selectedUid'),
+                    otherUserId: selectedUid,
+                    displayName: selectedName,
+                    email: (selected['email'] ?? '').toString(),
+                    photoUrl: selected['photoUrl']?.toString(),
+                    embedded: true,
+                  )
+                : Center(
+                    child: Padding(
+                      padding: const EdgeInsets.all(32),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Container(
+                            width: 60,
+                            height: 60,
+                            decoration: BoxDecoration(
+                              color: cs.surfaceContainer,
+                              shape: BoxShape.circle,
+                            ),
+                            child: Icon(
+                              Icons.chat_bubble_outline_rounded,
+                              size: 26,
+                              color: cs.onSurfaceVariant,
+                            ),
+                          ),
+                          const SizedBox(height: 16),
+                          Text(
+                            'Select a conversation',
+                            style: GoogleFonts.inter(
+                              fontSize: 16,
+                              fontWeight: FontWeight.w600,
+                              letterSpacing: -0.2,
+                              color: cs.onSurface,
+                            ),
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            'Choose a friend on the left to start chatting',
+                            style: GoogleFonts.inter(
+                              fontSize: 13,
+                              color: cs.onSurfaceVariant,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+          ),
+        ],
       ),
     );
   }
@@ -1513,6 +1607,7 @@ class _FriendRow extends StatelessWidget {
     required this.summary,
     required this.currentUid,
     required this.isTyping,
+    this.selected = false,
     required this.onTap,
     required this.onAvatarTap,
     required this.onLongPress,
@@ -1522,6 +1617,7 @@ class _FriendRow extends StatelessWidget {
   final _CachedChatSummary summary;
   final String currentUid;
   final bool isTyping;
+  final bool selected;
   final VoidCallback onTap;
   final VoidCallback onAvatarTap;
   final VoidCallback onLongPress;
@@ -1568,11 +1664,13 @@ class _FriendRow extends StatelessWidget {
     final timeLabel = _formatChatTime(summary.lastMessageTimeMillis);
     final roleBadge = RoleBadge.fromUserData(user, size: 14);
 
-    return InkWell(
-      onTap: onTap,
-      onLongPress: onLongPress,
-      splashColor: cs.primary.withValues(alpha: 0.06),
-      highlightColor: cs.primary.withValues(alpha: 0.03),
+    return Material(
+      color: selected ? cs.surfaceContainerHigh : Colors.transparent,
+      child: InkWell(
+        onTap: onTap,
+        onLongPress: onLongPress,
+        splashColor: cs.primary.withValues(alpha: 0.06),
+        highlightColor: cs.primary.withValues(alpha: 0.03),
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 11),
         child: Row(
@@ -1773,6 +1871,7 @@ class _FriendRow extends StatelessWidget {
             ),
           ],
         ),
+      ),
       ),
     );
   }
