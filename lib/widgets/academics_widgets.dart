@@ -285,20 +285,24 @@ class AcademicContextSheet extends StatelessWidget {
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
 
-    return Container(
-      constraints: BoxConstraints(
-        maxHeight: MediaQuery.sizeOf(context).height * 0.88,
-      ),
-      decoration: BoxDecoration(
-        color: cs.surfaceContainerLow,
-        borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
-      ),
-      child: SingleChildScrollView(
-        padding: const EdgeInsets.fromLTRB(22, 12, 22, 28),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
+    return Center(
+      heightFactor: 1.0,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 560),
+        child: Container(
+          constraints: BoxConstraints(
+            maxHeight: MediaQuery.sizeOf(context).height * 0.88,
+          ),
+          decoration: BoxDecoration(
+            color: cs.surfaceContainerLow,
+            borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
+          ),
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(22, 12, 22, 28),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
           Center(
             child: Container(
               width: 38,
@@ -615,6 +619,8 @@ class AcademicContextSheet extends StatelessWidget {
         ],
         ),
       ),
+        ),
+      ),
     );
   }
 }
@@ -638,20 +644,24 @@ class AcademicTagPickerSheet extends StatelessWidget {
     final cs = Theme.of(context).colorScheme;
     final all = {...kAcademicPresetTags, ...tags}.toList();
 
-    return Container(
-      constraints: BoxConstraints(
-        maxHeight: MediaQuery.sizeOf(context).height * 0.88,
-      ),
-      decoration: BoxDecoration(
-        color: cs.surfaceContainerLow,
-        borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
-      ),
-      child: SingleChildScrollView(
-        padding: const EdgeInsets.fromLTRB(22, 12, 22, 28),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
+    return Center(
+      heightFactor: 1.0,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 560),
+        child: Container(
+          constraints: BoxConstraints(
+            maxHeight: MediaQuery.sizeOf(context).height * 0.88,
+          ),
+          decoration: BoxDecoration(
+            color: cs.surfaceContainerLow,
+            borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
+          ),
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(22, 12, 22, 28),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
           Center(
             child: Container(
               width: 38,
@@ -712,6 +722,8 @@ class AcademicTagPickerSheet extends StatelessWidget {
             }).toList(),
           ),
         ],
+        ),
+      ),
         ),
       ),
     );
@@ -840,15 +852,19 @@ class AcademicCoursePickerSheet extends StatelessWidget {
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
 
-    return Container(
-      constraints: BoxConstraints(
-        maxHeight: MediaQuery.sizeOf(context).height * 0.78,
-      ),
-      decoration: BoxDecoration(
-        color: cs.surfaceContainerLow,
-        borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
-      ),
-      child: Column(
+    return Center(
+      heightFactor: 1.0,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 560),
+        child: Container(
+          constraints: BoxConstraints(
+            maxHeight: MediaQuery.sizeOf(context).height * 0.78,
+          ),
+          decoration: BoxDecoration(
+            color: cs.surfaceContainerLow,
+            borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
+          ),
+          child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
           Padding(
@@ -949,6 +965,8 @@ class AcademicCoursePickerSheet extends StatelessWidget {
             ),
         ],
       ),
+        ),
+      ),
     );
   }
 }
@@ -996,7 +1014,11 @@ class _AcademicBranchPickerSheetState extends State<AcademicBranchPickerSheet> {
       return b.toLowerCase().contains(_query.toLowerCase());
     }).toList();
 
-    return DraggableScrollableSheet(
+    return Center(
+      heightFactor: 1.0,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 560),
+        child: DraggableScrollableSheet(
       initialChildSize: 0.72,
       minChildSize: 0.48,
       maxChildSize: 0.92,
@@ -1185,6 +1207,8 @@ class _AcademicBranchPickerSheetState extends State<AcademicBranchPickerSheet> {
           ),
         );
       },
+        ),
+      ),
     );
   }
 }
@@ -1192,12 +1216,14 @@ class _AcademicBranchPickerSheetState extends State<AcademicBranchPickerSheet> {
 // ── Upload Resource Composer & Sheet ─────────────────────────────────────────
 
 class _PickedAttachment {
-  final File file;
+  final File? file;
+  final Uint8List? bytes;
   final String fileName;
   final int sizeBytes;
 
   const _PickedAttachment({
-    required this.file,
+    this.file,
+    this.bytes,
     required this.fileName,
     required this.sizeBytes,
   });
@@ -1436,21 +1462,21 @@ class _AcademicUploadComposerState extends State<AcademicUploadComposer> {
 
   Future<void> _pickAnyFile() async {
     try {
-      final picked = await FileUploadService().pickFile();
+      final picked = await FileUploadService().pickFileData();
       if (picked == null) return;
-      final size = await picked.$1.length();
       if (!mounted) return;
       setState(() {
         _errorText = null;
         _docAttachment = _PickedAttachment(
-          file: picked.$1,
-          fileName: picked.$2,
-          sizeBytes: size,
+          file: picked.file,
+          bytes: picked.bytes,
+          fileName: picked.fileName,
+          sizeBytes: picked.sizeBytes,
         );
         if (_titleController.text.trim().isEmpty) {
-          final base = picked.$2.contains('.')
-              ? picked.$2.substring(0, picked.$2.lastIndexOf('.'))
-              : picked.$2;
+          final base = picked.fileName.contains('.')
+              ? picked.fileName.substring(0, picked.fileName.lastIndexOf('.'))
+              : picked.fileName;
           _titleController.text = base.replaceAll('_', ' ');
         }
       });
@@ -1466,8 +1492,19 @@ class _AcademicUploadComposerState extends State<AcademicUploadComposer> {
         imageQuality: 88,
       );
       if (xFile == null) return;
-      final file = File(xFile.path);
-      final size = await file.length();
+
+      File? file;
+      Uint8List? bytes;
+      int size;
+
+      if (kIsWeb) {
+        bytes = await xFile.readAsBytes();
+        size = bytes.length;
+      } else {
+        file = File(xFile.path);
+        size = await file.length();
+      }
+
       if (size > kHardLimitBytes) {
         if (mounted) _setError('Image exceeds 15 MB limit.');
         return;
@@ -1477,6 +1514,7 @@ class _AcademicUploadComposerState extends State<AcademicUploadComposer> {
         _errorText = null;
         _imageAttachment = _PickedAttachment(
           file: file,
+          bytes: bytes,
           fileName: xFile.name,
           sizeBytes: size,
         );
@@ -1599,6 +1637,7 @@ class _AcademicUploadComposerState extends State<AcademicUploadComposer> {
           description: desc,
           subject: matchedExisting,
           newAttachmentFile: attachment?.file,
+          newAttachmentBytes: attachment?.bytes,
           newAttachmentFileName: attachment?.fileName,
           newAttachmentSizeBytes: attachment?.sizeBytes,
           removeExistingAttachment: _removedExistingAttachment,
@@ -1615,6 +1654,7 @@ class _AcademicUploadComposerState extends State<AcademicUploadComposer> {
           description: desc,
           subject: matchedExisting,
           attachmentFile: attachment?.file,
+          attachmentBytes: attachment?.bytes,
           attachmentFileName: attachment?.fileName,
           attachmentSizeBytes: attachment?.sizeBytes,
           externalUrl: _type == AcademicResourceType.link ? link : null,
@@ -1882,685 +1922,932 @@ class _AcademicUploadComposerState extends State<AcademicUploadComposer> {
     return GestureDetector(
       behavior: HitTestBehavior.translucent,
       onTap: () => FocusScope.of(context).unfocus(),
-      child: Column(
-        mainAxisSize: widget.isSheet ? MainAxisSize.min : MainAxisSize.max,
-        children: [
-          if (widget.isSheet) ...[
-            const SizedBox(height: 12),
-            Container(
-              width: 38,
-              height: 4,
-              decoration: BoxDecoration(
-                color: cs.outlineVariant,
-                borderRadius: M3Shapes.fullRadius,
-              ),
-            ),
-          ],
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final isDesktop = !widget.isSheet && constraints.maxWidth >= 860;
 
-          // ── 1. Quiet Interceptor Header + Tappable Sem/Branch Trigger ──
-          Padding(
-            padding: EdgeInsets.fromLTRB(
-              20,
-              widget.isSheet ? 14 : 18,
-              14,
-              12,
-            ),
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.center,
+          if (isDesktop) {
+            return Column(
               children: [
-                if (!widget.isSheet) ...[
-                  IconButton(
-                    onPressed: _isUploading ? null : widget.onCancel,
-                    icon: const Icon(Icons.arrow_back_rounded),
-                    color: cs.onSurface,
-                    padding: EdgeInsets.zero,
-                    constraints: const BoxConstraints(),
-                    tooltip: 'Back',
-                  ),
-                  const SizedBox(width: 12),
-                ],
+                _buildComposerHeader(cs, isDesktop: true),
                 Expanded(
+                  child: SingleChildScrollView(
+                    physics: const BouncingScrollPhysics(),
+                    padding: const EdgeInsets.fromLTRB(28, 6, 28, 36),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Expanded(
+                          flex: 7,
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              _buildTypeSwitcher(cs),
+                              AnimatedSize(
+                                duration: const Duration(milliseconds: 200),
+                                curve: Curves.easeOutCubic,
+                                alignment: Alignment.topCenter,
+                                child: _buildPrimaryZone(cs, isDesktop: true),
+                              ),
+                              const SizedBox(height: 14),
+                              _buildDetailsCard(
+                                cs,
+                                isDesktop: true,
+                                showNoteField: showNoteField,
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(width: 24),
+                        SizedBox(
+                          width: 340,
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              _buildDestinationCard(cs),
+                              const SizedBox(height: 14),
+                              _buildDesktopTagsCard(cs, customTags),
+                              const SizedBox(height: 14),
+                              _buildSubmitFooter(cs, isDesktop: true),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+            );
+          }
+
+          return Column(
+            mainAxisSize: widget.isSheet ? MainAxisSize.min : MainAxisSize.max,
+            children: [
+              if (widget.isSheet) ...[
+                const SizedBox(height: 12),
+                Container(
+                  width: 38,
+                  height: 4,
+                  decoration: BoxDecoration(
+                    color: cs.outlineVariant,
+                    borderRadius: M3Shapes.fullRadius,
+                  ),
+                ),
+              ],
+              _buildComposerHeader(cs, isDesktop: false),
+              Flexible(
+                fit: widget.isSheet ? FlexFit.loose : FlexFit.tight,
+                child: SingleChildScrollView(
+                  physics: const BouncingScrollPhysics(),
+                  keyboardDismissBehavior:
+                      ScrollViewKeyboardDismissBehavior.onDrag,
+                  padding: const EdgeInsets.only(top: 2, bottom: 16),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text.rich(
-                        TextSpan(
-                          text: _isEditing ? 'edit' : 'share',
-                          style: GoogleFonts.inter(
-                            color: cs.onSurface,
-                            fontSize: widget.isSheet ? 24 : 32,
-                            fontWeight: FontWeight.w700,
-                            letterSpacing: widget.isSheet ? -0.8 : -1.2,
-                          ),
-                          children: [
-                            TextSpan(
-                              text: '.',
-                              style: TextStyle(color: cs.primary),
-                            ),
-                          ],
-                        ),
-                        maxLines: 1,
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 20),
+                        child: _buildTypeSwitcher(cs),
                       ),
-                      const SizedBox(height: 2),
-                      GestureDetector(
-                        onTap: _isUploading ? null : _openDestinationSheet,
-                        behavior: HitTestBehavior.opaque,
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Flexible(
-                              child: Text(
-                                'Sem $_semester • $_branch',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: GoogleFonts.inter(
-                                  color: cs.onSurfaceVariant,
-                                  fontSize: 13,
-                                  fontWeight: FontWeight.w500,
-                                ),
-                              ),
-                            ),
-                            const SizedBox(width: 2),
-                            Icon(
-                              Icons.keyboard_arrow_down_rounded,
-                              size: 16,
-                              color: cs.onSurfaceVariant,
-                            ),
-                          ],
+                      AnimatedSize(
+                        duration: const Duration(milliseconds: 200),
+                        curve: Curves.easeOutCubic,
+                        alignment: Alignment.topCenter,
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 20),
+                          child: _buildPrimaryZone(cs, isDesktop: false),
                         ),
+                      ),
+                      const SizedBox(height: 12),
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 20),
+                        child: _buildDetailsCard(
+                          cs,
+                          isDesktop: false,
+                          showNoteField: showNoteField,
+                        ),
+                      ),
+                      const SizedBox(height: 16),
+                      _buildMobileTagsSection(cs, customTags),
+                    ],
+                  ),
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 8, 20, 16),
+                child: _buildSubmitFooter(cs, isDesktop: false),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _buildComposerHeader(ColorScheme cs, {required bool isDesktop}) {
+    return Padding(
+      padding: EdgeInsets.fromLTRB(
+        isDesktop ? 28 : 20,
+        widget.isSheet ? 14 : 18,
+        isDesktop ? 28 : 14,
+        12,
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          if (!widget.isSheet) ...[
+            IconButton(
+              onPressed: _isUploading ? null : widget.onCancel,
+              icon: const Icon(Icons.arrow_back_rounded),
+              color: cs.onSurface,
+              padding: EdgeInsets.zero,
+              constraints: const BoxConstraints(),
+              tooltip: 'Back',
+            ),
+            const SizedBox(width: 12),
+          ],
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text.rich(
+                  TextSpan(
+                    text: _isEditing ? 'edit' : 'share',
+                    style: GoogleFonts.inter(
+                      color: cs.onSurface,
+                      fontSize: widget.isSheet ? 24 : 32,
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: widget.isSheet ? -0.8 : -1.2,
+                    ),
+                    children: [
+                      TextSpan(
+                        text: '.',
+                        style: TextStyle(color: cs.primary),
+                      ),
+                    ],
+                  ),
+                  maxLines: 1,
+                ),
+                const SizedBox(height: 2),
+                GestureDetector(
+                  onTap: _isUploading ? null : _openDestinationSheet,
+                  behavior: HitTestBehavior.opaque,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Flexible(
+                        child: Text(
+                          'Sem $_semester • $_branch',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: GoogleFonts.inter(
+                            color: cs.onSurfaceVariant,
+                            fontSize: 13,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 2),
+                      Icon(
+                        Icons.keyboard_arrow_down_rounded,
+                        size: 16,
+                        color: cs.onSurfaceVariant,
                       ),
                     ],
                   ),
                 ),
-                if (widget.isSheet)
-                  IconButton(
-                    onPressed: _isUploading ? null : widget.onCancel,
-                    icon: const Icon(Icons.close_rounded),
-                  )
-                else
-                  IconButton(
-                    onPressed: _isUploading ? null : _openDestinationSheet,
-                    tooltip: 'Change semester or branch',
-                    icon: Icon(
-                      Icons.tune_rounded,
-                      color: cs.onSurfaceVariant,
-                      size: 22,
-                    ),
-                  ),
               ],
             ),
           ),
+          if (widget.isSheet)
+            IconButton(
+              onPressed: _isUploading ? null : widget.onCancel,
+              icon: const Icon(Icons.close_rounded),
+            )
+          else if (!isDesktop)
+            IconButton(
+              onPressed: _isUploading ? null : _openDestinationSheet,
+              tooltip: 'Change semester or branch',
+              icon: Icon(
+                Icons.tune_rounded,
+                color: cs.onSurfaceVariant,
+                size: 22,
+              ),
+            ),
+        ],
+      ),
+    );
+  }
 
-          // ── 2. Scrollable Streamlined Composer ──
-          Flexible(
-            fit: widget.isSheet ? FlexFit.loose : FlexFit.tight,
-            child: SingleChildScrollView(
-              physics: const BouncingScrollPhysics(),
-              keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-              padding: const EdgeInsets.only(top: 2, bottom: 16),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  // ── Segmented Type Switcher (File | Image | Note | Link) ──
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 20),
-                    child: Container(
-                      padding: const EdgeInsets.all(4),
-                      decoration: BoxDecoration(
-                        color: cs.surfaceContainer,
-                        borderRadius: M3Shapes.fullRadius,
-                      ),
+  Widget _buildTypeSwitcher(ColorScheme cs) {
+    return Container(
+      padding: const EdgeInsets.all(4),
+      decoration: BoxDecoration(
+        color: cs.surfaceContainer,
+        borderRadius: M3Shapes.fullRadius,
+      ),
+      child: Row(
+        children: _typeOrder.map((t) {
+          final active = _type == t;
+          final shortLabel = switch (t) {
+            AcademicResourceType.file => 'File',
+            AcademicResourceType.image => 'Image',
+            AcademicResourceType.text => 'Note',
+            AcademicResourceType.link => 'Link',
+          };
+          final icon = switch (t) {
+            AcademicResourceType.file => Icons.attach_file_rounded,
+            AcademicResourceType.image => Icons.image_outlined,
+            AcademicResourceType.text => Icons.article_outlined,
+            AcademicResourceType.link => Icons.link_rounded,
+          };
+
+          return Expanded(
+            child: Material(
+              color: Colors.transparent,
+              child: InkWell(
+                onTap: _isUploading
+                    ? null
+                    : () {
+                        if (_type == t) return;
+                        HapticFeedback.selectionClick();
+                        setState(() {
+                          _errorText = null;
+                          _type = t;
+                        });
+                      },
+                borderRadius: M3Shapes.fullRadius,
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 200),
+                  curve: Curves.easeOutCubic,
+                  padding: const EdgeInsets.symmetric(
+                    vertical: 10,
+                    horizontal: 6,
+                  ),
+                  decoration: BoxDecoration(
+                    color: active ? cs.primaryContainer : Colors.transparent,
+                    borderRadius: M3Shapes.fullRadius,
+                  ),
+                  child: Center(
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
                       child: Row(
-                        children: _typeOrder.map((t) {
-                          final active = _type == t;
-                          final shortLabel = switch (t) {
-                            AcademicResourceType.file => 'File',
-                            AcademicResourceType.image => 'Image',
-                            AcademicResourceType.text => 'Note',
-                            AcademicResourceType.link => 'Link',
-                          };
-                          final icon = switch (t) {
-                            AcademicResourceType.file =>
-                              Icons.attach_file_rounded,
-                            AcademicResourceType.image => Icons.image_outlined,
-                            AcademicResourceType.text =>
-                              Icons.article_outlined,
-                            AcademicResourceType.link => Icons.link_rounded,
-                          };
-
-                          return Expanded(
-                            child: Material(
-                              color: Colors.transparent,
-                              child: InkWell(
-                                onTap: _isUploading
-                                    ? null
-                                    : () {
-                                        if (_type == t) return;
-                                        HapticFeedback.selectionClick();
-                                        setState(() {
-                                          _errorText = null;
-                                          _type = t;
-                                        });
-                                      },
-                                borderRadius: M3Shapes.fullRadius,
-                                child: AnimatedContainer(
-                                  duration: const Duration(milliseconds: 200),
-                                  curve: Curves.easeOutCubic,
-                                  padding: const EdgeInsets.symmetric(
-                                    vertical: 10,
-                                    horizontal: 6,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: active
-                                        ? cs.primaryContainer
-                                        : Colors.transparent,
-                                    borderRadius: M3Shapes.fullRadius,
-                                  ),
-                                  child: Center(
-                                    child: FittedBox(
-                                      fit: BoxFit.scaleDown,
-                                      child: Row(
-                                        mainAxisSize: MainAxisSize.min,
-                                        children: [
-                                          Icon(
-                                            icon,
-                                            size: 16,
-                                            color: active
-                                                ? cs.onPrimaryContainer
-                                                : cs.onSurfaceVariant,
-                                          ),
-                                          const SizedBox(width: 5),
-                                          Text(
-                                            shortLabel,
-                                            style: GoogleFonts.inter(
-                                              fontSize: 12.5,
-                                              fontWeight: active
-                                                  ? FontWeight.w700
-                                                  : FontWeight.w500,
-                                              color: active
-                                                  ? cs.onPrimaryContainer
-                                                  : cs.onSurfaceVariant,
-                                            ),
-                                          ),
-                                        ],
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            ),
-                          );
-                        }).toList(),
-                      ),
-                    ),
-                  ),
-
-                  // ── Action-First Primary Zone (File / Image / Link) ──
-                  AnimatedSize(
-                    duration: const Duration(milliseconds: 200),
-                    curve: Curves.easeOutCubic,
-                    alignment: Alignment.topCenter,
-                    child: _buildPrimaryZone(cs),
-                  ),
-                  const SizedBox(height: 12),
-
-                  // ── Unified Stroke-Free Details Card ──
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 20),
-                    child: Container(
-                      decoration: BoxDecoration(
-                        color: cs.surfaceContainer,
-                        borderRadius: BorderRadius.circular(20),
-                      ),
-                      child: Column(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          TextField(
-                            controller: _titleController,
-                            enabled: !_isUploading,
-                            onChanged: (_) => _clearError(),
-                            textCapitalization: TextCapitalization.sentences,
-                            textInputAction: TextInputAction.next,
+                          Icon(
+                            icon,
+                            size: 16,
+                            color: active
+                                ? cs.onPrimaryContainer
+                                : cs.onSurfaceVariant,
+                          ),
+                          const SizedBox(width: 5),
+                          Text(
+                            shortLabel,
                             style: GoogleFonts.inter(
-                              color: cs.onSurface,
-                              fontSize: 15.5,
-                              fontWeight: FontWeight.w600,
-                              letterSpacing: -0.2,
+                              fontSize: 12.5,
+                              fontWeight:
+                                  active ? FontWeight.w700 : FontWeight.w500,
+                              color: active
+                                  ? cs.onPrimaryContainer
+                                  : cs.onSurfaceVariant,
                             ),
-                            decoration: _flatFieldDecoration(
-                              cs: cs,
-                              hint: switch (_type) {
-                                AcademicResourceType.file =>
-                                  'Title (e.g. Unit 3 OS Deadlocks)',
-                                AcademicResourceType.image =>
-                                  'Title (e.g. Lab Circuit Diagram)',
-                                AcademicResourceType.text =>
-                                  'Title (e.g. Important Exam Formulas)',
-                                AcademicResourceType.link =>
-                                  'Title (e.g. NPTEL DBMS Playlist)',
-                              },
-                            ),
-                          ),
-                          Divider(
-                            height: 1,
-                            thickness: 0.8,
-                            indent: 18,
-                            endIndent: 18,
-                            color: cs.outlineVariant.withValues(alpha: 0.22),
-                          ),
-                          if (widget.existingSubjects.isNotEmpty)
-                            ValueListenableBuilder<TextEditingValue>(
-                              valueListenable: _subjectController,
-                              builder: (context, subjectVal, _) {
-                                final current = subjectVal.text.trim().toLowerCase();
-                                return SizedBox(
-                                  height: 44,
-                                  child: ListView(
-                                    scrollDirection: Axis.horizontal,
-                                    physics: const BouncingScrollPhysics(),
-                                    padding: const EdgeInsets.fromLTRB(
-                                      18,
-                                      10,
-                                      18,
-                                      2,
-                                    ),
-                                    children: [
-                                      ...widget.existingSubjects.map((course) {
-                                        final selected =
-                                            current == course.toLowerCase();
-                                        return Padding(
-                                          padding:
-                                              const EdgeInsets.only(right: 6),
-                                          child: ChoiceChip(
-                                            selected: selected,
-                                            showCheckmark: false,
-                                            visualDensity: VisualDensity.compact,
-                                            materialTapTargetSize:
-                                                MaterialTapTargetSize.shrinkWrap,
-                                            label: Text(course),
-                                            labelStyle: GoogleFonts.inter(
-                                              fontSize: 12,
-                                              fontWeight: selected
-                                                  ? FontWeight.w700
-                                                  : FontWeight.w500,
-                                              color: selected
-                                                  ? cs.onPrimaryContainer
-                                                  : cs.onSurfaceVariant,
-                                            ),
-                                            backgroundColor:
-                                                cs.surfaceContainerHighest
-                                                    .withValues(alpha: 0.65),
-                                            selectedColor: cs.primaryContainer,
-                                            side: BorderSide.none,
-                                            shape: const StadiumBorder(),
-                                            onSelected: _isUploading
-                                                ? null
-                                                : (_) {
-                                                    HapticFeedback
-                                                        .selectionClick();
-                                                    _subjectController.text =
-                                                        selected ? '' : course;
-                                                  },
-                                          ),
-                                        );
-                                      }),
-                                      ActionChip(
-                                        visualDensity: VisualDensity.compact,
-                                        materialTapTargetSize:
-                                            MaterialTapTargetSize.shrinkWrap,
-                                        avatar: Icon(
-                                          Icons.add_rounded,
-                                          size: 15,
-                                          color: cs.primary,
-                                        ),
-                                        label: Text(
-                                          'New course',
-                                          style: GoogleFonts.inter(
-                                            fontSize: 12,
-                                            fontWeight: FontWeight.w600,
-                                            color: cs.primary,
-                                          ),
-                                        ),
-                                        backgroundColor:
-                                            cs.surfaceContainerHighest
-                                                .withValues(alpha: 0.45),
-                                        side: BorderSide.none,
-                                        shape: const StadiumBorder(),
-                                        onPressed: _isUploading
-                                            ? null
-                                            : () {
-                                                HapticFeedback.selectionClick();
-                                                _subjectController.clear();
-                                                _subjectFocusNode
-                                                    .requestFocus();
-                                              },
-                                      ),
-                                    ],
-                                  ),
-                                );
-                              },
-                            ),
-                          TextField(
-                            controller: _subjectController,
-                            focusNode: _subjectFocusNode,
-                            enabled: !_isUploading,
-                            textCapitalization: TextCapitalization.words,
-                            textInputAction: showNoteField
-                                ? TextInputAction.next
-                                : TextInputAction.done,
-                            style: GoogleFonts.inter(
-                              color: cs.onSurface,
-                              fontSize: 14,
-                              fontWeight: FontWeight.w500,
-                            ),
-                            decoration: _flatFieldDecoration(
-                              cs: cs,
-                              hint: widget.existingSubjects.isEmpty
-                                  ? 'Course name (e.g. Operating Systems)'
-                                  : 'Course / Subject (pick above or type new)',
-                              contentPadding: const EdgeInsets.symmetric(
-                                horizontal: 18,
-                                vertical: 14,
-                              ),
-                            ),
-                          ),
-                          AnimatedSize(
-                            duration: const Duration(milliseconds: 200),
-                            curve: Curves.easeOutCubic,
-                            child: showNoteField
-                                ? _buildMarkdownNotesSection(cs)
-                                : const SizedBox.shrink(),
                           ),
                         ],
                       ),
                     ),
                   ),
-                  const SizedBox(height: 16),
+                ),
+              ),
+            ),
+          );
+        }).toList(),
+      ),
+    );
+  }
 
-                  // ── 1-Line Horizontal Tag Strip (+ quiet Note toggle) ──
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 20),
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Text(
-                          'Tags (${_tags.length})',
-                          style: GoogleFonts.inter(
-                            fontSize: 12.5,
-                            fontWeight: FontWeight.w600,
-                            color: cs.onSurfaceVariant,
-                          ),
-                        ),
-                        if (_type != AcademicResourceType.text &&
-                            !_showOptionalNote)
-                          GestureDetector(
-                            onTap: _isUploading
-                                ? null
-                                : () {
-                                    HapticFeedback.selectionClick();
-                                    setState(() => _showOptionalNote = true);
-                                    WidgetsBinding.instance
-                                        .addPostFrameCallback((_) {
-                                      if (mounted) {
-                                        _noteFocusNode.requestFocus();
-                                      }
-                                    });
-                                  },
-                            behavior: HitTestBehavior.opaque,
-                            child: Padding(
-                              padding: const EdgeInsets.symmetric(vertical: 2),
-                              child: Text(
-                                '+ Add note',
-                                style: GoogleFonts.inter(
-                                  fontSize: 12.5,
-                                  fontWeight: FontWeight.w600,
-                                  color: cs.primary,
-                                ),
-                              ),
-                            ),
-                          ),
-                      ],
+  Widget _buildDetailsCard(
+    ColorScheme cs, {
+    required bool isDesktop,
+    required bool showNoteField,
+  }) {
+    return Container(
+      decoration: BoxDecoration(
+        color: cs.surfaceContainer,
+        borderRadius: BorderRadius.circular(20),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          TextField(
+            controller: _titleController,
+            enabled: !_isUploading,
+            onChanged: (_) => _clearError(),
+            textCapitalization: TextCapitalization.sentences,
+            textInputAction: TextInputAction.next,
+            style: GoogleFonts.inter(
+              color: cs.onSurface,
+              fontSize: 15.5,
+              fontWeight: FontWeight.w600,
+              letterSpacing: -0.2,
+            ),
+            decoration: _flatFieldDecoration(
+              cs: cs,
+              hint: switch (_type) {
+                AcademicResourceType.file => 'Title (e.g. Unit 3 OS Deadlocks)',
+                AcademicResourceType.image => 'Title (e.g. Lab Circuit Diagram)',
+                AcademicResourceType.text =>
+                  'Title (e.g. Important Exam Formulas)',
+                AcademicResourceType.link => 'Title (e.g. NPTEL DBMS Playlist)',
+              },
+            ),
+          ),
+          Divider(
+            height: 1,
+            thickness: 0.8,
+            indent: 18,
+            endIndent: 18,
+            color: cs.outlineVariant.withValues(alpha: 0.22),
+          ),
+          if (widget.existingSubjects.isNotEmpty)
+            ValueListenableBuilder<TextEditingValue>(
+              valueListenable: _subjectController,
+              builder: (context, subjectVal, _) {
+                final current = subjectVal.text.trim().toLowerCase();
+                final chips = <Widget>[
+                  ...widget.existingSubjects.map((course) {
+                    final selected = current == course.toLowerCase();
+                    return ChoiceChip(
+                      selected: selected,
+                      showCheckmark: false,
+                      visualDensity: VisualDensity.compact,
+                      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      label: Text(course),
+                      labelStyle: GoogleFonts.inter(
+                        fontSize: 12,
+                        fontWeight:
+                            selected ? FontWeight.w700 : FontWeight.w500,
+                        color: selected
+                            ? cs.onPrimaryContainer
+                            : cs.onSurfaceVariant,
+                      ),
+                      backgroundColor:
+                          cs.surfaceContainerHighest.withValues(alpha: 0.65),
+                      selectedColor: cs.primaryContainer,
+                      side: BorderSide.none,
+                      shape: const StadiumBorder(),
+                      onSelected: _isUploading
+                          ? null
+                          : (_) {
+                              HapticFeedback.selectionClick();
+                              _subjectController.text = selected ? '' : course;
+                            },
+                    );
+                  }),
+                  ActionChip(
+                    visualDensity: VisualDensity.compact,
+                    materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    avatar: Icon(
+                      Icons.add_rounded,
+                      size: 15,
+                      color: cs.primary,
                     ),
-                  ),
-                  const SizedBox(height: 8),
-                  SizedBox(
-                    height: 36,
-                    child: ListView(
-                      scrollDirection: Axis.horizontal,
-                      physics: const BouncingScrollPhysics(),
-                      padding: const EdgeInsets.symmetric(horizontal: 20),
-                      children: [
-                        _TagActionPill(
-                          label: _showTagInput ? 'Done' : '+ Tag',
-                          active: _showTagInput,
-                          onTap: _isUploading
-                              ? null
-                              : () {
-                                  HapticFeedback.selectionClick();
-                                  setState(
-                                    () => _showTagInput = !_showTagInput,
-                                  );
-                                  if (_showTagInput) {
-                                    WidgetsBinding.instance
-                                        .addPostFrameCallback((_) {
-                                      if (mounted) {
-                                        _tagFocusNode.requestFocus();
-                                      }
-                                    });
-                                  }
-                                },
-                        ),
-                        const SizedBox(width: 8),
-                        ...customTags.map(
-                          (custom) => Padding(
-                            padding: const EdgeInsets.only(right: 8),
-                            child: _TagPill(
-                              label: '#$custom',
-                              selected: true,
-                              isCustom: true,
-                              onTap: _isUploading
-                                  ? null
-                                  : () {
-                                      HapticFeedback.selectionClick();
-                                      setState(() => _tags.remove(custom));
-                                    },
-                            ),
-                          ),
-                        ),
-                        ...kAcademicPresetTags.map((tag) {
-                          final selected = _tags.any(
-                            (t) => t.toLowerCase() == tag.toLowerCase(),
-                          );
-                          return Padding(
-                            padding: const EdgeInsets.only(right: 8),
-                            child: _TagPill(
-                              label: '#$tag',
-                              selected: selected,
-                              onTap: _isUploading
-                                  ? null
-                                  : () => _togglePresetTag(tag),
-                            ),
-                          );
-                        }),
-                      ],
+                    label: Text(
+                      'New course',
+                      style: GoogleFonts.inter(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: cs.primary,
+                      ),
                     ),
+                    backgroundColor:
+                        cs.surfaceContainerHighest.withValues(alpha: 0.45),
+                    side: BorderSide.none,
+                    shape: const StadiumBorder(),
+                    onPressed: _isUploading
+                        ? null
+                        : () {
+                            HapticFeedback.selectionClick();
+                            _subjectController.clear();
+                            _subjectFocusNode.requestFocus();
+                          },
                   ),
+                ];
 
-                  // ── Expandable Custom Tag Input Pill ──
-                  AnimatedSize(
-                    duration: const Duration(milliseconds: 180),
-                    curve: Curves.easeOutCubic,
-                    child: _showTagInput
-                        ? Padding(
-                            padding: const EdgeInsets.fromLTRB(20, 10, 20, 0),
-                            child: Container(
-                              padding: const EdgeInsets.fromLTRB(16, 4, 6, 4),
-                              decoration: BoxDecoration(
-                                color: cs.surfaceContainer,
-                                borderRadius: M3Shapes.fullRadius,
-                              ),
-                              child: Row(
-                                children: [
-                                  Expanded(
-                                    child: TextField(
-                                      controller: _tagController,
-                                      focusNode: _tagFocusNode,
-                                      enabled: !_isUploading,
-                                      textInputAction: TextInputAction.done,
-                                      onSubmitted: (_) => _addCustomTag(),
-                                      style: GoogleFonts.inter(
-                                        fontSize: 13.5,
-                                        color: cs.onSurface,
-                                      ),
-                                      decoration: _flatFieldDecoration(
-                                        cs: cs,
-                                        hint: 'Custom tag (e.g. Unit-4, R23)',
-                                        contentPadding:
-                                            const EdgeInsets.symmetric(
-                                          vertical: 10,
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                                  const SizedBox(width: 6),
-                                  FilledButton.tonal(
-                                    onPressed:
-                                        _isUploading ? null : _addCustomTag,
-                                    style: FilledButton.styleFrom(
-                                      shape: const StadiumBorder(),
-                                      visualDensity: VisualDensity.compact,
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 14,
-                                        vertical: 8,
-                                      ),
-                                    ),
-                                    child: const Text('Add'),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          )
-                        : const SizedBox.shrink(),
+                if (isDesktop) {
+                  return Padding(
+                    padding: const EdgeInsets.fromLTRB(18, 12, 18, 2),
+                    child: Wrap(spacing: 6, runSpacing: 6, children: chips),
+                  );
+                }
+
+                return SizedBox(
+                  height: 44,
+                  child: ListView(
+                    scrollDirection: Axis.horizontal,
+                    physics: const BouncingScrollPhysics(),
+                    padding: const EdgeInsets.fromLTRB(18, 10, 18, 2),
+                    children: chips
+                        .map(
+                          (chip) => Padding(
+                            padding: const EdgeInsets.only(right: 6),
+                            child: chip,
+                          ),
+                        )
+                        .toList(),
                   ),
-                ],
+                );
+              },
+            ),
+          TextField(
+            controller: _subjectController,
+            focusNode: _subjectFocusNode,
+            enabled: !_isUploading,
+            textCapitalization: TextCapitalization.words,
+            textInputAction:
+                showNoteField ? TextInputAction.next : TextInputAction.done,
+            style: GoogleFonts.inter(
+              color: cs.onSurface,
+              fontSize: 14,
+              fontWeight: FontWeight.w500,
+            ),
+            decoration: _flatFieldDecoration(
+              cs: cs,
+              hint: widget.existingSubjects.isEmpty
+                  ? 'Course name (e.g. Operating Systems)'
+                  : 'Course / Subject (pick above or type new)',
+              contentPadding: const EdgeInsets.symmetric(
+                horizontal: 18,
+                vertical: 14,
               ),
             ),
           ),
-
-          // ── 3. Inline Error + Pinned Bottom CTA / Upload Progress ──
-          Padding(
-            padding: const EdgeInsets.fromLTRB(20, 8, 20, 16),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                AnimatedSize(
-                  duration: const Duration(milliseconds: 180),
-                  curve: Curves.easeOutCubic,
-                  child: _errorText != null
-                      ? Padding(
-                          padding: const EdgeInsets.only(bottom: 10),
-                          child: Container(
-                            width: double.infinity,
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 14,
-                              vertical: 10,
-                            ),
-                            decoration: BoxDecoration(
-                              color: cs.errorContainer,
-                              borderRadius: BorderRadius.circular(14),
-                            ),
-                            child: Row(
-                              children: [
-                                Icon(
-                                  Icons.error_outline_rounded,
-                                  size: 17,
-                                  color: cs.onErrorContainer,
-                                ),
-                                const SizedBox(width: 8),
-                                Expanded(
-                                  child: Text(
-                                    _errorText!,
-                                    style: GoogleFonts.inter(
-                                      fontSize: 12.5,
-                                      fontWeight: FontWeight.w600,
-                                      color: cs.onErrorContainer,
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        )
-                      : const SizedBox.shrink(),
-                ),
-                if (_isUploading)
-                  Container(
-                    padding: const EdgeInsets.all(16),
-                    decoration: BoxDecoration(
-                      color: cs.surfaceContainer,
-                      borderRadius: BorderRadius.circular(20),
-                    ),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Row(
-                          children: [
-                            const M3ExpressiveShapeLoader(size: 36),
-                            const SizedBox(width: 14),
-                            Expanded(
-                              child: Text(
-                                _uploadStatus,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: GoogleFonts.inter(
-                                  fontSize: 13.5,
-                                  fontWeight: FontWeight.w600,
-                                  color: cs.onSurface,
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 12),
-                        M3ExpressiveWavyProgress(progress: _uploadProgress),
-                      ],
-                    ),
-                  )
-                else
-                  SizedBox(
-                    width: double.infinity,
-                    height: 52,
-                    child: FilledButton.icon(
-                      onPressed: _submit,
-                      icon: Icon(
-                        _isEditing
-                            ? Icons.check_rounded
-                            : Icons.cloud_upload_rounded,
-                        size: 20,
-                      ),
-                      label: Text(
-                        _isEditing
-                            ? 'Save changes'
-                            : 'Publish to Sem $_semester',
-                        style: GoogleFonts.inter(
-                          fontSize: 15,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                      style: FilledButton.styleFrom(
-                        shape: const StadiumBorder(),
-                      ),
+          if (isDesktop &&
+              _type != AcademicResourceType.text &&
+              !_showOptionalNote) ...[
+            Divider(
+              height: 1,
+              thickness: 0.8,
+              indent: 18,
+              endIndent: 18,
+              color: cs.outlineVariant.withValues(alpha: 0.22),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(18, 10, 18, 12),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: GestureDetector(
+                  onTap: _isUploading
+                      ? null
+                      : () {
+                          HapticFeedback.selectionClick();
+                          setState(() => _showOptionalNote = true);
+                          WidgetsBinding.instance.addPostFrameCallback((_) {
+                            if (mounted) _noteFocusNode.requestFocus();
+                          });
+                        },
+                  behavior: HitTestBehavior.opaque,
+                  child: Text(
+                    '+ Add note',
+                    style: GoogleFonts.inter(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w600,
+                      color: cs.primary,
                     ),
                   ),
-              ],
+                ),
+              ),
             ),
+          ],
+          AnimatedSize(
+            duration: const Duration(milliseconds: 200),
+            curve: Curves.easeOutCubic,
+            child: showNoteField
+                ? _buildMarkdownNotesSection(cs)
+                : const SizedBox.shrink(),
           ),
         ],
       ),
     );
   }
 
-  Widget _buildPrimaryZone(ColorScheme cs) {
+  Widget _buildDestinationCard(ColorScheme cs) {
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: cs.surfaceContainer,
+        borderRadius: BorderRadius.circular(20),
+      ),
+      child: Row(
+        children: [
+          Container(
+            width: 38,
+            height: 38,
+            decoration: BoxDecoration(
+              color: cs.primaryContainer,
+              borderRadius: BorderRadius.circular(11),
+            ),
+            child: Icon(
+              Icons.school_outlined,
+              size: 19,
+              color: cs.onPrimaryContainer,
+            ),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Destination',
+                  style: GoogleFonts.inter(
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w600,
+                    color: cs.onSurfaceVariant,
+                  ),
+                ),
+                const SizedBox(height: 1),
+                Text(
+                  'Sem $_semester • $_branch',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: GoogleFonts.inter(
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w700,
+                    color: cs.onSurface,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 8),
+          FilledButton.tonal(
+            onPressed: _isUploading ? null : _openDestinationSheet,
+            style: FilledButton.styleFrom(
+              shape: const StadiumBorder(),
+              visualDensity: VisualDensity.compact,
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            ),
+            child: const Text('Change'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildDesktopTagsCard(ColorScheme cs, List<String> customTags) {
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: cs.surfaceContainer,
+        borderRadius: BorderRadius.circular(20),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Text(
+                'Tags (${_tags.length})',
+                style: GoogleFonts.inter(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w700,
+                  color: cs.onSurface,
+                ),
+              ),
+              const Spacer(),
+              SizedBox(
+                height: 30,
+                child: _TagActionPill(
+                  label: _showTagInput ? 'Done' : '+ Tag',
+                  active: _showTagInput,
+                  onTap: _isUploading
+                      ? null
+                      : () {
+                          HapticFeedback.selectionClick();
+                          setState(() => _showTagInput = !_showTagInput);
+                          if (_showTagInput) {
+                            WidgetsBinding.instance.addPostFrameCallback((_) {
+                              if (mounted) _tagFocusNode.requestFocus();
+                            });
+                          }
+                        },
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Wrap(
+            spacing: 7,
+            runSpacing: 7,
+            children: [
+              ...customTags.map(
+                (custom) => SizedBox(
+                  height: 32,
+                  child: _TagPill(
+                    label: '#$custom',
+                    selected: true,
+                    isCustom: true,
+                    onTap: _isUploading
+                        ? null
+                        : () {
+                            HapticFeedback.selectionClick();
+                            setState(() => _tags.remove(custom));
+                          },
+                  ),
+                ),
+              ),
+              ...kAcademicPresetTags.map((tag) {
+                final selected = _tags.any(
+                  (t) => t.toLowerCase() == tag.toLowerCase(),
+                );
+                return SizedBox(
+                  height: 32,
+                  child: _TagPill(
+                    label: '#$tag',
+                    selected: selected,
+                    onTap: _isUploading ? null : () => _togglePresetTag(tag),
+                  ),
+                );
+              }),
+            ],
+          ),
+          AnimatedSize(
+            duration: const Duration(milliseconds: 180),
+            curve: Curves.easeOutCubic,
+            child: _showTagInput
+                ? Padding(
+                    padding: const EdgeInsets.only(top: 12),
+                    child: _buildCustomTagInput(
+                      cs,
+                      bgColor: cs.surfaceContainerHigh,
+                    ),
+                  )
+                : const SizedBox.shrink(),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildMobileTagsSection(ColorScheme cs, List<String> customTags) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 20),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text(
+                'Tags (${_tags.length})',
+                style: GoogleFonts.inter(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w600,
+                  color: cs.onSurfaceVariant,
+                ),
+              ),
+              if (_type != AcademicResourceType.text && !_showOptionalNote)
+                GestureDetector(
+                  onTap: _isUploading
+                      ? null
+                      : () {
+                          HapticFeedback.selectionClick();
+                          setState(() => _showOptionalNote = true);
+                          WidgetsBinding.instance.addPostFrameCallback((_) {
+                            if (mounted) _noteFocusNode.requestFocus();
+                          });
+                        },
+                  behavior: HitTestBehavior.opaque,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 2),
+                    child: Text(
+                      '+ Add note',
+                      style: GoogleFonts.inter(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                        color: cs.primary,
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 8),
+        SizedBox(
+          height: 36,
+          child: ListView(
+            scrollDirection: Axis.horizontal,
+            physics: const BouncingScrollPhysics(),
+            padding: const EdgeInsets.symmetric(horizontal: 20),
+            children: [
+              _TagActionPill(
+                label: _showTagInput ? 'Done' : '+ Tag',
+                active: _showTagInput,
+                onTap: _isUploading
+                    ? null
+                    : () {
+                        HapticFeedback.selectionClick();
+                        setState(() => _showTagInput = !_showTagInput);
+                        if (_showTagInput) {
+                          WidgetsBinding.instance.addPostFrameCallback((_) {
+                            if (mounted) _tagFocusNode.requestFocus();
+                          });
+                        }
+                      },
+              ),
+              const SizedBox(width: 8),
+              ...customTags.map(
+                (custom) => Padding(
+                  padding: const EdgeInsets.only(right: 8),
+                  child: _TagPill(
+                    label: '#$custom',
+                    selected: true,
+                    isCustom: true,
+                    onTap: _isUploading
+                        ? null
+                        : () {
+                            HapticFeedback.selectionClick();
+                            setState(() => _tags.remove(custom));
+                          },
+                  ),
+                ),
+              ),
+              ...kAcademicPresetTags.map((tag) {
+                final selected = _tags.any(
+                  (t) => t.toLowerCase() == tag.toLowerCase(),
+                );
+                return Padding(
+                  padding: const EdgeInsets.only(right: 8),
+                  child: _TagPill(
+                    label: '#$tag',
+                    selected: selected,
+                    onTap: _isUploading ? null : () => _togglePresetTag(tag),
+                  ),
+                );
+              }),
+            ],
+          ),
+        ),
+        AnimatedSize(
+          duration: const Duration(milliseconds: 180),
+          curve: Curves.easeOutCubic,
+          child: _showTagInput
+              ? Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 10, 20, 0),
+                  child: _buildCustomTagInput(cs, bgColor: cs.surfaceContainer),
+                )
+              : const SizedBox.shrink(),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildCustomTagInput(ColorScheme cs, {required Color bgColor}) {
+    return Container(
+      padding: const EdgeInsets.fromLTRB(16, 4, 6, 4),
+      decoration: BoxDecoration(
+        color: bgColor,
+        borderRadius: M3Shapes.fullRadius,
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: TextField(
+              controller: _tagController,
+              focusNode: _tagFocusNode,
+              enabled: !_isUploading,
+              textInputAction: TextInputAction.done,
+              onSubmitted: (_) => _addCustomTag(),
+              style: GoogleFonts.inter(fontSize: 13.5, color: cs.onSurface),
+              decoration: _flatFieldDecoration(
+                cs: cs,
+                hint: 'Custom tag (e.g. Unit-4, R23)',
+                contentPadding: const EdgeInsets.symmetric(vertical: 10),
+              ),
+            ),
+          ),
+          const SizedBox(width: 6),
+          FilledButton.tonal(
+            onPressed: _isUploading ? null : _addCustomTag,
+            style: FilledButton.styleFrom(
+              shape: const StadiumBorder(),
+              visualDensity: VisualDensity.compact,
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+            ),
+            child: const Text('Add'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildSubmitFooter(ColorScheme cs, {required bool isDesktop}) {
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        AnimatedSize(
+          duration: const Duration(milliseconds: 180),
+          curve: Curves.easeOutCubic,
+          child: _errorText != null
+              ? Padding(
+                  padding: const EdgeInsets.only(bottom: 10),
+                  child: Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 10,
+                    ),
+                    decoration: BoxDecoration(
+                      color: cs.errorContainer,
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    child: Row(
+                      children: [
+                        Icon(
+                          Icons.error_outline_rounded,
+                          size: 17,
+                          color: cs.onErrorContainer,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            _errorText!,
+                            style: GoogleFonts.inter(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w600,
+                              color: cs.onErrorContainer,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                )
+              : const SizedBox.shrink(),
+        ),
+        if (_isUploading)
+          Container(
+            padding: const EdgeInsets.all(16),
+            decoration: BoxDecoration(
+              color: cs.surfaceContainer,
+              borderRadius: BorderRadius.circular(20),
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Row(
+                  children: [
+                    const M3ExpressiveShapeLoader(size: 36),
+                    const SizedBox(width: 14),
+                    Expanded(
+                      child: Text(
+                        _uploadStatus,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: GoogleFonts.inter(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w600,
+                          color: cs.onSurface,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                M3ExpressiveWavyProgress(progress: _uploadProgress),
+              ],
+            ),
+          )
+        else
+          SizedBox(
+            width: double.infinity,
+            height: isDesktop ? 50 : 52,
+            child: FilledButton.icon(
+              onPressed: _submit,
+              icon: Icon(
+                _isEditing ? Icons.check_rounded : Icons.cloud_upload_rounded,
+                size: 20,
+              ),
+              label: Text(
+                _isEditing ? 'Save changes' : 'Publish to Sem $_semester',
+                style: GoogleFonts.inter(
+                  fontSize: 15,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              style: FilledButton.styleFrom(
+                shape: const StadiumBorder(),
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+
+  Widget _buildPrimaryZone(ColorScheme cs, {required bool isDesktop}) {
     if (_type == AcademicResourceType.text) {
       return const SizedBox.shrink();
     }
@@ -2573,12 +2860,13 @@ class _AcademicUploadComposerState extends State<AcademicUploadComposer> {
               : 'Uploaded file')
           : null;
       return Padding(
-        padding: const EdgeInsets.fromLTRB(20, 14, 20, 0),
+        padding: const EdgeInsets.only(top: 14),
         child: _FileAttachmentCard(
           attachment: _docAttachment,
           existingFileName: existingName,
           existingExtension: editing?.resolvedExtension,
           existingSizeLabel: editing?.formattedSize,
+          isDesktop: isDesktop,
           onPick: _isUploading ? null : _pickAnyFile,
           onClear: _isUploading
               ? null
@@ -2594,27 +2882,35 @@ class _AcademicUploadComposerState extends State<AcademicUploadComposer> {
       final editing = widget.editingResource;
       final showExistingImage =
           _imageAttachment == null && _hasExistingRemoteImage;
+      final previewHeight = isDesktop ? 220.0 : 164.0;
       return Padding(
-        padding: const EdgeInsets.fromLTRB(20, 14, 20, 0),
+        padding: const EdgeInsets.only(top: 14),
         child: _imageAttachment != null || showExistingImage
             ? Stack(
                 children: [
                   ClipRRect(
                     borderRadius: BorderRadius.circular(20),
                     child: _imageAttachment != null
-                        ? Image.file(
-                            _imageAttachment!.file,
-                            height: 164,
-                            width: double.infinity,
-                            fit: BoxFit.cover,
-                          )
+                        ? (_imageAttachment!.bytes != null
+                            ? Image.memory(
+                                _imageAttachment!.bytes!,
+                                height: previewHeight,
+                                width: double.infinity,
+                                fit: BoxFit.cover,
+                              )
+                            : Image.file(
+                                _imageAttachment!.file!,
+                                height: previewHeight,
+                                width: double.infinity,
+                                fit: BoxFit.cover,
+                              ))
                         : Image.network(
                             editing!.fileUrl!,
-                            height: 164,
+                            height: previewHeight,
                             width: double.infinity,
                             fit: BoxFit.cover,
                             errorBuilder: (_, _, _) => Container(
-                              height: 164,
+                              height: previewHeight,
                               color: cs.surfaceContainer,
                               alignment: Alignment.center,
                               child: Icon(
@@ -2693,7 +2989,7 @@ class _AcademicUploadComposerState extends State<AcademicUploadComposer> {
 
     // Link mode
     return Padding(
-      padding: const EdgeInsets.fromLTRB(20, 14, 20, 0),
+      padding: const EdgeInsets.only(top: 14),
       child: Container(
         decoration: BoxDecoration(
           color: cs.surfaceContainer,
@@ -2728,9 +3024,7 @@ class _AcademicUploadComposerState extends State<AcademicUploadComposer> {
                       : (hasText ? _linkController.clear : _pasteLink),
                   tooltip: hasText ? 'Clear URL' : 'Paste link',
                   icon: Icon(
-                    hasText
-                        ? Icons.close_rounded
-                        : Icons.content_paste_rounded,
+                    hasText ? Icons.close_rounded : Icons.content_paste_rounded,
                     size: 18,
                     color: cs.onSurfaceVariant,
                   ),
@@ -2790,6 +3084,7 @@ class _FileAttachmentCard extends StatelessWidget {
   final String? existingFileName;
   final String? existingExtension;
   final String? existingSizeLabel;
+  final bool isDesktop;
   final VoidCallback? onPick;
   final VoidCallback? onClear;
 
@@ -2798,6 +3093,7 @@ class _FileAttachmentCard extends StatelessWidget {
     this.existingFileName,
     this.existingExtension,
     this.existingSizeLabel,
+    this.isDesktop = false,
     this.onPick,
     this.onClear,
   });
@@ -2809,6 +3105,80 @@ class _FileAttachmentCard extends StatelessWidget {
     final hasExisting = item == null && existingFileName != null;
 
     if (item == null && !hasExisting) {
+      if (isDesktop) {
+        return Material(
+          color: Colors.transparent,
+          child: InkWell(
+            onTap: onPick,
+            borderRadius: BorderRadius.circular(22),
+            child: Ink(
+              padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
+              decoration: BoxDecoration(
+                color: cs.surfaceContainer,
+                borderRadius: BorderRadius.circular(22),
+                border: Border.all(
+                  color: cs.outlineVariant.withValues(alpha: 0.35),
+                ),
+              ),
+              child: Row(
+                children: [
+                  Container(
+                    width: 52,
+                    height: 52,
+                    decoration: BoxDecoration(
+                      color: cs.primaryContainer,
+                      borderRadius: BorderRadius.circular(16),
+                    ),
+                    child: Icon(
+                      Icons.upload_file_rounded,
+                      color: cs.onPrimaryContainer,
+                      size: 25,
+                    ),
+                  ),
+                  const SizedBox(width: 16),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Choose a file',
+                          style: GoogleFonts.inter(
+                            fontSize: 15.5,
+                            fontWeight: FontWeight.w700,
+                            color: cs.onSurface,
+                          ),
+                        ),
+                        const SizedBox(height: 3),
+                        Text(
+                          'PDF, Docs, Slides, ZIP · max 9 MB',
+                          style: GoogleFonts.inter(
+                            fontSize: 12.5,
+                            color: cs.onSurfaceVariant,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  FilledButton.tonalIcon(
+                    onPressed: onPick,
+                    icon: const Icon(Icons.folder_open_rounded, size: 17),
+                    label: const Text('Browse'),
+                    style: FilledButton.styleFrom(
+                      shape: const StadiumBorder(),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 16,
+                        vertical: 11,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      }
+
       return Material(
         color: Colors.transparent,
         child: InkWell(
@@ -3141,17 +3511,21 @@ class _UploadDestinationSheetState extends State<_UploadDestinationSheet> {
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
 
-    return Container(
-      constraints: BoxConstraints(
-        maxHeight: MediaQuery.sizeOf(context).height * 0.85,
-      ),
-      decoration: BoxDecoration(
-        color: cs.surfaceContainerLow,
-        borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
-      ),
-      child: SingleChildScrollView(
-        padding: const EdgeInsets.fromLTRB(22, 12, 22, 28),
-        child: Column(
+    return Center(
+      heightFactor: 1.0,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 560),
+        child: Container(
+          constraints: BoxConstraints(
+            maxHeight: MediaQuery.sizeOf(context).height * 0.85,
+          ),
+          decoration: BoxDecoration(
+            color: cs.surfaceContainerLow,
+            borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
+          ),
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(22, 12, 22, 28),
+            child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -3290,6 +3664,8 @@ class _UploadDestinationSheetState extends State<_UploadDestinationSheet> {
           ],
         ),
       ),
+        ),
+      ),
     );
   }
 }
@@ -3345,13 +3721,17 @@ class _AcademicReportSheetState extends State<AcademicReportSheet> {
     final cs = Theme.of(context).colorScheme;
     final bottomInset = MediaQuery.of(context).viewInsets.bottom;
 
-    return Container(
-      padding: EdgeInsets.fromLTRB(22, 14, 22, 24 + bottomInset),
-      decoration: BoxDecoration(
-        color: cs.surfaceContainerLow,
-        borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
-      ),
-      child: Column(
+    return Center(
+      heightFactor: 1.0,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 560),
+        child: Container(
+          padding: EdgeInsets.fromLTRB(22, 14, 22, 24 + bottomInset),
+          decoration: BoxDecoration(
+            color: cs.surfaceContainerLow,
+            borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
+          ),
+          child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -3448,6 +3828,8 @@ class _AcademicReportSheetState extends State<AcademicReportSheet> {
             ),
           ),
         ],
+      ),
+        ),
       ),
     );
   }

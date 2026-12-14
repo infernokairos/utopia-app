@@ -194,6 +194,7 @@ class AcademicsService {
     String description = '',
     String subject = '',
     File? attachmentFile,
+    Uint8List? attachmentBytes,
     String? attachmentFileName,
     int? attachmentSizeBytes,
     String? externalUrl,
@@ -234,6 +235,7 @@ class AcademicsService {
 
     final uploaded = await _uploadAttachmentIfNeeded(
       attachmentFile: attachmentFile,
+      attachmentBytes: attachmentBytes,
       attachmentFileName: attachmentFileName,
       universityId: uniId,
       onProgress: onProgress,
@@ -323,6 +325,7 @@ class AcademicsService {
     String description = '',
     String subject = '',
     File? newAttachmentFile,
+    Uint8List? newAttachmentBytes,
     String? newAttachmentFileName,
     int? newAttachmentSizeBytes,
     bool removeExistingAttachment = false,
@@ -347,16 +350,20 @@ class AcademicsService {
     int? resolvedSize = clearAttachment ? null : existing.fileSizeBytes;
     bool attachmentChanged = clearAttachment && existing.hasAttachmentFile;
 
-    if (supportsAttachment && newAttachmentFile != null) {
+    if (supportsAttachment &&
+        (newAttachmentFile != null || newAttachmentBytes != null)) {
       final uploaded = await _uploadAttachmentIfNeeded(
         attachmentFile: newAttachmentFile,
+        attachmentBytes: newAttachmentBytes,
         attachmentFileName: newAttachmentFileName,
         universityId: existing.universityId,
         onProgress: onProgress,
       );
       resolvedUrl = uploaded.fileUrl;
-      resolvedName = newAttachmentFileName?.trim() ??
-          newAttachmentFile.path.split(Platform.pathSeparator).last;
+      final fallbackName = (!kIsWeb && newAttachmentFile != null)
+          ? newAttachmentFile.path.split(Platform.pathSeparator).last
+          : 'attachment';
+      resolvedName = newAttachmentFileName?.trim() ?? fallbackName;
       resolvedExt = uploaded.fileExtension;
       resolvedSize = newAttachmentSizeBytes;
       attachmentChanged = true;
@@ -451,16 +458,20 @@ class AcademicsService {
 
   Future<({String? fileUrl, String? fileExtension})> _uploadAttachmentIfNeeded({
     required File? attachmentFile,
+    Uint8List? attachmentBytes,
     required String? attachmentFileName,
     required String universityId,
     void Function(String status, double progress)? onProgress,
   }) async {
-    if (attachmentFile == null) {
+    if (attachmentFile == null && attachmentBytes == null) {
       return (fileUrl: null, fileExtension: null);
     }
+    final fallbackName = (!kIsWeb && attachmentFile != null)
+        ? attachmentFile.path.split(Platform.pathSeparator).last
+        : 'attachment';
     final originalName = (attachmentFileName?.trim().isNotEmpty == true)
         ? attachmentFileName!.trim()
-        : attachmentFile.path.split(Platform.pathSeparator).last;
+        : fallbackName;
     String? resolvedExt;
     if (originalName.contains('.')) {
       resolvedExt = originalName.split('.').last.toLowerCase();
@@ -468,6 +479,7 @@ class AcademicsService {
     onProgress?.call('Uploading $originalName...', 0.2);
     final uploadedUrl = await FileUploadService().uploadFile(
       file: attachmentFile,
+      bytes: attachmentBytes,
       originalFilename: originalName,
       universityId: universityId,
       onProgress: (p) => onProgress?.call(

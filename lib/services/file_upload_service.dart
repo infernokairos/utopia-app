@@ -16,6 +16,21 @@ const int kMaxUploadBytes = 9 * 1024 * 1024;
 /// Hard limit — reject files above 15 MB outright.
 const int kHardLimitBytes = 15 * 1024 * 1024;
 
+/// Picked file payload supporting both native [File] paths and Web byte buffers.
+class PickedFileData {
+  final File? file;
+  final Uint8List? bytes;
+  final String fileName;
+  final int sizeBytes;
+
+  const PickedFileData({
+    this.file,
+    this.bytes,
+    required this.fileName,
+    required this.sizeBytes,
+  });
+}
+
 /// Service for uploading files to Cloudinary using signed uploads.
 class FileUploadService {
   static final FileUploadService _instance = FileUploadService._internal();
@@ -98,22 +113,39 @@ class FileUploadService {
     }
   }
 
-  /// Let the user pick a file. Returns null if cancelled or file too large.
-  /// Returns a tuple of (File, original filename).
-  Future<(File, String)?> pickFile() async {
+  /// Let the user pick a file across native and Web platforms.
+  /// Returns null if cancelled, or throws [FileUploadException] if oversized.
+  Future<PickedFileData?> pickFileData() async {
     final result = await FilePicker.platform.pickFiles(
       type: FileType.any,
       allowMultiple: false,
-      withData: false,
+      withData: kIsWeb,
       withReadStream: false,
     );
     if (result == null || result.files.isEmpty) return null;
     final picked = result.files.first;
-    if (picked.path == null) return null;
-    
-    final file = File(picked.path!);
-    final size = await file.length();
-    
+
+    File? file;
+    final Uint8List? bytes = picked.bytes;
+    final int size;
+
+    if (kIsWeb) {
+      if (bytes == null) {
+        throw FileUploadException('Could not read the selected file.');
+      }
+      size = bytes.length;
+    } else {
+      final path = picked.path;
+      if (path != null && path.isNotEmpty) {
+        file = File(path);
+        size = await file.length();
+      } else if (bytes != null) {
+        size = bytes.length;
+      } else {
+        return null;
+      }
+    }
+
     if (size > kHardLimitBytes) {
       throw FileUploadException(
         'File is too large (${(size / 1024 / 1024).toStringAsFixed(1)} MB). '
@@ -127,18 +159,32 @@ class FileUploadService {
         'Please use a smaller file.',
       );
     }
-    
-    return (file, picked.name);
+
+    return PickedFileData(
+      file: file,
+      bytes: bytes,
+      fileName: picked.name,
+      sizeBytes: size,
+    );
+  }
+
+  /// Let the user pick a file. Returns null if cancelled or file too large.
+  /// Returns a tuple of (File, original filename).
+  Future<(File, String)?> pickFile() async {
+    final data = await pickFileData();
+    if (data == null || data.file == null) return null;
+    return (data.file!, data.fileName);
   }
 
   /// Upload a file to Cloudinary and return the permanent download URL.
   ///
-  /// [file] — the file to upload.
+  /// Provide either [file] (native) or [bytes] (Web / in-memory).
   /// [originalFilename] — original name of the file.
   /// [universityId] — the university folder name for path scoping.
   /// [onProgress] — optional progress callback (0.0 to 1.0).
   Future<String> uploadFile({
-    required File file,
+    File? file,
+    Uint8List? bytes,
     required String originalFilename,
     required String universityId,
     void Function(double progress)? onProgress,
@@ -195,16 +241,28 @@ class FileUploadService {
     final isImage = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'heic', 'heif'].contains(ext);
     final resourceType = isImage ? 'image' : 'raw';
 
+    final MultipartFile multipartFile;
+    if (bytes != null) {
+      multipartFile = MultipartFile.fromBytes(
+        bytes,
+        filename: originalFilename,
+      );
+    } else if (!kIsWeb && file != null) {
+      multipartFile = await MultipartFile.fromFile(
+        file.path,
+        filename: originalFilename,
+      );
+    } else {
+      throw FileUploadException('No file selected for upload.');
+    }
+
     final url = 'https://api.cloudinary.com/v1_1/$cloudName/$resourceType/upload';
     final formData = FormData.fromMap({
       'api_key': apiKey,
       'timestamp': unixTs.toString(),
       'signature': signature,
       'public_id': publicId,
-      'file': await MultipartFile.fromFile(
-        file.path,
-        filename: originalFilename,
-      ),
+      'file': multipartFile,
     });
 
     try {

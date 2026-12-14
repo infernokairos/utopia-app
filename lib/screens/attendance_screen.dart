@@ -2402,195 +2402,225 @@ class _AttendanceScreenState extends State<AttendanceScreen>
   }
 
   Widget _buildInitialState() {
-    return SingleChildScrollView(
+    final isDesktop = isDesktopLayout(context);
+    return LayoutBuilder(
       key: const ValueKey('attendance_initial'),
-      padding: const EdgeInsets.all(24),
-      child: Column(
-        children: [
-          Center(
-            child: Column(
-              children: [
-                Container(
-                      width: 56,
-                      height: 56,
-                      decoration: BoxDecoration(
-                        color: U.primary.withValues(alpha: 0.12),
-                        borderRadius: BorderRadius.circular(20),
-                      ),
-                      child: Icon(
-                        Icons.fact_check_rounded,
-                        color: U.primary,
-                        size: 28,
-                      ),
-                    )
-                    .animate()
-                    .fadeIn(duration: 500.ms)
-                    .scale(
-                      begin: const Offset(0.8, 0.8),
-                      end: const Offset(1, 1),
-                      duration: 500.ms,
-                      curve: Curves.easeOutBack,
-                    ),
-                const SizedBox(height: 12),
-                Text(
-                      'Connect Attendance',
-                      style: GoogleFonts.outfit(
-                        color: U.text,
-                        fontSize: 22,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    )
-                    .animate()
-                    .fadeIn(delay: 100.ms, duration: 500.ms)
-                    .slideY(
-                      begin: 0.1,
-                      end: 0,
-                      delay: 100.ms,
-                      duration: 500.ms,
-                    ),
-                const SizedBox(height: 6),
-                Text(
-                  'Your data stays on this device only',
-                  style: GoogleFonts.outfit(color: U.sub, fontSize: 13),
-                ).animate().fadeIn(delay: 200.ms, duration: 500.ms),
-              ],
-            ),
+      builder: (context, constraints) {
+        return SingleChildScrollView(
+          padding: EdgeInsets.symmetric(
+            horizontal: isDesktop ? 32 : 24,
+            vertical: isDesktop ? 36 : 24,
           ),
-          const SizedBox(height: 20),
-          Card(
-            color: U.card,
-            elevation: 0,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(24),
-              side: BorderSide(color: U.border),
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              minHeight: (constraints.maxHeight - (isDesktop ? 72 : 48))
+                  .clamp(0.0, double.infinity),
             ),
-            child: Padding(
-              padding: const EdgeInsets.all(20),
-              child: Column(
-                children: [
-                  ClipRRect(
-                    borderRadius: BorderRadius.circular(14),
-                    child: Row(
-                      children: [
-                        Expanded(
-                          child: InkWell(
-                            onTap: () =>
-                                setState(() => _selectedCollege = 'aus'),
-                            child: Container(
-                              height: 44,
-                              color: _selectedCollege == 'aus'
-                                  ? U.primary
-                                  : U.surface,
-                              child: Center(
-                                child: Text(
-                                  'AUS',
+            child: Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 460),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Container(
+                          width: 56,
+                          height: 56,
+                          decoration: BoxDecoration(
+                            color: U.primary.withValues(alpha: 0.12),
+                            borderRadius: BorderRadius.circular(20),
+                          ),
+                          child: Icon(
+                            Icons.fact_check_rounded,
+                            color: U.primary,
+                            size: 28,
+                          ),
+                        )
+                        .animate()
+                        .fadeIn(duration: 500.ms)
+                        .scale(
+                          begin: const Offset(0.8, 0.8),
+                          end: const Offset(1, 1),
+                          duration: 500.ms,
+                          curve: Curves.easeOutBack,
+                        ),
+                    const SizedBox(height: 12),
+                    Text(
+                          'Connect Attendance',
+                          style: GoogleFonts.outfit(
+                            color: U.text,
+                            fontSize: 22,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        )
+                        .animate()
+                        .fadeIn(delay: 100.ms, duration: 500.ms)
+                        .slideY(
+                          begin: 0.1,
+                          end: 0,
+                          delay: 100.ms,
+                          duration: 500.ms,
+                        ),
+                    const SizedBox(height: 6),
+                    Text(
+                      'Your data stays on this device only',
+                      style: GoogleFonts.outfit(color: U.sub, fontSize: 13),
+                    ).animate().fadeIn(delay: 200.ms, duration: 500.ms),
+                    const SizedBox(height: 22),
+                    Card(
+                      color: U.card,
+                      elevation: 0,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(24),
+                        side: BorderSide(color: U.border),
+                      ),
+                      child: Padding(
+                        padding: EdgeInsets.all(isDesktop ? 24 : 20),
+                        child: Column(
+                          children: [
+                            ClipRRect(
+                              borderRadius: BorderRadius.circular(14),
+                              child: Row(
+                                children: [
+                                  Expanded(
+                                    child: InkWell(
+                                      onTap: () =>
+                                          setState(() => _selectedCollege = 'aus'),
+                                      child: Container(
+                                        height: 44,
+                                        color: _selectedCollege == 'aus'
+                                            ? U.primary
+                                            : U.surface,
+                                        child: Center(
+                                          child: Text(
+                                            'AUS',
+                                            style: GoogleFonts.outfit(
+                                              color: _selectedCollege == 'aus'
+                                                  ? U.bg
+                                                  : U.sub,
+                                              fontSize: 14,
+                                              fontWeight: _selectedCollege == 'aus'
+                                                  ? FontWeight.w700
+                                                  : FontWeight.w500,
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                  Expanded(
+                                    child: InkWell(
+                                      onTap: () =>
+                                          setState(() => _selectedCollege = 'acet'),
+                                      child: Container(
+                                        height: 44,
+                                        color: (_selectedCollege == 'acet' ||
+                                                _selectedCollege == 'aec')
+                                            ? U.primary
+                                            : U.surface,
+                                        child: Center(
+                                          child: Text(
+                                            'ACET',
+                                            style: GoogleFonts.outfit(
+                                              color: (_selectedCollege == 'acet' ||
+                                                      _selectedCollege == 'aec')
+                                                  ? U.bg
+                                                  : U.sub,
+                                              fontSize: 14,
+                                              fontWeight: (_selectedCollege == 'acet' ||
+                                                      _selectedCollege == 'aec')
+                                                  ? FontWeight.w700
+                                                  : FontWeight.w500,
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            const SizedBox(height: 16),
+                            _buildField(
+                              controller: _rollController,
+                              hintText: _selectedCollege == 'aus'
+                                  ? 'e.g. 25B11XX000'
+                                  : 'e.g. 24P31A0500',
+                              labelText: 'Roll Number',
+                              textInputAction: TextInputAction.next,
+                            ),
+                            const SizedBox(height: 12),
+                            _buildField(
+                              controller: _passwordController,
+                              hintText: 'Your portal password',
+                              labelText: 'Password',
+                              obscureText: _obscurePassword,
+                              textInputAction: TextInputAction.done,
+                              onSubmitted: (_) {
+                                if (_state != _AttendanceViewState.loading) {
+                                  _fetchAttendance(
+                                    rollNumber: _rollController.text,
+                                    password: _passwordController.text,
+                                    college: _selectedCollege,
+                                    saveCredentials: true,
+                                    keepFormOnFailure: false,
+                                  );
+                                }
+                              },
+                              suffixIcon: IconButton(
+                                onPressed: () {
+                                  setState(
+                                      () => _obscurePassword = !_obscurePassword);
+                                },
+                                icon: Icon(
+                                  _obscurePassword
+                                      ? Icons.visibility_outlined
+                                      : Icons.visibility_off_outlined,
+                                ),
+                                color: U.sub,
+                              ),
+                            ),
+                            const SizedBox(height: 20),
+                            SizedBox(
+                              width: double.infinity,
+                              child: FilledButton.icon(
+                                onPressed: _state == _AttendanceViewState.loading
+                                    ? null
+                                    : () => _fetchAttendance(
+                                        rollNumber: _rollController.text,
+                                        password: _passwordController.text,
+                                        college: _selectedCollege,
+                                        saveCredentials: true,
+                                        keepFormOnFailure: false,
+                                      ),
+                                icon: const Icon(Icons.sync_lock_rounded, size: 18),
+                                label: Text(
+                                  'Connect',
                                   style: GoogleFonts.outfit(
-                                    color: _selectedCollege == 'aus'
-                                        ? U.bg
-                                        : U.sub,
-                                    fontSize: 14,
-                                    fontWeight: _selectedCollege == 'aus'
-                                        ? FontWeight.w700
-                                        : FontWeight.w500,
+                                    fontSize: 15,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                                style: FilledButton.styleFrom(
+                                  backgroundColor: U.primary,
+                                  foregroundColor: U.bg,
+                                  padding: const EdgeInsets.symmetric(vertical: 16),
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(18),
                                   ),
                                 ),
                               ),
                             ),
-                          ),
-                        ),
-                        Expanded(
-                          child: InkWell(
-                            onTap: () =>
-                                setState(() => _selectedCollege = 'acet'),
-                            child: Container(
-                              height: 44,
-                              color: (_selectedCollege == 'acet' || _selectedCollege == 'aec')
-                                  ? U.primary
-                                  : U.surface,
-                              child: Center(
-                                child: Text(
-                                  'ACET',
-                                  style: GoogleFonts.outfit(
-                                    color: (_selectedCollege == 'acet' || _selectedCollege == 'aec')
-                                        ? U.bg
-                                        : U.sub,
-                                    fontSize: 14,
-                                    fontWeight: (_selectedCollege == 'acet' || _selectedCollege == 'aec')
-                                        ? FontWeight.w700
-                                        : FontWeight.w500,
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: 16),
-                  _buildField(
-                    controller: _rollController,
-                    hintText: _selectedCollege == 'aus'
-                        ? 'e.g. 25B11XX000'
-                        : 'e.g. 24P31A0500',
-                    labelText: 'Roll Number',
-                    textInputAction: TextInputAction.next,
-                  ),
-                  const SizedBox(height: 12),
-                  _buildField(
-                    controller: _passwordController,
-                    hintText: 'Your portal password',
-                    labelText: 'Password',
-                    obscureText: _obscurePassword,
-                    suffixIcon: IconButton(
-                      onPressed: () {
-                        setState(() => _obscurePassword = !_obscurePassword);
-                      },
-                      icon: Icon(
-                        _obscurePassword
-                            ? Icons.visibility_outlined
-                            : Icons.visibility_off_outlined,
-                      ),
-                      color: U.sub,
-                    ),
-                  ),
-                  const SizedBox(height: 20),
-                  SizedBox(
-                    width: double.infinity,
-                    child: FilledButton.icon(
-                      onPressed: _state == _AttendanceViewState.loading
-                          ? null
-                          : () => _fetchAttendance(
-                              rollNumber: _rollController.text,
-                              password: _passwordController.text,
-                              college: _selectedCollege,
-                              saveCredentials: true,
-                              keepFormOnFailure: false,
-                            ),
-                      icon: const Icon(Icons.sync_lock_rounded, size: 18),
-                      label: Text(
-                        'Connect',
-                        style: GoogleFonts.outfit(
-                          fontSize: 15,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                      style: FilledButton.styleFrom(
-                        backgroundColor: U.primary,
-                        foregroundColor: U.bg,
-                        padding: const EdgeInsets.symmetric(vertical: 16),
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(18),
+                          ],
                         ),
                       ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
           ),
-        ],
-      ),
+        );
+      },
     );
   }
 
@@ -5997,11 +6027,13 @@ class _AttendanceScreenState extends State<AttendanceScreen>
     final cs = Theme.of(context).colorScheme;
     return Center(
       key: const ValueKey('attendance_error'),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 24),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 480),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
             Container(
               width: 64,
               height: 64,
@@ -6066,6 +6098,7 @@ class _AttendanceScreenState extends State<AttendanceScreen>
             ),
           ],
         ),
+      ),
       ),
     );
   }

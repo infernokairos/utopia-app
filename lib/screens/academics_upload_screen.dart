@@ -46,7 +46,9 @@ class _AcademicsUploadScreenState extends State<AcademicsUploadScreen> {
         body: SafeArea(
           child: LayoutBuilder(
             builder: (context, constraints) {
-              final maxWidth = constraints.maxWidth >= 760 ? 1040.0 : 620.0;
+              final maxWidth = constraints.maxWidth >= 860
+                  ? 1140.0
+                  : (constraints.maxWidth >= 760 ? 740.0 : 620.0);
               return Center(
                 child: ConstrainedBox(
                   constraints: BoxConstraints(maxWidth: maxWidth),
@@ -68,7 +70,9 @@ class _AcademicsUploadScreenState extends State<AcademicsUploadScreen> {
                       if (mounted) Navigator.pop(context, created);
                     },
                     onCancel: () {
-                      if (mounted && !_isUploading) Navigator.pop(context);
+                      if (mounted && !_isUploading && Navigator.canPop(context)) {
+                        Navigator.pop(context);
+                      }
                     },
                   ),
                 ),

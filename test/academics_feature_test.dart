@@ -1427,4 +1427,94 @@ void main() {
       await tester.pump(const Duration(seconds: 3));
     });
   });
+
+  group('PC desktop Academics detail & upload layout tests', () {
+    testWidgets('PC desktop detail screen groups operations, attachment card, and reference panel cleanly', (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1280, 820));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      final tmpDir = Directory.systemTemp.createTempSync('utopia_pc_detail_');
+      addTearDown(() => tmpDir.deleteSync(recursive: true));
+      final imgFile = File('${tmpDir.path}/courses.png');
+      imgFile.writeAsBytesSync(Uint8List.fromList([
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+        0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+        0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+        0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4,
+        0x89, 0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41,
+        0x54, 0x78, 0x9C, 0x63, 0x00, 0x01, 0x00, 0x00,
+        0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00,
+        0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE,
+        0x42, 0x60, 0x82,
+      ]));
+
+      final resource = buildSample(
+        id: 'pcDetailRes123',
+        title: 'Semester 4 Courses',
+        type: AcademicResourceType.image,
+        fileName: 'scaled_1000282461.jpg',
+        fileExtension: 'jpg',
+        fileUrl: 'https://example.com/scaled_1000282461.jpg',
+        localFilePath: imgFile.path,
+        isDownloadedLocally: true,
+        tags: const ['academics'],
+      ).copyWith(fileSizeBytes: 175820);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: ThemeData(useMaterial3: true),
+          home: AcademicResourceDetailScreen(
+            resource: resource,
+            isOfflineMode: true,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Semester 4 Courses'), findsOneWidget);
+      expect(find.text('View Fullscreen'), findsOneWidget);
+      expect(find.text('scaled_1000282461.jpg'), findsOneWidget);
+      expect(find.text('File ID: pcDetailRes123'), findsOneWidget);
+      expect(find.text('Copy ID'), findsOneWidget);
+      expect(find.text('#academics'), findsOneWidget);
+      expect(find.byType(ZoomableImageView), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('PC desktop upload composer uses 2-column sidebar layout with Destination, Browse, and wrapped Tags', (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1280, 820));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: ThemeData(useMaterial3: true),
+          home: const AcademicsUploadScreen(
+            initialBranch: 'Mechanical Engg',
+            initialSemester: 4,
+            branches: ['CSE', 'Mechanical Engg'],
+            universityId: 'aditya-university',
+            existingSubjects: ['2025-2029'],
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Destination'), findsOneWidget);
+      expect(find.text('Change'), findsOneWidget);
+      expect(find.text('Browse'), findsOneWidget);
+      expect(find.text('Choose a file'), findsOneWidget);
+      expect(find.text('Publish to Sem 4'), findsOneWidget);
+      expect(find.text('#Cheat Sheet'), findsOneWidget);
+      expect(find.text('+ Add note'), findsOneWidget);
+
+      // Change destination via right sidebar Change button
+      await tester.tap(find.text('Change'));
+      await tester.pumpAndSettle();
+      expect(find.text('Publish to'), findsOneWidget);
+      await tester.tap(find.text('Sem 5'));
+      await tester.pumpAndSettle();
+      expect(find.text('Publish to Sem 5'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+  });
 }
