@@ -10,6 +10,7 @@ import '../main.dart';
 import '../models/academic_resource_model.dart';
 import '../services/academics_offline_service.dart';
 import '../services/academics_service.dart';
+import '../services/google_icon_service.dart';
 import '../services/moderation_service.dart';
 import '../theme/m3_expressive_theme.dart';
 import '../widgets/academics_widgets.dart';
@@ -127,6 +128,7 @@ class _AcademicsScreenState extends State<AcademicsScreen> {
     _activeUniversityId = _normalizeUniId(initialRawUni);
     _activeUniversityName = U.cachedUniversityName.trim();
     U.universityNotifier.addListener(_onUniversityChanged);
+    GoogleIconService.instance.ensureInitialized();
 
     _searchFocusNode.addListener(() {
       if (mounted) setState(() => _isSearchFocused = _searchFocusNode.hasFocus);

@@ -12,10 +12,12 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../main.dart';
 import '../services/app_update_service.dart';
 import '../services/follow_service.dart';
+import '../services/google_icon_service.dart';
 import '../services/uni_chat_service.dart';
 import '../theme/m3_expressive_theme.dart';
 import '../widgets/app_motion.dart';
 import '../widgets/desktop_shell_scope.dart';
+import '../widgets/google_icon_picker.dart';
 import 'academics_screen.dart';
 import 'attendance_screen.dart';
 import 'event_notifications_screen.dart';
@@ -76,6 +78,7 @@ class _AppShellState extends State<AppShell> {
   void initState() {
     super.initState();
     _pageController = PageController(initialPage: _index);
+    GoogleIconService.instance.ensureInitialized();
     _syncCreatedAt(); // backfill join date for existing logged-in users
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       if (mounted) {
@@ -523,88 +526,101 @@ class _DesktopSidebar extends StatelessWidget {
 
             // Primary Navigation
             Expanded(
-              child: ListView(
-                padding: EdgeInsets.symmetric(
-                  horizontal: compact ? 10 : 12,
-                  vertical: 4,
-                ),
-                children: [
-                  _SidebarItem(
-                    label: 'Home',
-                    icon: Icons.home_outlined,
-                    activeIcon: Icons.home_rounded,
-                    selected: activeTab == DesktopTab.home,
-                    compact: compact,
-                    onTap: () => onSelectTab(DesktopTab.home),
+              child: ValueListenableBuilder<Map<String, String>>(
+                valueListenable: GoogleIconService.instance.customIconsNotifier,
+                builder: (context, customIcons, _) => ListView(
+                  padding: EdgeInsets.symmetric(
+                    horizontal: compact ? 10 : 12,
+                    vertical: 4,
                   ),
-                  if (showAttendance)
+                  children: [
                     _SidebarItem(
-                      label: 'Attendance',
-                      icon: Icons.donut_large_outlined,
-                      activeIcon: Icons.donut_large_rounded,
-                      selected: activeTab == DesktopTab.attendance,
+                      label: 'Home',
+                      icon: Icons.home_outlined,
+                      activeIcon: Icons.home_rounded,
+                      selected: activeTab == DesktopTab.home,
                       compact: compact,
-                      onTap: () => onSelectTab(DesktopTab.attendance),
+                      onTap: () => onSelectTab(DesktopTab.home),
                     ),
-                  StreamBuilder<bool>(
-                    stream: UniChatService().unreadStatusStream(universityId),
-                    initialData: false,
-                    builder: (context, snap) {
-                      final hasUnread = snap.data ?? false;
-                      return _SidebarItem(
-                        label: 'Campus Chat',
-                        icon: Icons.forum_outlined,
-                        activeIcon: Icons.forum_rounded,
-                        selected: activeTab == DesktopTab.campusChat,
+                    if (showAttendance)
+                      _SidebarItem(
+                        label: 'Attendance',
+                        icon: Icons.donut_large_outlined,
+                        activeIcon: Icons.donut_large_rounded,
+                        customIconId: customIcons[
+                            GoogleIconService.keyExploreAttendance],
+                        selected: activeTab == DesktopTab.attendance,
                         compact: compact,
-                        showDot: hasUnread,
-                        onTap: () => onSelectTab(DesktopTab.campusChat),
-                      );
-                    },
-                  ),
-                  _SidebarItem(
-                    label: 'Academics',
-                    icon: Icons.menu_book_outlined,
-                    activeIcon: Icons.menu_book_rounded,
-                    selected: activeTab == DesktopTab.academics,
-                    compact: compact,
-                    onTap: () => onSelectTab(DesktopTab.academics),
-                  ),
-                  StreamBuilder<int>(
-                    stream: currentUid.isNotEmpty
-                        ? followService.pendingRequestsCountStream(currentUid)
-                        : const Stream.empty(),
-                    initialData: 0,
-                    builder: (context, snap) {
-                      final count = snap.data ?? 0;
-                      return _SidebarItem(
-                        label: 'Friends',
-                        icon: Icons.chat_bubble_outline_rounded,
-                        activeIcon: Icons.chat_bubble_rounded,
-                        selected: activeTab == DesktopTab.friends,
-                        compact: compact,
-                        badgeCount: count,
-                        onTap: () => onSelectTab(DesktopTab.friends),
-                      );
-                    },
-                  ),
-                  _SidebarItem(
-                    label: 'Projects',
-                    icon: Icons.rocket_launch_outlined,
-                    activeIcon: Icons.rocket_launch_rounded,
-                    selected: activeTab == DesktopTab.projects,
-                    compact: compact,
-                    onTap: () => onSelectTab(DesktopTab.projects),
-                  ),
-                  _SidebarItem(
-                    label: 'People',
-                    icon: Icons.groups_outlined,
-                    activeIcon: Icons.groups_rounded,
-                    selected: activeTab == DesktopTab.people,
-                    compact: compact,
-                    onTap: () => onSelectTab(DesktopTab.people),
-                  ),
-                ],
+                        onTap: () => onSelectTab(DesktopTab.attendance),
+                      ),
+                    StreamBuilder<bool>(
+                      stream: UniChatService().unreadStatusStream(universityId),
+                      initialData: false,
+                      builder: (context, snap) {
+                        final hasUnread = snap.data ?? false;
+                        return _SidebarItem(
+                          label: 'Campus Chat',
+                          icon: Icons.forum_outlined,
+                          activeIcon: Icons.forum_rounded,
+                          customIconId: customIcons[
+                              GoogleIconService.keyExploreCampusChat],
+                          selected: activeTab == DesktopTab.campusChat,
+                          compact: compact,
+                          showDot: hasUnread,
+                          onTap: () => onSelectTab(DesktopTab.campusChat),
+                        );
+                      },
+                    ),
+                    _SidebarItem(
+                      label: 'Academics',
+                      icon: Icons.menu_book_outlined,
+                      activeIcon: Icons.menu_book_rounded,
+                      customIconId:
+                          customIcons[GoogleIconService.keyExploreAcademics],
+                      selected: activeTab == DesktopTab.academics,
+                      compact: compact,
+                      onTap: () => onSelectTab(DesktopTab.academics),
+                    ),
+                    StreamBuilder<int>(
+                      stream: currentUid.isNotEmpty
+                          ? followService.pendingRequestsCountStream(currentUid)
+                          : const Stream.empty(),
+                      initialData: 0,
+                      builder: (context, snap) {
+                        final count = snap.data ?? 0;
+                        return _SidebarItem(
+                          label: 'Friends',
+                          icon: Icons.chat_bubble_outline_rounded,
+                          activeIcon: Icons.chat_bubble_rounded,
+                          customIconId:
+                              customIcons[GoogleIconService.keyExploreFriends],
+                          selected: activeTab == DesktopTab.friends,
+                          compact: compact,
+                          badgeCount: count,
+                          onTap: () => onSelectTab(DesktopTab.friends),
+                        );
+                      },
+                    ),
+                    _SidebarItem(
+                      label: 'Projects',
+                      icon: Icons.rocket_launch_outlined,
+                      activeIcon: Icons.rocket_launch_rounded,
+                      customIconId:
+                          customIcons[GoogleIconService.keyExploreProjects],
+                      selected: activeTab == DesktopTab.projects,
+                      compact: compact,
+                      onTap: () => onSelectTab(DesktopTab.projects),
+                    ),
+                    _SidebarItem(
+                      label: 'People',
+                      icon: Icons.groups_outlined,
+                      activeIcon: Icons.groups_rounded,
+                      selected: activeTab == DesktopTab.people,
+                      compact: compact,
+                      onTap: () => onSelectTab(DesktopTab.people),
+                    ),
+                  ],
+                ),
               ),
             ),
 
@@ -657,6 +673,7 @@ class _SidebarItem extends StatelessWidget {
     required this.label,
     required this.icon,
     required this.activeIcon,
+    this.customIconId,
     required this.selected,
     required this.compact,
     required this.onTap,
@@ -667,6 +684,7 @@ class _SidebarItem extends StatelessWidget {
   final String label;
   final IconData icon;
   final IconData activeIcon;
+  final String? customIconId;
   final bool selected;
   final bool compact;
   final VoidCallback onTap;
@@ -680,7 +698,12 @@ class _SidebarItem extends StatelessWidget {
     final iconWidget = Stack(
       clipBehavior: Clip.none,
       children: [
-        Icon(selected ? activeIcon : icon, size: 20, color: fg),
+        OnlineGoogleIcon(
+          iconId: customIconId,
+          fallbackIcon: selected ? activeIcon : icon,
+          size: 20,
+          color: fg,
+        ),
         if (compact && (showDot || badgeCount > 0))
           Positioned(
             right: -3,

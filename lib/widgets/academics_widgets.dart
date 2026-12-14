@@ -11,7 +11,9 @@ import '../models/academic_resource_model.dart';
 import '../services/academics_offline_service.dart';
 import '../services/academics_service.dart';
 import '../services/file_upload_service.dart';
+import '../services/google_icon_service.dart';
 import '../theme/m3_expressive_theme.dart';
+import 'google_icon_picker.dart';
 import 'm3_expressive_shape_loader.dart';
 import 'minimal_media_viewers.dart';
 import 'utopia_snackbar.dart';
@@ -857,136 +859,96 @@ class AcademicCourseCard extends StatelessWidget {
     final cs = Theme.of(context).colorScheme;
     final isGeneral =
         course.name.toLowerCase() == AcademicResource.generalSubjectLabel.toLowerCase();
+    final iconKey = GoogleIconService.courseKey(course.name);
 
-    if (isGridTile) {
-      return Material(
-        color: cs.surfaceContainer,
-        borderRadius: M3Shapes.cardRadius,
-        clipBehavior: Clip.antiAlias,
-        child: InkWell(
-          onTap: onTap,
-          child: Container(
-            padding: const EdgeInsets.all(16),
-            decoration: BoxDecoration(
-              borderRadius: M3Shapes.cardRadius,
-              border: Border.all(
-                color: cs.outlineVariant.withValues(alpha: 0.22),
-              ),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    Container(
-                      width: 44,
-                      height: 44,
-                      decoration: BoxDecoration(
-                        color: isGeneral
-                            ? cs.surfaceContainerHighest
-                            : cs.primaryContainer.withValues(alpha: 0.8),
-                        borderRadius: BorderRadius.circular(14),
-                      ),
-                      child: Icon(
-                        isGeneral
-                            ? Icons.dashboard_customize_rounded
-                            : Icons.folder_rounded,
-                        size: 22,
-                        color: isGeneral
-                            ? cs.onSurfaceVariant
-                            : cs.onPrimaryContainer,
-                      ),
-                    ),
-                    const Spacer(),
-                    Icon(
-                      Icons.arrow_forward_rounded,
-                      size: 18,
-                      color: cs.onSurfaceVariant.withValues(alpha: 0.65),
-                    ),
-                  ],
-                ),
-                const Spacer(),
-                Text(
-                  course.name,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: GoogleFonts.inter(
-                    fontSize: 15.5,
-                    fontWeight: FontWeight.w700,
-                    color: cs.onSurface,
-                    letterSpacing: -0.2,
-                    height: 1.22,
-                  ),
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  '${course.count} ${course.count == 1 ? 'resource' : 'resources'}',
-                  style: GoogleFonts.inter(
-                    fontSize: 12.5,
-                    fontWeight: FontWeight.w500,
-                    color: cs.onSurfaceVariant,
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
+    void openIconPicker() {
+      showGoogleIconPicker(
+        context,
+        itemKey: iconKey,
+        itemLabel: course.name,
       );
     }
 
-    return Material(
-      color: cs.surfaceContainerLow,
-      borderRadius: M3Shapes.largeRadius,
-      clipBehavior: Clip.antiAlias,
-      child: InkWell(
-        onTap: onTap,
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
-          decoration: BoxDecoration(
-            borderRadius: M3Shapes.largeRadius,
-            border: Border.all(
-              color: cs.outlineVariant.withValues(alpha: 0.28),
-            ),
-          ),
-          child: Row(
-            children: [
-              Container(
-                width: 42,
-                height: 42,
+    return ValueListenableBuilder<Map<String, String>>(
+      valueListenable: GoogleIconService.instance.customIconsNotifier,
+      builder: (context, customIcons, _) {
+        final customIconId = customIcons[iconKey];
+
+        if (isGridTile) {
+          return Material(
+            color: cs.surfaceContainer,
+            borderRadius: M3Shapes.cardRadius,
+            clipBehavior: Clip.antiAlias,
+            child: InkWell(
+              onTap: onTap,
+              onLongPress: openIconPicker,
+              child: Container(
+                padding: const EdgeInsets.all(16),
                 decoration: BoxDecoration(
-                  color: isGeneral
-                      ? cs.surfaceContainerHighest
-                      : cs.primaryContainer.withValues(alpha: 0.72),
-                  borderRadius: BorderRadius.circular(13),
+                  borderRadius: M3Shapes.cardRadius,
+                  border: Border.all(
+                    color: cs.outlineVariant.withValues(alpha: 0.22),
+                  ),
                 ),
-                child: Icon(
-                  isGeneral
-                      ? Icons.dashboard_customize_rounded
-                      : Icons.menu_book_rounded,
-                  size: 20,
-                  color: isGeneral
-                      ? cs.onSurfaceVariant
-                      : cs.onPrimaryContainer,
-                ),
-              ),
-              const SizedBox(width: 13),
-              Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
                   children: [
+                    Row(
+                      children: [
+                        Container(
+                          width: 44,
+                          height: 44,
+                          decoration: BoxDecoration(
+                            color: isGeneral
+                                ? cs.surfaceContainerHighest
+                                : cs.primaryContainer.withValues(alpha: 0.8),
+                            borderRadius: BorderRadius.circular(14),
+                          ),
+                          child: Center(
+                            child: OnlineGoogleIcon(
+                              iconId: customIconId,
+                              fallbackIcon: isGeneral
+                                  ? Icons.dashboard_customize_rounded
+                                  : Icons.folder_rounded,
+                              size: 22,
+                              color: isGeneral
+                                  ? cs.onSurfaceVariant
+                                  : cs.onPrimaryContainer,
+                            ),
+                          ),
+                        ),
+                        const Spacer(),
+                        IconButton(
+                          visualDensity: VisualDensity.compact,
+                          tooltip: 'Change course icon',
+                          onPressed: openIconPicker,
+                          icon: Icon(
+                            Icons.edit_outlined,
+                            size: 16,
+                            color: cs.onSurfaceVariant.withValues(alpha: 0.65),
+                          ),
+                        ),
+                        Icon(
+                          Icons.arrow_forward_rounded,
+                          size: 18,
+                          color: cs.onSurfaceVariant.withValues(alpha: 0.65),
+                        ),
+                      ],
+                    ),
+                    const Spacer(),
                     Text(
                       course.name,
-                      maxLines: 1,
+                      maxLines: 2,
                       overflow: TextOverflow.ellipsis,
                       style: GoogleFonts.inter(
-                        fontSize: 15,
-                        fontWeight: FontWeight.w600,
+                        fontSize: 15.5,
+                        fontWeight: FontWeight.w700,
                         color: cs.onSurface,
-                        letterSpacing: -0.15,
+                        letterSpacing: -0.2,
+                        height: 1.22,
                       ),
                     ),
-                    const SizedBox(height: 2),
+                    const SizedBox(height: 4),
                     Text(
                       '${course.count} ${course.count == 1 ? 'resource' : 'resources'}',
                       style: GoogleFonts.inter(
@@ -998,15 +960,89 @@ class AcademicCourseCard extends StatelessWidget {
                   ],
                 ),
               ),
-              Icon(
-                Icons.chevron_right_rounded,
-                size: 20,
-                color: cs.onSurfaceVariant.withValues(alpha: 0.7),
+            ),
+          );
+        }
+
+        return Material(
+          color: cs.surfaceContainerLow,
+          borderRadius: M3Shapes.largeRadius,
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            onTap: onTap,
+            onLongPress: openIconPicker,
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
+              decoration: BoxDecoration(
+                borderRadius: M3Shapes.largeRadius,
+                border: Border.all(
+                  color: cs.outlineVariant.withValues(alpha: 0.28),
+                ),
               ),
-            ],
+              child: Row(
+                children: [
+                  Container(
+                    width: 42,
+                    height: 42,
+                    decoration: BoxDecoration(
+                      color: isGeneral
+                          ? cs.surfaceContainerHighest
+                          : cs.primaryContainer.withValues(alpha: 0.72),
+                      borderRadius: BorderRadius.circular(13),
+                    ),
+                    child: Center(
+                      child: OnlineGoogleIcon(
+                        iconId: customIconId,
+                        fallbackIcon: isGeneral
+                            ? Icons.dashboard_customize_rounded
+                            : Icons.menu_book_rounded,
+                        size: 20,
+                        color: isGeneral
+                            ? cs.onSurfaceVariant
+                            : cs.onPrimaryContainer,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 13),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          course.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: GoogleFonts.inter(
+                            fontSize: 15,
+                            fontWeight: FontWeight.w600,
+                            color: cs.onSurface,
+                            letterSpacing: -0.15,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          '${course.count} ${course.count == 1 ? 'resource' : 'resources'}',
+                          style: GoogleFonts.inter(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w500,
+                            color: cs.onSurfaceVariant,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  Icon(
+                    Icons.chevron_right_rounded,
+                    size: 20,
+                    color: cs.onSurfaceVariant.withValues(alpha: 0.7),
+                  ),
+                ],
+              ),
+            ),
           ),
-        ),
-      ),
+        );
+      },
     );
   }
 }
