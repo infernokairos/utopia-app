@@ -960,17 +960,23 @@ class _AcademicsScreenState extends State<AcademicsScreen> {
         child: LayoutBuilder(
           builder: (context, constraints) {
             final isWide = constraints.maxWidth >= 760;
-            final maxWidth = isWide ? 1080.0 : 620.0;
+            final isDesktopBar = constraints.maxWidth >= 860;
+            final maxWidth = isWide ? 1140.0 : 620.0;
             final textScale =
                 MediaQuery.textScalerOf(context).scale(14.0) / 14.0;
-            final cardExtent =
-                (84.0 * textScale.clamp(1.0, 1.45)).ceilToDouble();
+            final resourceCardExtent =
+                (160.0 * textScale.clamp(1.0, 1.35)).ceilToDouble();
+            final courseCardExtent =
+                (144.0 * textScale.clamp(1.0, 1.35)).ceilToDouble();
+            final resourceCols = constraints.maxWidth >= 980 ? 3 : 2;
+            final courseCols = constraints.maxWidth >= 1000 ? 4 : 3;
 
             Widget buildResourceCard(int index) {
               final item = filtered[index];
               return AcademicResourceCard(
                 resource: item,
                 isOfflineMode: _isOfflineMode,
+                isGridCard: isWide,
                 showSemesterBadge:
                     _searchScope == AcademicSearchScope.allSemesters,
                 showBranchBadge:
@@ -984,6 +990,124 @@ class _AcademicsScreenState extends State<AcademicsScreen> {
                     delay: (index.clamp(0, 6) * 24).ms,
                   );
             }
+
+            final searchPill = AnimatedContainer(
+              duration: const Duration(milliseconds: 200),
+              height: isDesktopBar ? 44 : 50,
+              decoration: BoxDecoration(
+                color: _isSearchFocused
+                    ? cs.surfaceContainerHighest
+                    : cs.surfaceContainerHigh,
+                borderRadius: M3Shapes.fullRadius,
+                border: Border.all(
+                  color: _isSearchFocused ? cs.primary : Colors.transparent,
+                  width: 1.4,
+                ),
+              ),
+              padding: const EdgeInsets.fromLTRB(16, 0, 8, 0),
+              child: Row(
+                children: [
+                  Icon(
+                    Icons.search_rounded,
+                    color: _isSearchFocused ? cs.primary : cs.onSurfaceVariant,
+                    size: 19,
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: TextField(
+                      controller: _searchController,
+                      focusNode: _searchFocusNode,
+                      textInputAction: TextInputAction.search,
+                      onSubmitted: (value) {
+                        final cid =
+                            AcademicResource.extractPastedResourceId(value);
+                        if (cid == null) return;
+                        if (_idLookupResult != null &&
+                            _idLookupResult!.id.toLowerCase() ==
+                                cid.toLowerCase()) {
+                          unawaited(_openDetail(_idLookupResult!));
+                        } else {
+                          unawaited(_lookupResourceById(cid, openIfFound: true));
+                        }
+                      },
+                      style: GoogleFonts.inter(
+                        color: cs.onSurface,
+                        fontSize: 14,
+                        fontWeight: FontWeight.w500,
+                      ),
+                      decoration: InputDecoration(
+                        hintText: _searchScope ==
+                                AcademicSearchScope.currentSemester
+                            ? 'Search Sem $_activeSemester...'
+                            : 'Search all semesters...',
+                        hintStyle: GoogleFonts.inter(
+                          color: cs.onSurfaceVariant.withValues(alpha: 0.7),
+                          fontSize: 13.5,
+                        ),
+                        border: InputBorder.none,
+                        enabledBorder: InputBorder.none,
+                        focusedBorder: InputBorder.none,
+                        isDense: true,
+                        filled: false,
+                        contentPadding: EdgeInsets.zero,
+                      ),
+                    ),
+                  ),
+                  if (_searchQuery.isNotEmpty) ...[
+                    GestureDetector(
+                      onTap: () {
+                        _searchController.clear();
+                        setState(() => _searchQuery = '');
+                      },
+                      child: Padding(
+                        padding: const EdgeInsets.all(6),
+                        child: Icon(
+                          Icons.close_rounded,
+                          size: 17,
+                          color: cs.onSurfaceVariant,
+                        ),
+                      ),
+                    ),
+                  ],
+                  GestureDetector(
+                    onTap: () {
+                      HapticFeedback.selectionClick();
+                      setState(() {
+                        _searchScope =
+                            _searchScope == AcademicSearchScope.currentSemester
+                                ? AcademicSearchScope.allSemesters
+                                : AcademicSearchScope.currentSemester;
+                      });
+                    },
+                    child: AnimatedContainer(
+                      duration: const Duration(milliseconds: 200),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 11,
+                        vertical: 6,
+                      ),
+                      decoration: BoxDecoration(
+                        color: _searchScope == AcademicSearchScope.allSemesters
+                            ? cs.primaryContainer
+                            : cs.surfaceContainer,
+                        borderRadius: M3Shapes.fullRadius,
+                      ),
+                      child: Text(
+                        _searchScope == AcademicSearchScope.currentSemester
+                            ? 'Sem $_activeSemester'
+                            : 'All Sem',
+                        style: GoogleFonts.inter(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w700,
+                          color: _searchScope == AcademicSearchScope.allSemesters
+                              ? cs.onPrimaryContainer
+                              : cs.onSurfaceVariant,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            );
 
             return Center(
               child: ConstrainedBox(
@@ -999,7 +1123,12 @@ class _AcademicsScreenState extends State<AcademicsScreen> {
                   // ── 1. Interceptor Header (`academics.` + quiet Sem/Branch subtitle) ──
                   SliverToBoxAdapter(
                     child: Padding(
-                      padding: const EdgeInsets.fromLTRB(20, 20, 16, 12),
+                      padding: EdgeInsets.fromLTRB(
+                        isWide ? 24 : 20,
+                        20,
+                        isWide ? 20 : 16,
+                        12,
+                      ),
                       child: Row(
                         crossAxisAlignment: CrossAxisAlignment.center,
                         children: [
@@ -1072,6 +1201,13 @@ class _AcademicsScreenState extends State<AcademicsScreen> {
                               ],
                             ),
                           ),
+                          if (isDesktopBar) ...[
+                            SizedBox(
+                              width: constraints.maxWidth >= 1060 ? 380 : 300,
+                              child: searchPill,
+                            ),
+                            const SizedBox(width: 8),
+                          ],
                           // Quiet Downloads Icon
                           Stack(
                             clipBehavior: Clip.none,
@@ -1122,182 +1258,73 @@ class _AcademicsScreenState extends State<AcademicsScreen> {
                   if (_isOfflineMode)
                     SliverToBoxAdapter(
                       child: Padding(
-                        padding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 14,
-                            vertical: 10,
-                          ),
-                          decoration: BoxDecoration(
-                            color: cs.surfaceContainer,
-                            borderRadius: BorderRadius.circular(16),
-                          ),
-                          child: Row(
-                            children: [
-                              Icon(
-                                Icons.cloud_off_rounded,
-                                size: 17,
-                                color: cs.primary,
+                        padding: EdgeInsets.fromLTRB(
+                          isWide ? 24 : 20,
+                          0,
+                          isWide ? 24 : 20,
+                          12,
+                        ),
+                        child: Align(
+                          alignment: Alignment.centerLeft,
+                          child: ConstrainedBox(
+                            constraints: BoxConstraints(
+                              maxWidth: isWide ? 480 : double.infinity,
+                            ),
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 14,
+                                vertical: 10,
                               ),
-                              const SizedBox(width: 10),
-                              Expanded(
-                                child: Text(
-                                  'Offline • Downloaded only',
-                                  style: GoogleFonts.inter(
-                                    fontSize: 12.5,
-                                    fontWeight: FontWeight.w600,
-                                    color: cs.onSurface,
+                              decoration: BoxDecoration(
+                                color: cs.surfaceContainer,
+                                borderRadius: BorderRadius.circular(16),
+                              ),
+                              child: Row(
+                                children: [
+                                  Icon(
+                                    Icons.cloud_off_rounded,
+                                    size: 17,
+                                    color: cs.primary,
                                   ),
-                                ),
-                              ),
-                              if (!_isDeviceOffline && _manualOfflineMode)
-                                TextButton(
-                                  onPressed: () =>
-                                      _toggleManualOfflineMode(false),
-                                  style: TextButton.styleFrom(
-                                    visualDensity: VisualDensity.compact,
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 10,
+                                  const SizedBox(width: 10),
+                                  Expanded(
+                                    child: Text(
+                                      'Offline • Downloaded only',
+                                      style: GoogleFonts.inter(
+                                        fontSize: 12.5,
+                                        fontWeight: FontWeight.w600,
+                                        color: cs.onSurface,
+                                      ),
                                     ),
                                   ),
-                                  child: const Text('Go Online'),
-                                ),
-                            ],
+                                  if (!_isDeviceOffline && _manualOfflineMode)
+                                    TextButton(
+                                      onPressed: () =>
+                                          _toggleManualOfflineMode(false),
+                                      style: TextButton.styleFrom(
+                                        visualDensity: VisualDensity.compact,
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 10,
+                                        ),
+                                      ),
+                                      child: const Text('Go Online'),
+                                    ),
+                                ],
+                              ),
+                            ),
                           ),
                         ),
                       ),
                     ),
 
-                  // ── 2. Unified Search Pill (with inline This Sem / All Sem toggle) ──
-                  SliverToBoxAdapter(
-                    child: Padding(
-                      padding: const EdgeInsets.fromLTRB(20, 4, 20, 12),
-                      child: AnimatedContainer(
-                        duration: const Duration(milliseconds: 200),
-                        height: 50,
-                        decoration: BoxDecoration(
-                          color: _isSearchFocused
-                              ? cs.surfaceContainerHighest
-                              : cs.surfaceContainerHigh,
-                          borderRadius: M3Shapes.fullRadius,
-                          border: Border.all(
-                            color: _isSearchFocused
-                                ? cs.primary
-                                : Colors.transparent,
-                            width: 1.4,
-                          ),
-                        ),
-                        padding: const EdgeInsets.fromLTRB(16, 0, 8, 0),
-                        child: Row(
-                          children: [
-                            Icon(
-                              Icons.search_rounded,
-                              color: _isSearchFocused
-                                  ? cs.primary
-                                  : cs.onSurfaceVariant,
-                              size: 20,
-                            ),
-                            const SizedBox(width: 10),
-                            Expanded(
-                              child: TextField(
-                                controller: _searchController,
-                                focusNode: _searchFocusNode,
-                                textInputAction: TextInputAction.search,
-                                onSubmitted: (value) {
-                                  final cid = AcademicResource.extractPastedResourceId(value);
-                                  if (cid == null) return;
-                                  if (_idLookupResult != null &&
-                                      _idLookupResult!.id.toLowerCase() == cid.toLowerCase()) {
-                                    unawaited(_openDetail(_idLookupResult!));
-                                  } else {
-                                    unawaited(_lookupResourceById(cid, openIfFound: true));
-                                  }
-                                },
-                                style: GoogleFonts.inter(
-                                  color: cs.onSurface,
-                                  fontSize: 14.5,
-                                  fontWeight: FontWeight.w500,
-                                ),
-                                decoration: InputDecoration(
-                                  hintText: _searchScope ==
-                                          AcademicSearchScope.currentSemester
-                                      ? 'Search Sem $_activeSemester...'
-                                      : 'Search all semesters...',
-                                  hintStyle: GoogleFonts.inter(
-                                    color: cs.onSurfaceVariant
-                                        .withValues(alpha: 0.7),
-                                    fontSize: 14,
-                                  ),
-                                  border: InputBorder.none,
-                                  enabledBorder: InputBorder.none,
-                                  focusedBorder: InputBorder.none,
-                                  isDense: true,
-                                  filled: false,
-                                  contentPadding: EdgeInsets.zero,
-                                ),
-                              ),
-                            ),
-                            if (_searchQuery.isNotEmpty) ...[
-                              GestureDetector(
-                                onTap: () {
-                                  _searchController.clear();
-                                  setState(() => _searchQuery = '');
-                                },
-                                child: Padding(
-                                  padding: const EdgeInsets.all(6),
-                                  child: Icon(
-                                    Icons.close_rounded,
-                                    size: 17,
-                                    color: cs.onSurfaceVariant,
-                                  ),
-                                ),
-                              ),
-                            ],
-                            // Clean inline scope toggle inside the search pill
-                            GestureDetector(
-                              onTap: () {
-                                HapticFeedback.selectionClick();
-                                setState(() {
-                                  _searchScope = _searchScope ==
-                                          AcademicSearchScope.currentSemester
-                                      ? AcademicSearchScope.allSemesters
-                                      : AcademicSearchScope.currentSemester;
-                                });
-                              },
-                              child: AnimatedContainer(
-                                duration: const Duration(milliseconds: 200),
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 11,
-                                  vertical: 7,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: _searchScope ==
-                                          AcademicSearchScope.allSemesters
-                                      ? cs.primaryContainer
-                                      : cs.surfaceContainer,
-                                  borderRadius: M3Shapes.fullRadius,
-                                ),
-                                child: Text(
-                                  _searchScope ==
-                                          AcademicSearchScope.currentSemester
-                                      ? 'Sem $_activeSemester'
-                                      : 'All Sem',
-                                  style: GoogleFonts.inter(
-                                    fontSize: 11.5,
-                                    fontWeight: FontWeight.w700,
-                                    color: _searchScope ==
-                                            AcademicSearchScope.allSemesters
-                                        ? cs.onPrimaryContainer
-                                        : cs.onSurfaceVariant,
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
+                  // ── 2. Unified Search Pill on Mobile / Narrow Views ──
+                  if (!isDesktopBar)
+                    SliverToBoxAdapter(
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(20, 4, 20, 12),
+                        child: searchPill,
                       ),
                     ),
-                  ),
 
                   // ── 3. Quiet Minimal Filter Strip (1 line, like PeopleScreen) ──
                   SliverToBoxAdapter(
@@ -1446,86 +1473,113 @@ class _AcademicsScreenState extends State<AcademicsScreen> {
                   if (showIdPreviewCard)
                     SliverToBoxAdapter(
                       child: Padding(
-                        padding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Padding(
-                              padding: const EdgeInsets.only(left: 2, bottom: 8),
-                              child: Text(
-                                'Matched by ID',
-                                style: GoogleFonts.inter(
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.w600,
-                                  color: cs.primary,
+                        padding: EdgeInsets.fromLTRB(
+                          isWide ? 24 : 20,
+                          0,
+                          isWide ? 24 : 20,
+                          12,
+                        ),
+                        child: Align(
+                          alignment: Alignment.centerLeft,
+                          child: ConstrainedBox(
+                            constraints: BoxConstraints(
+                              maxWidth: isWide ? 480 : double.infinity,
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Padding(
+                                  padding:
+                                      const EdgeInsets.only(left: 2, bottom: 8),
+                                  child: Text(
+                                    'Matched by ID',
+                                    style: GoogleFonts.inter(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w600,
+                                      color: cs.primary,
+                                    ),
+                                  ),
                                 ),
-                              ),
+                                AcademicResourceCard(
+                                  resource: _idLookupResult!,
+                                  isOfflineMode: _isOfflineMode,
+                                  showSemesterBadge: true,
+                                  showBranchBadge: true,
+                                  onTap: () => _openDetail(_idLookupResult!),
+                                ),
+                              ],
                             ),
-                            AcademicResourceCard(
-                              resource: _idLookupResult!,
-                              isOfflineMode: _isOfflineMode,
-                              showSemesterBadge: true,
-                              showBranchBadge: true,
-                              onTap: () => _openDetail(_idLookupResult!),
-                            ),
-                          ],
+                          ),
                         ),
                       ),
                     )
                   else if (showIdLookupAction)
                     SliverToBoxAdapter(
                       child: Padding(
-                        padding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
-                        child: Material(
-                          color: cs.surfaceContainer,
-                          borderRadius: BorderRadius.circular(18),
-                          clipBehavior: Clip.antiAlias,
-                          child: InkWell(
-                            onTap: _idLookupInProgress
-                                ? null
-                                : () => _lookupResourceById(
-                                      candidateId,
-                                      openIfFound: true,
-                                    ),
-                            child: Padding(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 16,
-                                vertical: 14,
-                              ),
-                              child: Row(
-                                children: [
-                                  Icon(
-                                    Icons.tag_rounded,
-                                    size: 20,
-                                    color: cs.primary,
+                        padding: EdgeInsets.fromLTRB(
+                          isWide ? 24 : 20,
+                          0,
+                          isWide ? 24 : 20,
+                          12,
+                        ),
+                        child: Align(
+                          alignment: Alignment.centerLeft,
+                          child: ConstrainedBox(
+                            constraints: BoxConstraints(
+                              maxWidth: isWide ? 480 : double.infinity,
+                            ),
+                            child: Material(
+                              color: cs.surfaceContainer,
+                              borderRadius: BorderRadius.circular(18),
+                              clipBehavior: Clip.antiAlias,
+                              child: InkWell(
+                                onTap: _idLookupInProgress
+                                    ? null
+                                    : () => _lookupResourceById(
+                                          candidateId,
+                                          openIfFound: true,
+                                        ),
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 16,
+                                    vertical: 14,
                                   ),
-                                  const SizedBox(width: 12),
-                                  Expanded(
-                                    child: Text(
-                                      _idLookupInProgress
-                                          ? 'Looking up ID "$candidateId"...'
-                                          : 'Open resource with ID "$candidateId"',
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: GoogleFonts.inter(
-                                        fontSize: 13.5,
-                                        fontWeight: FontWeight.w600,
-                                        color: cs.onSurface,
+                                  child: Row(
+                                    children: [
+                                      Icon(
+                                        Icons.tag_rounded,
+                                        size: 20,
+                                        color: cs.primary,
                                       ),
-                                    ),
+                                      const SizedBox(width: 12),
+                                      Expanded(
+                                        child: Text(
+                                          _idLookupInProgress
+                                              ? 'Looking up ID "$candidateId"...'
+                                              : 'Open resource with ID "$candidateId"',
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: GoogleFonts.inter(
+                                            fontSize: 13.5,
+                                            fontWeight: FontWeight.w600,
+                                            color: cs.onSurface,
+                                          ),
+                                        ),
+                                      ),
+                                      if (_idLookupInProgress)
+                                        const M3ExpressiveShapeLoader(
+                                          size: 18,
+                                          showContainer: false,
+                                        )
+                                      else
+                                        Icon(
+                                          Icons.arrow_forward_rounded,
+                                          size: 18,
+                                          color: cs.primary,
+                                        ),
+                                    ],
                                   ),
-                                  if (_idLookupInProgress)
-                                    const M3ExpressiveShapeLoader(
-                                      size: 18,
-                                      showContainer: false,
-                                    )
-                                  else
-                                    Icon(
-                                      Icons.arrow_forward_rounded,
-                                      size: 18,
-                                      color: cs.primary,
-                                    ),
-                                ],
+                                ),
                               ),
                             ),
                           ),
@@ -1573,21 +1627,21 @@ class _AcademicsScreenState extends State<AcademicsScreen> {
                     ),
                     if (isWide)
                       SliverPadding(
-                        padding: const EdgeInsets.fromLTRB(20, 2, 20, 100),
+                        padding: const EdgeInsets.fromLTRB(24, 4, 24, 100),
                         sliver: SliverGrid.builder(
                           gridDelegate:
                               SliverGridDelegateWithFixedCrossAxisCount(
-                            crossAxisCount: 2,
-                            crossAxisSpacing: 12,
-                            mainAxisSpacing: 12,
-                            mainAxisExtent:
-                                (72.0 * textScale.clamp(1.0, 1.45)).ceilToDouble(),
+                            crossAxisCount: courseCols,
+                            crossAxisSpacing: 14,
+                            mainAxisSpacing: 14,
+                            mainAxisExtent: courseCardExtent,
                           ),
                           itemCount: courses.length,
                           itemBuilder: (context, index) {
                             final course = courses[index];
                             return AcademicCourseCard(
                               course: course,
+                              isGridTile: true,
                               onTap: () {
                                 HapticFeedback.selectionClick();
                                 setState(
@@ -1686,13 +1740,13 @@ class _AcademicsScreenState extends State<AcademicsScreen> {
                     )
                   else if (isWide)
                     SliverPadding(
-                      padding: const EdgeInsets.fromLTRB(20, 2, 20, 100),
+                      padding: const EdgeInsets.fromLTRB(24, 4, 24, 100),
                       sliver: SliverGrid.builder(
                         gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                          crossAxisCount: 2,
-                          crossAxisSpacing: 12,
-                          mainAxisSpacing: 12,
-                          mainAxisExtent: cardExtent,
+                          crossAxisCount: resourceCols,
+                          crossAxisSpacing: 14,
+                          mainAxisSpacing: 14,
+                          mainAxisExtent: resourceCardExtent,
                         ),
                         itemCount: filtered.length,
                         itemBuilder: (context, index) => buildResourceCard(index),

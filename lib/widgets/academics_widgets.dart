@@ -96,6 +96,7 @@ class AcademicResourceCard extends StatelessWidget {
   final bool showSemesterBadge;
   final bool showBranchBadge;
   final bool isDownloading;
+  final bool isGridCard;
   final VoidCallback onTap;
   final VoidCallback? onLongPress;
 
@@ -106,9 +107,62 @@ class AcademicResourceCard extends StatelessWidget {
     this.showSemesterBadge = false,
     this.showBranchBadge = false,
     this.isDownloading = false,
+    this.isGridCard = false,
     required this.onTap,
     this.onLongPress,
   });
+
+  Widget _buildLeadingVisual(
+    ColorScheme cs,
+    Color badgeBg,
+    Color badgeFg,
+    bool hasLocalFile,
+  ) {
+    if (resource.isImageAttachment &&
+        (hasLocalFile || (!isOfflineMode && resource.hasAttachmentFile))) {
+      return ClipRRect(
+        borderRadius: BorderRadius.circular(12),
+        child: SizedBox(
+          width: 44,
+          height: 44,
+          child: hasLocalFile
+              ? Image.file(
+                  File(resource.localFilePath!),
+                  fit: BoxFit.cover,
+                )
+              : CachedNetworkImage(
+                  imageUrl: resource.fileUrl!,
+                  fit: BoxFit.cover,
+                  placeholder: (_, _) => Container(color: badgeBg),
+                  errorWidget: (_, _, _) => Container(
+                    color: badgeBg,
+                    child: Icon(
+                      iconForAcademicResource(resource),
+                      color: badgeFg,
+                      size: 20,
+                    ),
+                  ),
+                ),
+        ),
+      );
+    }
+
+    return Container(
+      width: 44,
+      height: 44,
+      decoration: BoxDecoration(
+        color: badgeBg,
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Center(
+        child: Icon(
+          iconForAcademicResource(resource),
+          color: badgeFg,
+          size: 21,
+        ),
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -131,6 +185,93 @@ class AcademicResourceCard extends StatelessWidget {
         resource.resolvedExtension,
     ];
 
+    if (isGridCard) {
+      return Material(
+        color: Colors.transparent,
+        child: InkWell(
+          onTap: onTap,
+          onLongPress: onLongPress,
+          borderRadius: BorderRadius.circular(22),
+          child: Ink(
+            padding: const EdgeInsets.all(16),
+            decoration: BoxDecoration(
+              color: cs.surfaceContainer,
+              borderRadius: BorderRadius.circular(22),
+              border: Border.all(
+                color: cs.outlineVariant.withValues(alpha: 0.18),
+              ),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    _buildLeadingVisual(cs, badgeBg, badgeFg, hasLocalFile),
+                    const Spacer(),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 9,
+                        vertical: 4,
+                      ),
+                      decoration: BoxDecoration(
+                        color: badgeBg.withValues(alpha: 0.72),
+                        borderRadius: M3Shapes.fullRadius,
+                      ),
+                      child: Text(
+                        resource.type.label,
+                        style: GoogleFonts.inter(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w700,
+                          color: badgeFg,
+                        ),
+                      ),
+                    ),
+                    if (isDownloading) ...[
+                      const SizedBox(width: 6),
+                      const M3ExpressiveShapeLoader(
+                        size: 18,
+                        showContainer: false,
+                      ),
+                    ] else if (resource.isDownloadedLocally) ...[
+                      const SizedBox(width: 6),
+                      Icon(
+                        Icons.offline_pin_rounded,
+                        size: 17,
+                        color: cs.primary,
+                      ),
+                    ],
+                  ],
+                ),
+                const SizedBox(height: 12),
+                Text(
+                  resource.title,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: GoogleFonts.inter(
+                    fontSize: 15,
+                    fontWeight: FontWeight.w700,
+                    letterSpacing: -0.25,
+                    height: 1.28,
+                    color: cs.onSurface,
+                  ),
+                ),
+                const Spacer(),
+                Text(
+                  subtitleParts.join(' • '),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: GoogleFonts.inter(
+                    fontSize: 12,
+                    color: cs.onSurfaceVariant.withValues(alpha: 0.8),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+
     return Material(
       color: Colors.transparent,
       child: InkWell(
@@ -146,50 +287,7 @@ class AcademicResourceCard extends StatelessWidget {
           child: Row(
             children: [
               // ── Leading Icon or Compact Thumbnail ──
-              if (resource.isImageAttachment &&
-                  (hasLocalFile ||
-                      (!isOfflineMode && resource.hasAttachmentFile)))
-                ClipRRect(
-                  borderRadius: BorderRadius.circular(12),
-                  child: SizedBox(
-                    width: 44,
-                    height: 44,
-                    child: hasLocalFile
-                        ? Image.file(
-                            File(resource.localFilePath!),
-                            fit: BoxFit.cover,
-                          )
-                        : CachedNetworkImage(
-                            imageUrl: resource.fileUrl!,
-                            fit: BoxFit.cover,
-                            placeholder: (_, _) => Container(color: badgeBg),
-                            errorWidget: (_, _, _) => Container(
-                              color: badgeBg,
-                              child: Icon(
-                                iconForAcademicResource(resource),
-                                color: badgeFg,
-                                size: 20,
-                              ),
-                            ),
-                          ),
-                  ),
-                )
-              else
-                Container(
-                  width: 44,
-                  height: 44,
-                  decoration: BoxDecoration(
-                    color: badgeBg,
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  child: Center(
-                    child: Icon(
-                      iconForAcademicResource(resource),
-                      color: badgeFg,
-                      size: 21,
-                    ),
-                  ),
-                ),
+              _buildLeadingVisual(cs, badgeBg, badgeFg, hasLocalFile),
               const SizedBox(width: 14),
 
               // ── Clean 2-Line Typographic Hierarchy ──
@@ -745,11 +843,13 @@ class AcademicCourseSummary {
 class AcademicCourseCard extends StatelessWidget {
   final AcademicCourseSummary course;
   final VoidCallback onTap;
+  final bool isGridTile;
 
   const AcademicCourseCard({
     super.key,
     required this.course,
     required this.onTap,
+    this.isGridTile = false,
   });
 
   @override
@@ -757,6 +857,82 @@ class AcademicCourseCard extends StatelessWidget {
     final cs = Theme.of(context).colorScheme;
     final isGeneral =
         course.name.toLowerCase() == AcademicResource.generalSubjectLabel.toLowerCase();
+
+    if (isGridTile) {
+      return Material(
+        color: cs.surfaceContainer,
+        borderRadius: M3Shapes.cardRadius,
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: onTap,
+          child: Container(
+            padding: const EdgeInsets.all(16),
+            decoration: BoxDecoration(
+              borderRadius: M3Shapes.cardRadius,
+              border: Border.all(
+                color: cs.outlineVariant.withValues(alpha: 0.22),
+              ),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Container(
+                      width: 44,
+                      height: 44,
+                      decoration: BoxDecoration(
+                        color: isGeneral
+                            ? cs.surfaceContainerHighest
+                            : cs.primaryContainer.withValues(alpha: 0.8),
+                        borderRadius: BorderRadius.circular(14),
+                      ),
+                      child: Icon(
+                        isGeneral
+                            ? Icons.dashboard_customize_rounded
+                            : Icons.folder_rounded,
+                        size: 22,
+                        color: isGeneral
+                            ? cs.onSurfaceVariant
+                            : cs.onPrimaryContainer,
+                      ),
+                    ),
+                    const Spacer(),
+                    Icon(
+                      Icons.arrow_forward_rounded,
+                      size: 18,
+                      color: cs.onSurfaceVariant.withValues(alpha: 0.65),
+                    ),
+                  ],
+                ),
+                const Spacer(),
+                Text(
+                  course.name,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: GoogleFonts.inter(
+                    fontSize: 15.5,
+                    fontWeight: FontWeight.w700,
+                    color: cs.onSurface,
+                    letterSpacing: -0.2,
+                    height: 1.22,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  '${course.count} ${course.count == 1 ? 'resource' : 'resources'}',
+                  style: GoogleFonts.inter(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w500,
+                    color: cs.onSurfaceVariant,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
 
     return Material(
       color: cs.surfaceContainerLow,
