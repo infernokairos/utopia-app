@@ -119,7 +119,27 @@ class AcademicResourceCard extends StatelessWidget {
     Color badgeBg,
     Color badgeFg,
     bool hasLocalFile,
+    String? customIconId,
   ) {
+    if (customIconId != null && customIconId.isNotEmpty) {
+      return Container(
+        width: 44,
+        height: 44,
+        decoration: BoxDecoration(
+          color: badgeBg,
+          borderRadius: BorderRadius.circular(12),
+        ),
+        child: Center(
+          child: OnlineGoogleIcon(
+            iconId: customIconId,
+            fallbackIcon: iconForAcademicResource(resource),
+            color: badgeFg,
+            size: 22,
+          ),
+        ),
+      );
+    }
+
     if (resource.isImageAttachment &&
         (hasLocalFile || (!isOfflineMode && resource.hasAttachmentFile))) {
       return ClipRRect(
@@ -187,164 +207,185 @@ class AcademicResourceCard extends StatelessWidget {
         resource.resolvedExtension,
     ];
 
-    if (isGridCard) {
-      return Material(
-        color: Colors.transparent,
-        child: InkWell(
-          onTap: onTap,
-          onLongPress: onLongPress,
-          borderRadius: BorderRadius.circular(22),
-          child: Ink(
-            padding: const EdgeInsets.all(16),
-            decoration: BoxDecoration(
-              color: cs.surfaceContainer,
+    return ValueListenableBuilder<Map<String, String>>(
+      valueListenable: GoogleIconService.instance.customIconsNotifier,
+      builder: (context, customIcons, _) {
+        final effectiveIconId =
+            customIcons[GoogleIconService.resourceKey(resource.id)] ??
+                resource.customIconId;
+
+        if (isGridCard) {
+          return Material(
+            color: Colors.transparent,
+            child: InkWell(
+              onTap: onTap,
+              onLongPress: onLongPress,
               borderRadius: BorderRadius.circular(22),
-              border: Border.all(
-                color: cs.outlineVariant.withValues(alpha: 0.18),
-              ),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    _buildLeadingVisual(cs, badgeBg, badgeFg, hasLocalFile),
-                    const Spacer(),
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 9,
-                        vertical: 4,
-                      ),
-                      decoration: BoxDecoration(
-                        color: badgeBg.withValues(alpha: 0.72),
-                        borderRadius: M3Shapes.fullRadius,
-                      ),
-                      child: Text(
-                        resource.type.label,
-                        style: GoogleFonts.inter(
-                          fontSize: 11,
-                          fontWeight: FontWeight.w700,
-                          color: badgeFg,
-                        ),
-                      ),
-                    ),
-                    if (isDownloading) ...[
-                      const SizedBox(width: 6),
-                      const M3ExpressiveShapeLoader(
-                        size: 18,
-                        showContainer: false,
-                      ),
-                    ] else if (resource.isDownloadedLocally) ...[
-                      const SizedBox(width: 6),
-                      Icon(
-                        Icons.offline_pin_rounded,
-                        size: 17,
-                        color: cs.primary,
-                      ),
-                    ],
-                  ],
-                ),
-                const SizedBox(height: 12),
-                Text(
-                  resource.title,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: GoogleFonts.inter(
-                    fontSize: 15,
-                    fontWeight: FontWeight.w700,
-                    letterSpacing: -0.25,
-                    height: 1.28,
-                    color: cs.onSurface,
+              child: Ink(
+                padding: const EdgeInsets.all(16),
+                decoration: BoxDecoration(
+                  color: cs.surfaceContainer,
+                  borderRadius: BorderRadius.circular(22),
+                  border: Border.all(
+                    color: cs.outlineVariant.withValues(alpha: 0.18),
                   ),
                 ),
-                const Spacer(),
-                Text(
-                  subtitleParts.join(' • '),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: GoogleFonts.inter(
-                    fontSize: 12,
-                    color: cs.onSurfaceVariant.withValues(alpha: 0.8),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-      );
-    }
-
-    return Material(
-      color: Colors.transparent,
-      child: InkWell(
-        onTap: onTap,
-        onLongPress: onLongPress,
-        borderRadius: BorderRadius.circular(20),
-        child: Ink(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-          decoration: BoxDecoration(
-            color: cs.surfaceContainer,
-            borderRadius: BorderRadius.circular(20),
-          ),
-          child: Row(
-            children: [
-              // ── Leading Icon or Compact Thumbnail ──
-              _buildLeadingVisual(cs, badgeBg, badgeFg, hasLocalFile),
-              const SizedBox(width: 14),
-
-              // ── Clean 2-Line Typographic Hierarchy ──
-              Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
+                    Row(
+                      children: [
+                        _buildLeadingVisual(
+                          cs,
+                          badgeBg,
+                          badgeFg,
+                          hasLocalFile,
+                          effectiveIconId,
+                        ),
+                        const Spacer(),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 9,
+                            vertical: 4,
+                          ),
+                          decoration: BoxDecoration(
+                            color: badgeBg.withValues(alpha: 0.72),
+                            borderRadius: M3Shapes.fullRadius,
+                          ),
+                          child: Text(
+                            resource.type.label,
+                            style: GoogleFonts.inter(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w700,
+                              color: badgeFg,
+                            ),
+                          ),
+                        ),
+                        if (isDownloading) ...[
+                          const SizedBox(width: 6),
+                          const M3ExpressiveShapeLoader(
+                            size: 18,
+                            showContainer: false,
+                          ),
+                        ] else if (resource.isDownloadedLocally) ...[
+                          const SizedBox(width: 6),
+                          Icon(
+                            Icons.offline_pin_rounded,
+                            size: 17,
+                            color: cs.primary,
+                          ),
+                        ],
+                      ],
+                    ),
+                    const SizedBox(height: 12),
                     Text(
                       resource.title,
-                      maxLines: 1,
+                      maxLines: 2,
                       overflow: TextOverflow.ellipsis,
                       style: GoogleFonts.inter(
-                        fontSize: 15.5,
-                        fontWeight: FontWeight.w600,
+                        fontSize: 15,
+                        fontWeight: FontWeight.w700,
                         letterSpacing: -0.25,
+                        height: 1.28,
                         color: cs.onSurface,
                       ),
                     ),
-                    const SizedBox(height: 3),
+                    const Spacer(),
                     Text(
                       subtitleParts.join(' • '),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: GoogleFonts.inter(
-                        fontSize: 12.5,
-                        color: cs.onSurfaceVariant.withValues(alpha: 0.78),
+                        fontSize: 12,
+                        color: cs.onSurfaceVariant.withValues(alpha: 0.8),
                       ),
                     ),
                   ],
                 ),
               ),
-              const SizedBox(width: 10),
+            ),
+          );
+        }
 
-              // ── Subtle Status & Affordance ──
-              if (isDownloading)
-                const M3ExpressiveShapeLoader(
-                  size: 20,
-                  showContainer: false,
-                )
-              else if (resource.isDownloadedLocally)
-                Icon(
-                  Icons.offline_pin_rounded,
-                  size: 18,
-                  color: cs.primary,
-                ),
-              const SizedBox(width: 4),
-              Icon(
-                Icons.chevron_right_rounded,
-                size: 20,
-                color: cs.onSurfaceVariant.withValues(alpha: 0.55),
+        return Material(
+          color: Colors.transparent,
+          child: InkWell(
+            onTap: onTap,
+            onLongPress: onLongPress,
+            borderRadius: BorderRadius.circular(20),
+            child: Ink(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+              decoration: BoxDecoration(
+                color: cs.surfaceContainer,
+                borderRadius: BorderRadius.circular(20),
               ),
-            ],
+              child: Row(
+                children: [
+                  // ── Leading Icon or Compact Thumbnail ──
+                  _buildLeadingVisual(
+                    cs,
+                    badgeBg,
+                    badgeFg,
+                    hasLocalFile,
+                    effectiveIconId,
+                  ),
+                  const SizedBox(width: 14),
+
+                  // ── Clean 2-Line Typographic Hierarchy ──
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          resource.title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: GoogleFonts.inter(
+                            fontSize: 15.5,
+                            fontWeight: FontWeight.w600,
+                            letterSpacing: -0.25,
+                            color: cs.onSurface,
+                          ),
+                        ),
+                        const SizedBox(height: 3),
+                        Text(
+                          subtitleParts.join(' • '),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: GoogleFonts.inter(
+                            fontSize: 12.5,
+                            color: cs.onSurfaceVariant.withValues(alpha: 0.78),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+
+                  // ── Subtle Status & Affordance ──
+                  if (isDownloading)
+                    const M3ExpressiveShapeLoader(
+                      size: 20,
+                      showContainer: false,
+                    )
+                  else if (resource.isDownloadedLocally)
+                    Icon(
+                      Icons.offline_pin_rounded,
+                      size: 18,
+                      color: cs.primary,
+                    ),
+                  const SizedBox(width: 4),
+                  Icon(
+                    Icons.chevron_right_rounded,
+                    size: 20,
+                    color: cs.onSurfaceVariant.withValues(alpha: 0.55),
+                  ),
+                ],
+              ),
+            ),
           ),
-        ),
-      ),
+        );
+      },
     );
   }
 }
@@ -1032,6 +1073,16 @@ class AcademicCourseCard extends StatelessWidget {
                       ],
                     ),
                   ),
+                  IconButton(
+                    visualDensity: VisualDensity.compact,
+                    tooltip: 'Change course icon',
+                    onPressed: openIconPicker,
+                    icon: Icon(
+                      Icons.edit_outlined,
+                      size: 16,
+                      color: cs.onSurfaceVariant.withValues(alpha: 0.7),
+                    ),
+                  ),
                   Icon(
                     Icons.chevron_right_rounded,
                     size: 20,
@@ -1549,6 +1600,7 @@ class _AcademicUploadComposerState extends State<AcademicUploadComposer> {
   _PickedAttachment? _docAttachment;
   _PickedAttachment? _imageAttachment;
   bool _removedExistingAttachment = false;
+  String? _customIconId;
 
   bool _showOptionalNote = false;
   bool _markdownPreviewMode = false;
@@ -1595,6 +1647,7 @@ class _AcademicUploadComposerState extends State<AcademicUploadComposer> {
         ..clear()
         ..addAll(editing.tags.isNotEmpty ? editing.tags : const ['Notes']);
       _showOptionalNote = editing.description.trim().isNotEmpty;
+      _customIconId = editing.customIconId;
     } else {
       _branch = widget.initialBranch;
       _semester = widget.initialSemester.clamp(1, 8);
@@ -1753,6 +1806,32 @@ class _AcademicUploadComposerState extends State<AcademicUploadComposer> {
     _linkController.text = text;
   }
 
+  Future<void> _pickResourceIcon() async {
+    if (_isUploading) return;
+    FocusScope.of(context).unfocus();
+    final label = _titleController.text.trim().isNotEmpty
+        ? _titleController.text.trim()
+        : switch (_type) {
+            AcademicResourceType.file => 'this file',
+            AcademicResourceType.image => 'this image',
+            AcademicResourceType.text => 'this note',
+            AcademicResourceType.link => 'this link',
+          };
+    final picked = await showGoogleIconPicker(
+      context,
+      itemKey: widget.editingResource != null
+          ? GoogleIconService.resourceKey(widget.editingResource!.id)
+          : 'draft',
+      itemLabel: label,
+      initialIconId: _customIconId,
+      persistSelection: false,
+    );
+    if (!mounted || picked == null) return;
+    setState(() {
+      _customIconId = picked.isEmpty ? null : picked;
+    });
+  }
+
   Future<void> _openDestinationSheet() async {
     if (_isUploading) return;
     FocusScope.of(context).unfocus();
@@ -1854,6 +1933,8 @@ class _AcademicUploadComposerState extends State<AcademicUploadComposer> {
           newAttachmentSizeBytes: attachment?.sizeBytes,
           removeExistingAttachment: _removedExistingAttachment,
           externalUrl: _type == AcademicResourceType.link ? link : null,
+          customIconId: _customIconId,
+          clearCustomIcon: _customIconId == null,
           onProgress: progressCb,
         );
       } else {
@@ -1871,6 +1952,7 @@ class _AcademicUploadComposerState extends State<AcademicUploadComposer> {
           attachmentSizeBytes: attachment?.sizeBytes,
           externalUrl: _type == AcademicResourceType.link ? link : null,
           universityId: widget.universityId,
+          customIconId: _customIconId,
           onProgress: progressCb,
         );
       }
@@ -2592,6 +2674,95 @@ class _AcademicUploadComposerState extends State<AcademicUploadComposer> {
               contentPadding: const EdgeInsets.symmetric(
                 horizontal: 18,
                 vertical: 14,
+              ),
+            ),
+          ),
+          Divider(
+            height: 1,
+            thickness: 0.8,
+            indent: 18,
+            endIndent: 18,
+            color: cs.outlineVariant.withValues(alpha: 0.22),
+          ),
+          Material(
+            color: Colors.transparent,
+            child: InkWell(
+              onTap: _isUploading ? null : _pickResourceIcon,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 18,
+                  vertical: 11,
+                ),
+                child: Row(
+                  children: [
+                    Container(
+                      width: 34,
+                      height: 34,
+                      decoration: BoxDecoration(
+                        color: _customIconId != null
+                            ? cs.primaryContainer
+                            : cs.surfaceContainerHigh,
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: Center(
+                        child: OnlineGoogleIcon(
+                          iconId: _customIconId,
+                          fallbackIcon: switch (_type) {
+                            AcademicResourceType.text => Icons.article_rounded,
+                            AcademicResourceType.image => Icons.image_rounded,
+                            AcademicResourceType.link => Icons.link_rounded,
+                            AcademicResourceType.file =>
+                              iconForFileExtension(_docAttachment?.extension),
+                          },
+                          size: 18,
+                          color: _customIconId != null
+                              ? cs.onPrimaryContainer
+                              : cs.onSurfaceVariant,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Text(
+                        _customIconId != null
+                            ? 'Icon: ${GoogleIconService.formatDisplayName(_customIconId!)}'
+                            : 'Choose file icon (Google Icons)',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: GoogleFonts.inter(
+                          fontSize: 13,
+                          fontWeight: _customIconId != null
+                              ? FontWeight.w600
+                              : FontWeight.w500,
+                          color: _customIconId != null
+                              ? cs.onSurface
+                              : cs.onSurfaceVariant,
+                        ),
+                      ),
+                    ),
+                    if (_customIconId != null)
+                      IconButton(
+                        visualDensity: VisualDensity.compact,
+                        tooltip: 'Reset icon',
+                        onPressed: _isUploading
+                            ? null
+                            : () => setState(() => _customIconId = null),
+                        icon: Icon(
+                          Icons.close_rounded,
+                          size: 17,
+                          color: cs.onSurfaceVariant,
+                        ),
+                      ),
+                    Text(
+                      _customIconId != null ? 'Change' : 'Pick icon',
+                      style: GoogleFonts.inter(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w700,
+                        color: cs.primary,
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ),
           ),

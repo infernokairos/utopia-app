@@ -113,8 +113,8 @@ void main() {
                 onPressed: () async {
                   pickedResult = await showGoogleIconPicker(
                     context,
-                    itemKey: GoogleIconService.keyExploreAcademics,
-                    itemLabel: 'Academics',
+                    itemKey: GoogleIconService.courseKey('MP-1'),
+                    itemLabel: 'MP-1',
                     service: service,
                   );
                 },
@@ -154,7 +154,7 @@ void main() {
 
     expect(pickedResult, 'material-symbols:biotech-rounded');
     expect(
-      service.customIconsNotifier.value[GoogleIconService.keyExploreAcademics],
+      service.customIconsNotifier.value[GoogleIconService.courseKey('MP-1')],
       'material-symbols:biotech-rounded',
     );
 

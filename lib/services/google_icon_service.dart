@@ -48,15 +48,12 @@ class GoogleIconService {
   static const String _prefSvgCache = 'utopia_google_svg_cache_v1';
   static const int _maxCachedSvgs = 140;
 
-  // Well-known Explore & Hub icon keys.
-  static const String keyExploreAttendance = 'explore.attendance';
-  static const String keyExploreCampusChat = 'explore.campus_chat';
-  static const String keyExploreAcademics = 'explore.academics';
-  static const String keyExploreFriends = 'explore.friends';
-  static const String keyExploreProjects = 'explore.projects';
-
+  // Course & Academic resource/file icon keys.
   static String courseKey(String courseName) =>
       'course:${courseName.trim().toLowerCase()}';
+
+  static String resourceKey(String resourceId) =>
+      'resource:${resourceId.trim()}';
 
   final http.Client _client;
 

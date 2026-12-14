@@ -12,13 +12,11 @@ import '../models/university_model.dart';
 import '../services/attendance_cache_service.dart';
 import '../services/event_service.dart';
 import '../services/focus_supabase_service.dart';
-import '../services/google_icon_service.dart';
 import '../services/notification_service.dart';
 import '../services/secure_storage_service.dart';
 import '../services/uni_chat_service.dart';
 import '../widgets/app_motion.dart';
 import '../widgets/desktop_shell_scope.dart';
-import '../widgets/google_icon_picker.dart';
 import '../widgets/utopia_snackbar.dart';
 import 'academics_screen.dart';
 import 'attendance_screen.dart';
@@ -52,7 +50,6 @@ class _FocusScreenState extends State<FocusScreen> {
   String _universityId = U.cachedUniversityId;
   String _universityName = U.cachedUniversityName;
   int _notificationCount = 0;
-  bool _isCustomizingExplore = false;
 
   bool get _hasSelectedUniversity =>
       _universityId.trim().isNotEmpty || _universityName.trim().isNotEmpty;
@@ -61,17 +58,8 @@ class _FocusScreenState extends State<FocusScreen> {
   void initState() {
     super.initState();
     U.universityNotifier.addListener(_onUniversityChanged);
-    GoogleIconService.instance.ensureInitialized();
     _loadData();
     _loadNotificationCount();
-  }
-
-  Future<void> _pickIconFor(String key, String label) async {
-    await showGoogleIconPicker(
-      context,
-      itemKey: key,
-      itemLabel: label,
-    );
   }
 
   @override
@@ -463,176 +451,82 @@ class _FocusScreenState extends State<FocusScreen> {
                 const SizedBox(height: 32),
 
                 // ── Primary Card (exact Interceptor Moodify card style) ──
-                ValueListenableBuilder<Map<String, String>>(
-                  valueListenable:
-                      GoogleIconService.instance.customIconsNotifier,
-                  builder: (context, customIcons, _) {
-                    if (showAttendanceCard) {
-                      return _PrimaryBannerCard(
-                        icon: Icons.donut_large_rounded,
-                        customIconId: customIcons[
-                            GoogleIconService.keyExploreAttendance],
-                        isEditingIcon: _isCustomizingExplore,
-                        title: 'Attendance',
-                        subtitle: _attendanceSubtitle,
-                        trailingValue: hasAttendancePct
-                            ? '${_attendancePct!.toStringAsFixed(1)}%'
-                            : null,
-                        onLongPress: () => _pickIconFor(
-                          GoogleIconService.keyExploreAttendance,
-                          'Attendance',
-                        ),
-                        onTap: _isCustomizingExplore
-                            ? () => _pickIconFor(
-                                  GoogleIconService.keyExploreAttendance,
-                                  'Attendance',
-                                )
-                            : _openAttendance,
-                      );
-                    }
-                    return _PrimaryBannerCard(
-                      icon: Icons.rocket_launch_outlined,
-                      customIconId:
-                          customIcons[GoogleIconService.keyExploreProjects],
-                      isEditingIcon: _isCustomizingExplore,
-                      title: 'Projects',
-                      subtitle: 'Explore & showcase campus builds',
-                      onLongPress: () => _pickIconFor(
-                        GoogleIconService.keyExploreProjects,
-                        'Projects',
+                if (showAttendanceCard)
+                  _PrimaryBannerCard(
+                    icon: Icons.donut_large_rounded,
+                    title: 'Attendance',
+                    subtitle: _attendanceSubtitle,
+                    trailingValue: hasAttendancePct
+                        ? '${_attendancePct!.toStringAsFixed(1)}%'
+                        : null,
+                    onTap: _openAttendance,
+                  )
+                else
+                  _PrimaryBannerCard(
+                    icon: Icons.rocket_launch_outlined,
+                    title: 'Projects',
+                    subtitle: 'Explore & showcase campus builds',
+                    onTap: () => Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => const ProjectsFeedScreen(),
                       ),
-                      onTap: _isCustomizingExplore
-                          ? () => _pickIconFor(
-                                GoogleIconService.keyExploreProjects,
-                                'Projects',
-                              )
-                          : () => Navigator.push(
-                                context,
-                                MaterialPageRoute(
-                                  builder: (_) => const ProjectsFeedScreen(),
-                                ),
-                              ),
-                    );
-                  },
-                ),
+                    ),
+                  ),
                 const SizedBox(height: 36),
 
                 // ── Section Header (exact Interceptor Collection header style) ──
-                Row(
-                  children: [
-                    Text(
-                      'Explore',
-                      style: GoogleFonts.inter(
-                        fontSize: 20,
-                        fontWeight: FontWeight.w700,
-                        letterSpacing: -0.5,
-                        color: colorScheme.onSurface,
-                      ),
-                    ),
-                    const Spacer(),
-                    _ExploreCustomizeButton(
-                      isEditing: _isCustomizingExplore,
-                      onTap: () => setState(
-                        () => _isCustomizingExplore = !_isCustomizingExplore,
-                      ),
-                    ),
-                  ],
+                Text(
+                  'Explore',
+                  style: GoogleFonts.inter(
+                    fontSize: 20,
+                    fontWeight: FontWeight.w700,
+                    letterSpacing: -0.5,
+                    color: colorScheme.onSurface,
+                  ),
                 ),
                 const SizedBox(height: 14),
 
                 // ── Squared Cards Grid (exact Interceptor Drive-style cards) ──
-                ValueListenableBuilder<Map<String, String>>(
-                  valueListenable:
-                      GoogleIconService.instance.customIconsNotifier,
-                  builder: (context, customIcons, _) {
-                    return GridView.count(
-                      shrinkWrap: true,
-                      physics: const NeverScrollableScrollPhysics(),
-                      crossAxisCount: 2,
-                      crossAxisSpacing: 14,
-                      mainAxisSpacing: 14,
-                      childAspectRatio: 1.0,
-                      children: [
-                        _CampusChatSquaredCard(
-                          customIconId: customIcons[
-                              GoogleIconService.keyExploreCampusChat],
-                          isEditingIcon: _isCustomizingExplore,
-                          onEditIcon: () => _pickIconFor(
-                            GoogleIconService.keyExploreCampusChat,
-                            'Campus Chat',
+                GridView.count(
+                  shrinkWrap: true,
+                  physics: const NeverScrollableScrollPhysics(),
+                  crossAxisCount: 2,
+                  crossAxisSpacing: 14,
+                  mainAxisSpacing: 14,
+                  childAspectRatio: 1.0,
+                  children: [
+                    _CampusChatSquaredCard(),
+                    _SquaredHubCard(
+                      title: 'Academics',
+                      icon: Icons.menu_book_rounded,
+                      onTap: () => Navigator.push(
+                        context,
+                        buildForwardRoute(
+                          AcademicsScreen(universityId: _universityId),
+                        ),
+                      ),
+                    ),
+                    _SquaredHubCard(
+                      title: 'Friends',
+                      icon: Icons.people_outline_rounded,
+                      onTap: () => Navigator.push(
+                        context,
+                        buildForwardRoute(const FriendsScreen()),
+                      ),
+                    ),
+                    if (showAttendanceCard)
+                      _SquaredHubCard(
+                        title: 'Projects',
+                        icon: Icons.rocket_launch_outlined,
+                        onTap: () => Navigator.push(
+                          context,
+                          MaterialPageRoute(
+                            builder: (_) => const ProjectsFeedScreen(),
                           ),
                         ),
-                        _SquaredHubCard(
-                          title: 'Academics',
-                          icon: Icons.menu_book_rounded,
-                          customIconId: customIcons[
-                              GoogleIconService.keyExploreAcademics],
-                          isEditingIcon: _isCustomizingExplore,
-                          onLongPress: () => _pickIconFor(
-                            GoogleIconService.keyExploreAcademics,
-                            'Academics',
-                          ),
-                          onTap: _isCustomizingExplore
-                              ? () => _pickIconFor(
-                                    GoogleIconService.keyExploreAcademics,
-                                    'Academics',
-                                  )
-                              : () => Navigator.push(
-                                    context,
-                                    buildForwardRoute(
-                                      AcademicsScreen(
-                                        universityId: _universityId,
-                                      ),
-                                    ),
-                                  ),
-                        ),
-                        _SquaredHubCard(
-                          title: 'Friends',
-                          icon: Icons.people_outline_rounded,
-                          customIconId:
-                              customIcons[GoogleIconService.keyExploreFriends],
-                          isEditingIcon: _isCustomizingExplore,
-                          onLongPress: () => _pickIconFor(
-                            GoogleIconService.keyExploreFriends,
-                            'Friends',
-                          ),
-                          onTap: _isCustomizingExplore
-                              ? () => _pickIconFor(
-                                    GoogleIconService.keyExploreFriends,
-                                    'Friends',
-                                  )
-                              : () => Navigator.push(
-                                    context,
-                                    buildForwardRoute(const FriendsScreen()),
-                                  ),
-                        ),
-                        if (showAttendanceCard)
-                          _SquaredHubCard(
-                            title: 'Projects',
-                            icon: Icons.rocket_launch_outlined,
-                            customIconId: customIcons[
-                                GoogleIconService.keyExploreProjects],
-                            isEditingIcon: _isCustomizingExplore,
-                            onLongPress: () => _pickIconFor(
-                              GoogleIconService.keyExploreProjects,
-                              'Projects',
-                            ),
-                            onTap: _isCustomizingExplore
-                                ? () => _pickIconFor(
-                                      GoogleIconService.keyExploreProjects,
-                                      'Projects',
-                                    )
-                                : () => Navigator.push(
-                                      context,
-                                      MaterialPageRoute(
-                                        builder: (_) =>
-                                            const ProjectsFeedScreen(),
-                                      ),
-                                    ),
-                          ),
-                      ],
-                    );
-                  },
+                      ),
+                  ],
                 ),
               ]
                   .animate(interval: 40.ms)
@@ -791,184 +685,88 @@ class _FocusScreenState extends State<FocusScreen> {
                     const SizedBox(height: 28),
 
                     // ── Primary Hero Card ──
-                    ValueListenableBuilder<Map<String, String>>(
-                      valueListenable:
-                          GoogleIconService.instance.customIconsNotifier,
-                      builder: (context, customIcons, _) {
-                        if (showAttendanceCard) {
-                          return _PrimaryBannerCard(
-                            icon: Icons.donut_large_rounded,
-                            customIconId: customIcons[
-                                GoogleIconService.keyExploreAttendance],
-                            isEditingIcon: _isCustomizingExplore,
-                            title: 'Attendance',
-                            subtitle: _attendanceSubtitle,
-                            trailingValue: hasAttendancePct
-                                ? '${_attendancePct!.toStringAsFixed(1)}%'
-                                : null,
-                            onLongPress: () => _pickIconFor(
-                              GoogleIconService.keyExploreAttendance,
-                              'Attendance',
-                            ),
-                            onTap: _isCustomizingExplore
-                                ? () => _pickIconFor(
-                                      GoogleIconService.keyExploreAttendance,
-                                      'Attendance',
-                                    )
-                                : () {
-                                    if (_hasSelectedUniversity &&
-                                        desktopScope != null) {
-                                      desktopScope.onSelectTab(
-                                        DesktopTab.attendance,
-                                      );
-                                    } else {
-                                      _openAttendance();
-                                    }
-                                  },
-                          );
-                        }
-                        return _PrimaryBannerCard(
-                          icon: Icons.rocket_launch_outlined,
-                          customIconId: customIcons[
-                              GoogleIconService.keyExploreProjects],
-                          isEditingIcon: _isCustomizingExplore,
-                          title: 'Projects',
-                          subtitle: 'Explore & showcase campus builds',
-                          onLongPress: () => _pickIconFor(
-                            GoogleIconService.keyExploreProjects,
-                            'Projects',
-                          ),
-                          onTap: _isCustomizingExplore
-                              ? () => _pickIconFor(
-                                    GoogleIconService.keyExploreProjects,
-                                    'Projects',
-                                  )
-                              : () => navigateOrPush(
-                                    DesktopTab.projects,
-                                    (_) => const ProjectsFeedScreen(),
-                                  ),
-                        );
-                      },
-                    ),
+                    if (showAttendanceCard)
+                      _PrimaryBannerCard(
+                        icon: Icons.donut_large_rounded,
+                        title: 'Attendance',
+                        subtitle: _attendanceSubtitle,
+                        trailingValue: hasAttendancePct
+                            ? '${_attendancePct!.toStringAsFixed(1)}%'
+                            : null,
+                        onTap: () {
+                          if (_hasSelectedUniversity && desktopScope != null) {
+                            desktopScope.onSelectTab(DesktopTab.attendance);
+                          } else {
+                            _openAttendance();
+                          }
+                        },
+                      )
+                    else
+                      _PrimaryBannerCard(
+                        icon: Icons.rocket_launch_outlined,
+                        title: 'Projects',
+                        subtitle: 'Explore & showcase campus builds',
+                        onTap: () => navigateOrPush(
+                          DesktopTab.projects,
+                          (_) => const ProjectsFeedScreen(),
+                        ),
+                      ),
                     const SizedBox(height: 32),
 
                     // ── Explore Grid (Compact Landscape Cards for PC) ──
-                    Row(
-                      children: [
-                        Text(
-                          'Explore',
-                          style: GoogleFonts.inter(
-                            fontSize: 19,
-                            fontWeight: FontWeight.w700,
-                            letterSpacing: -0.4,
-                            color: colorScheme.onSurface,
-                          ),
-                        ),
-                        const Spacer(),
-                        _ExploreCustomizeButton(
-                          isEditing: _isCustomizingExplore,
-                          onTap: () => setState(
-                            () =>
-                                _isCustomizingExplore = !_isCustomizingExplore,
-                          ),
-                        ),
-                      ],
+                    Text(
+                      'Explore',
+                      style: GoogleFonts.inter(
+                        fontSize: 19,
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: -0.4,
+                        color: colorScheme.onSurface,
+                      ),
                     ),
                     const SizedBox(height: 14),
-                    ValueListenableBuilder<Map<String, String>>(
-                      valueListenable:
-                          GoogleIconService.instance.customIconsNotifier,
-                      builder: (context, customIcons, _) {
-                        return GridView.count(
-                          shrinkWrap: true,
-                          physics: const NeverScrollableScrollPhysics(),
-                          crossAxisCount: exploreCrossAxisCount,
-                          crossAxisSpacing: 16,
-                          mainAxisSpacing: 16,
-                          childAspectRatio: 1.48,
-                          children: [
-                            _CampusChatDesktopCard(
-                              customIconId: customIcons[
-                                  GoogleIconService.keyExploreCampusChat],
-                              isEditingIcon: _isCustomizingExplore,
-                              onEditIcon: () => _pickIconFor(
-                                GoogleIconService.keyExploreCampusChat,
-                                'Campus Chat',
-                              ),
-                              onOpen: (uniId) => navigateOrPush(
-                                DesktopTab.campusChat,
-                                (_) => UniChatScreen(universityId: uniId),
-                              ),
+                    GridView.count(
+                      shrinkWrap: true,
+                      physics: const NeverScrollableScrollPhysics(),
+                      crossAxisCount: exploreCrossAxisCount,
+                      crossAxisSpacing: 16,
+                      mainAxisSpacing: 16,
+                      childAspectRatio: 1.48,
+                      children: [
+                        _CampusChatDesktopCard(
+                          onOpen: (uniId) => navigateOrPush(
+                            DesktopTab.campusChat,
+                            (_) => UniChatScreen(universityId: uniId),
+                          ),
+                        ),
+                        _DesktopHubCard(
+                          title: 'Academics',
+                          subtitle: 'Notes, past papers & files',
+                          icon: Icons.menu_book_rounded,
+                          onTap: () => navigateOrPush(
+                            DesktopTab.academics,
+                            (_) => AcademicsScreen(universityId: _universityId),
+                          ),
+                        ),
+                        _DesktopHubCard(
+                          title: 'Friends',
+                          subtitle: 'Direct messages & links',
+                          icon: Icons.people_outline_rounded,
+                          onTap: () => navigateOrPush(
+                            DesktopTab.friends,
+                            (_) => const FriendsScreen(),
+                          ),
+                        ),
+                        if (showAttendanceCard)
+                          _DesktopHubCard(
+                            title: 'Projects',
+                            subtitle: 'Campus builds & showcases',
+                            icon: Icons.rocket_launch_outlined,
+                            onTap: () => navigateOrPush(
+                              DesktopTab.projects,
+                              (_) => const ProjectsFeedScreen(),
                             ),
-                            _DesktopHubCard(
-                              title: 'Academics',
-                              subtitle: 'Notes, past papers & files',
-                              icon: Icons.menu_book_rounded,
-                              customIconId: customIcons[
-                                  GoogleIconService.keyExploreAcademics],
-                              isEditingIcon: _isCustomizingExplore,
-                              onEditIcon: () => _pickIconFor(
-                                GoogleIconService.keyExploreAcademics,
-                                'Academics',
-                              ),
-                              onTap: _isCustomizingExplore
-                                  ? () => _pickIconFor(
-                                        GoogleIconService.keyExploreAcademics,
-                                        'Academics',
-                                      )
-                                  : () => navigateOrPush(
-                                        DesktopTab.academics,
-                                        (_) => AcademicsScreen(
-                                          universityId: _universityId,
-                                        ),
-                                      ),
-                            ),
-                            _DesktopHubCard(
-                              title: 'Friends',
-                              subtitle: 'Direct messages & links',
-                              icon: Icons.people_outline_rounded,
-                              customIconId: customIcons[
-                                  GoogleIconService.keyExploreFriends],
-                              isEditingIcon: _isCustomizingExplore,
-                              onEditIcon: () => _pickIconFor(
-                                GoogleIconService.keyExploreFriends,
-                                'Friends',
-                              ),
-                              onTap: _isCustomizingExplore
-                                  ? () => _pickIconFor(
-                                        GoogleIconService.keyExploreFriends,
-                                        'Friends',
-                                      )
-                                  : () => navigateOrPush(
-                                        DesktopTab.friends,
-                                        (_) => const FriendsScreen(),
-                                      ),
-                            ),
-                            if (showAttendanceCard)
-                              _DesktopHubCard(
-                                title: 'Projects',
-                                subtitle: 'Campus builds & showcases',
-                                icon: Icons.rocket_launch_outlined,
-                                customIconId: customIcons[
-                                    GoogleIconService.keyExploreProjects],
-                                isEditingIcon: _isCustomizingExplore,
-                                onEditIcon: () => _pickIconFor(
-                                  GoogleIconService.keyExploreProjects,
-                                  'Projects',
-                                ),
-                                onTap: _isCustomizingExplore
-                                    ? () => _pickIconFor(
-                                          GoogleIconService.keyExploreProjects,
-                                          'Projects',
-                                        )
-                                    : () => navigateOrPush(
-                                          DesktopTab.projects,
-                                          (_) => const ProjectsFeedScreen(),
-                                        ),
-                              ),
-                          ],
-                        );
-                      },
+                          ),
+                      ],
                     ),
                   ],
                 ),
@@ -981,62 +779,10 @@ class _FocusScreenState extends State<FocusScreen> {
   }
 }
 
-class _ExploreCustomizeButton extends StatelessWidget {
-  final bool isEditing;
-  final VoidCallback onTap;
-
-  const _ExploreCustomizeButton({
-    required this.isEditing,
-    required this.onTap,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final cs = Theme.of(context).colorScheme;
-    return Material(
-      color: Colors.transparent,
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(999),
-        child: Ink(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-          decoration: BoxDecoration(
-            color: isEditing ? cs.primaryContainer : cs.surfaceContainer,
-            borderRadius: BorderRadius.circular(999),
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(
-                isEditing ? Icons.check_rounded : Icons.edit_outlined,
-                size: 14,
-                color: isEditing ? cs.onPrimaryContainer : cs.onSurfaceVariant,
-              ),
-              const SizedBox(width: 6),
-              Text(
-                isEditing ? 'Done' : 'Customize icons',
-                style: GoogleFonts.inter(
-                  fontSize: 12,
-                  fontWeight: FontWeight.w600,
-                  color:
-                      isEditing ? cs.onPrimaryContainer : cs.onSurfaceVariant,
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
 class _DesktopHubCard extends StatelessWidget {
   final String title;
   final String subtitle;
   final IconData icon;
-  final String? customIconId;
-  final bool isEditingIcon;
-  final VoidCallback? onEditIcon;
   final bool showBadge;
   final VoidCallback onTap;
 
@@ -1044,9 +790,6 @@ class _DesktopHubCard extends StatelessWidget {
     required this.title,
     required this.subtitle,
     required this.icon,
-    this.customIconId,
-    this.isEditingIcon = false,
-    this.onEditIcon,
     this.showBadge = false,
     required this.onTap,
   });
@@ -1058,16 +801,12 @@ class _DesktopHubCard extends StatelessWidget {
       color: Colors.transparent,
       child: InkWell(
         onTap: onTap,
-        onLongPress: onEditIcon,
         borderRadius: BorderRadius.circular(20),
         hoverColor: cs.onSurface.withValues(alpha: 0.04),
         child: Ink(
           decoration: BoxDecoration(
             color: cs.surfaceContainer,
             borderRadius: BorderRadius.circular(20),
-            border: isEditingIcon
-                ? Border.all(color: cs.primary.withValues(alpha: 0.55), width: 1.2)
-                : null,
           ),
           padding: const EdgeInsets.all(20),
           child: Column(
@@ -1080,54 +819,13 @@ class _DesktopHubCard extends StatelessWidget {
                     width: 40,
                     height: 40,
                     decoration: BoxDecoration(
-                      color: isEditingIcon
-                          ? cs.primaryContainer
-                          : cs.surfaceContainerHigh,
+                      color: cs.surfaceContainerHigh,
                       borderRadius: BorderRadius.circular(12),
                     ),
-                    child: Center(
-                      child: OnlineGoogleIcon(
-                        iconId: customIconId,
-                        fallbackIcon: icon,
-                        size: 20,
-                        color: isEditingIcon
-                            ? cs.onPrimaryContainer
-                            : cs.primary,
-                      ),
-                    ),
+                    child: Icon(icon, size: 20, color: cs.primary),
                   ),
                   const Spacer(),
-                  if (isEditingIcon)
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 8,
-                        vertical: 4,
-                      ),
-                      decoration: BoxDecoration(
-                        color: cs.primaryContainer,
-                        borderRadius: BorderRadius.circular(999),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(
-                            Icons.edit_rounded,
-                            size: 12,
-                            color: cs.onPrimaryContainer,
-                          ),
-                          const SizedBox(width: 4),
-                          Text(
-                            'Icon',
-                            style: GoogleFonts.inter(
-                              fontSize: 11,
-                              fontWeight: FontWeight.w700,
-                              color: cs.onPrimaryContainer,
-                            ),
-                          ),
-                        ],
-                      ),
-                    )
-                  else if (showBadge)
+                  if (showBadge)
                     Container(
                       width: 8,
                       height: 8,
@@ -1161,12 +859,12 @@ class _DesktopHubCard extends StatelessWidget {
                   ),
                   const SizedBox(height: 3),
                   Text(
-                    isEditingIcon ? 'Click to choose Google Icon' : subtitle,
+                    subtitle,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: GoogleFonts.inter(
                       fontSize: 12.5,
-                      color: isEditingIcon ? cs.primary : cs.onSurfaceVariant,
+                      color: cs.onSurfaceVariant,
                     ),
                   ),
                 ],
@@ -1181,16 +879,8 @@ class _DesktopHubCard extends StatelessWidget {
 
 class _CampusChatDesktopCard extends StatelessWidget {
   final ValueChanged<String> onOpen;
-  final String? customIconId;
-  final bool isEditingIcon;
-  final VoidCallback onEditIcon;
 
-  const _CampusChatDesktopCard({
-    required this.onOpen,
-    this.customIconId,
-    this.isEditingIcon = false,
-    required this.onEditIcon,
-  });
+  const _CampusChatDesktopCard({required this.onOpen});
 
   @override
   Widget build(BuildContext context) {
@@ -1220,11 +910,8 @@ class _CampusChatDesktopCard extends StatelessWidget {
               title: 'Campus Chat',
               subtitle: hasUnread ? 'New messages' : 'University community',
               icon: Icons.forum_outlined,
-              customIconId: customIconId,
-              isEditingIcon: isEditingIcon,
-              onEditIcon: onEditIcon,
               showBadge: hasUnread,
-              onTap: isEditingIcon ? onEditIcon : () => onOpen(uniId),
+              onTap: () => onOpen(uniId),
             );
           },
         );
@@ -1236,23 +923,17 @@ class _CampusChatDesktopCard extends StatelessWidget {
 /// Primary stroke-free banner card modeled after Interceptor's Moodify card.
 class _PrimaryBannerCard extends StatelessWidget {
   final IconData icon;
-  final String? customIconId;
-  final bool isEditingIcon;
   final String title;
   final String subtitle;
   final String? trailingValue;
   final VoidCallback onTap;
-  final VoidCallback? onLongPress;
 
   const _PrimaryBannerCard({
     required this.icon,
-    this.customIconId,
-    this.isEditingIcon = false,
     required this.title,
     required this.subtitle,
     this.trailingValue,
     required this.onTap,
-    this.onLongPress,
   });
 
   @override
@@ -1264,28 +945,16 @@ class _PrimaryBannerCard extends StatelessWidget {
       color: Colors.transparent,
       child: InkWell(
         onTap: onTap,
-        onLongPress: onLongPress,
         borderRadius: BorderRadius.circular(20),
         child: Ink(
           decoration: BoxDecoration(
             color: colorScheme.surfaceContainer,
             borderRadius: BorderRadius.circular(20),
-            border: isEditingIcon
-                ? Border.all(
-                    color: colorScheme.primary.withValues(alpha: 0.55),
-                    width: 1.2,
-                  )
-                : null,
           ),
           padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 18),
           child: Row(
             children: [
-              OnlineGoogleIcon(
-                iconId: customIconId,
-                fallbackIcon: icon,
-                size: 24,
-                color: colorScheme.primary,
-              ),
+              Icon(icon, size: 24, color: colorScheme.primary),
               const SizedBox(width: 16),
               Expanded(
                 child: Column(
@@ -1302,18 +971,18 @@ class _PrimaryBannerCard extends StatelessWidget {
                     ),
                     const SizedBox(height: 2),
                     Text(
-                      isEditingIcon ? 'Tap to pick a Google Icon' : subtitle,
+                      subtitle,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: GoogleFonts.inter(
                         fontSize: 12.5,
-                        color: isEditingIcon ? colorScheme.primary : muted,
+                        color: muted,
                       ),
                     ),
                   ],
                 ),
               ),
-              if (trailingValue != null && !isEditingIcon) ...[
+              if (trailingValue != null) ...[
                 const SizedBox(width: 12),
                 Text(
                   trailingValue!,
@@ -1326,13 +995,7 @@ class _PrimaryBannerCard extends StatelessWidget {
                 ),
                 const SizedBox(width: 4),
               ],
-              Icon(
-                isEditingIcon
-                    ? Icons.edit_rounded
-                    : Icons.chevron_right_rounded,
-                size: 20,
-                color: isEditingIcon ? colorScheme.primary : muted,
-              ),
+              Icon(Icons.chevron_right_rounded, size: 20, color: muted),
             ],
           ),
         ),
@@ -1345,20 +1008,14 @@ class _PrimaryBannerCard extends StatelessWidget {
 class _SquaredHubCard extends StatelessWidget {
   final String title;
   final IconData icon;
-  final String? customIconId;
-  final bool isEditingIcon;
   final bool showBadge;
   final VoidCallback onTap;
-  final VoidCallback? onLongPress;
 
   const _SquaredHubCard({
     required this.title,
     required this.icon,
-    this.customIconId,
-    this.isEditingIcon = false,
     this.showBadge = false,
     required this.onTap,
-    this.onLongPress,
   });
 
   @override
@@ -1369,18 +1026,11 @@ class _SquaredHubCard extends StatelessWidget {
       color: Colors.transparent,
       child: InkWell(
         onTap: onTap,
-        onLongPress: onLongPress,
         borderRadius: BorderRadius.circular(20),
         child: Ink(
           decoration: BoxDecoration(
             color: colorScheme.surfaceContainer,
             borderRadius: BorderRadius.circular(20),
-            border: isEditingIcon
-                ? Border.all(
-                    color: colorScheme.primary.withValues(alpha: 0.55),
-                    width: 1.2,
-                  )
-                : null,
           ),
           padding: const EdgeInsets.fromLTRB(14, 14, 14, 14),
           child: Column(
@@ -1388,14 +1038,7 @@ class _SquaredHubCard extends StatelessWidget {
             children: [
               Row(
                 children: [
-                  OnlineGoogleIcon(
-                    iconId: customIconId,
-                    fallbackIcon: icon,
-                    size: 18,
-                    color: isEditingIcon
-                        ? colorScheme.primary
-                        : colorScheme.onSurfaceVariant,
-                  ),
+                  Icon(icon, size: 18, color: colorScheme.onSurfaceVariant),
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
@@ -1410,13 +1053,7 @@ class _SquaredHubCard extends StatelessWidget {
                       overflow: TextOverflow.ellipsis,
                     ),
                   ),
-                  if (isEditingIcon)
-                    Icon(
-                      Icons.edit_rounded,
-                      size: 15,
-                      color: colorScheme.primary,
-                    )
-                  else if (showBadge)
+                  if (showBadge)
                     Container(
                       width: 7,
                       height: 7,
@@ -1429,13 +1066,10 @@ class _SquaredHubCard extends StatelessWidget {
               ),
               Expanded(
                 child: Center(
-                  child: OnlineGoogleIcon(
-                    iconId: customIconId,
-                    fallbackIcon: icon,
+                  child: Icon(
+                    icon,
                     size: 76,
-                    color: isEditingIcon
-                        ? colorScheme.primary.withValues(alpha: 0.5)
-                        : colorScheme.onSurfaceVariant.withValues(alpha: 0.35),
+                    color: colorScheme.onSurfaceVariant.withValues(alpha: 0.35),
                   ),
                 ),
               ),
@@ -1449,16 +1083,6 @@ class _SquaredHubCard extends StatelessWidget {
 
 /// Campus Chat squared card with live unread stream indicator.
 class _CampusChatSquaredCard extends StatelessWidget {
-  final String? customIconId;
-  final bool isEditingIcon;
-  final VoidCallback onEditIcon;
-
-  const _CampusChatSquaredCard({
-    this.customIconId,
-    this.isEditingIcon = false,
-    required this.onEditIcon,
-  });
-
   @override
   Widget build(BuildContext context) {
     final currentUid = FirebaseAuth.instance.currentUser?.uid ?? '';
@@ -1491,18 +1115,13 @@ class _CampusChatSquaredCard extends StatelessWidget {
             return _SquaredHubCard(
               title: 'Campus Chat',
               icon: Icons.forum_outlined,
-              customIconId: customIconId,
-              isEditingIcon: isEditingIcon,
               showBadge: hasUnread,
-              onLongPress: onEditIcon,
-              onTap: isEditingIcon
-                  ? onEditIcon
-                  : () => Navigator.push(
-                        context,
-                        MaterialPageRoute(
-                          builder: (_) => UniChatScreen(universityId: uniId),
-                        ),
-                      ),
+              onTap: () => Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (_) => UniChatScreen(universityId: uniId),
+                ),
+              ),
             );
           },
         );

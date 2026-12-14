@@ -1502,6 +1502,8 @@ void main() {
       expect(find.text('Destination'), findsOneWidget);
       expect(find.text('Change'), findsOneWidget);
       expect(find.text('Browse'), findsOneWidget);
+      expect(find.text('Choose file icon (Google Icons)'), findsOneWidget);
+      expect(find.text('Pick icon'), findsOneWidget);
       expect(find.text('Choose a file'), findsOneWidget);
       expect(find.text('Publish to Sem 4'), findsOneWidget);
       expect(find.text('#Cheat Sheet'), findsOneWidget);

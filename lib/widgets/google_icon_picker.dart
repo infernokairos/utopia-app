@@ -123,6 +123,8 @@ Future<String?> showGoogleIconPicker(
   BuildContext context, {
   required String itemKey,
   required String itemLabel,
+  String? initialIconId,
+  bool persistSelection = true,
   GoogleIconService? service,
 }) async {
   final svc = service ?? GoogleIconService.instance;
@@ -130,7 +132,7 @@ Future<String?> showGoogleIconPicker(
   if (!context.mounted) return null;
 
   final isWide = MediaQuery.sizeOf(context).width >= 720;
-  final currentId = svc.customIconsNotifier.value[itemKey];
+  final currentId = initialIconId ?? svc.customIconsNotifier.value[itemKey];
 
   if (isWide) {
     return showDialog<String?>(
@@ -144,6 +146,7 @@ Future<String?> showGoogleIconPicker(
             itemKey: itemKey,
             itemLabel: itemLabel,
             initialIconId: currentId,
+            persistSelection: persistSelection,
             service: svc,
             isDialog: true,
           ),
@@ -168,6 +171,7 @@ Future<String?> showGoogleIconPicker(
           itemKey: itemKey,
           itemLabel: itemLabel,
           initialIconId: currentId,
+          persistSelection: persistSelection,
           service: svc,
           isDialog: false,
         ),
@@ -180,6 +184,7 @@ class GoogleIconPickerSheet extends StatefulWidget {
   final String itemKey;
   final String itemLabel;
   final String? initialIconId;
+  final bool persistSelection;
   final GoogleIconService? service;
   final bool isDialog;
 
@@ -188,6 +193,7 @@ class GoogleIconPickerSheet extends StatefulWidget {
     required this.itemKey,
     required this.itemLabel,
     this.initialIconId,
+    this.persistSelection = true,
     this.service,
     this.isDialog = false,
   });
@@ -318,9 +324,13 @@ class _GoogleIconPickerSheetState extends State<GoogleIconPickerSheet> {
 
   Future<void> _selectIcon(String? iconId) async {
     HapticFeedback.selectionClick();
-    await _service.setCustomIcon(widget.itemKey, iconId);
+    if (widget.persistSelection) {
+      await _service.setCustomIcon(widget.itemKey, iconId);
+    } else if (iconId != null && iconId.isNotEmpty) {
+      _service.getOrFetchSvg(iconId);
+    }
     if (mounted) {
-      Navigator.pop(context, iconId);
+      Navigator.pop(context, iconId ?? '');
     }
   }
 

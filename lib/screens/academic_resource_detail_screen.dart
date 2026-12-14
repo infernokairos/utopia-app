@@ -17,11 +17,13 @@ import '../services/academics_offline_service.dart';
 import '../services/academics_service.dart';
 import '../services/chat_service.dart';
 import '../services/follow_service.dart';
+import '../services/google_icon_service.dart';
 import '../services/pdf_preview_service.dart';
 import '../services/role_service.dart';
 import '../theme/m3_expressive_theme.dart';
 import '../widgets/academics_widgets.dart';
 import '../widgets/app_motion.dart';
+import '../widgets/google_icon_picker.dart';
 import '../widgets/m3_expressive_shape_loader.dart';
 import '../widgets/minimal_media_viewers.dart';
 import '../widgets/utopia_snackbar.dart';
@@ -61,10 +63,47 @@ class _AcademicResourceDetailScreenState
   void initState() {
     super.initState();
     _resource = widget.resource;
+    GoogleIconService.instance.ensureInitialized();
     if (!widget.isOfflineMode) {
       RoleService().isSuperUser().then((v) {
         if (mounted) setState(() => _isSuperUser = v);
       });
+    }
+  }
+
+  Future<void> _changeResourceIcon({
+    required bool canEdit,
+    required String? currentIconId,
+  }) async {
+    final key = GoogleIconService.resourceKey(_resource.id);
+    final picked = await showGoogleIconPicker(
+      context,
+      itemKey: key,
+      itemLabel: _resource.title,
+      initialIconId: currentIconId,
+      persistSelection: !canEdit,
+    );
+    if (!mounted || picked == null) return;
+    final nextId = picked.isEmpty ? null : picked;
+
+    if (canEdit) {
+      try {
+        await AcademicsService.instance.updateResourceCustomIcon(
+          _resource.id,
+          nextId,
+        );
+        await GoogleIconService.instance.setCustomIcon(key, null);
+        if (!mounted) return;
+        setState(() {
+          _resource = _resource.copyWith(
+            customIconId: nextId,
+            clearCustomIcon: nextId == null,
+          );
+          _didUpdate = true;
+        });
+      } catch (e) {
+        await GoogleIconService.instance.setCustomIcon(key, nextId);
+      }
     }
   }
 
@@ -485,6 +524,17 @@ class _AcademicResourceDetailScreenState
                     color: cs.surfaceContainerHigh,
                     onSelected: (value) {
                       switch (value) {
+                        case 'icon':
+                          final currentIconId = GoogleIconService
+                                  .instance
+                                  .customIconsNotifier
+                                  .value[GoogleIconService.resourceKey(_resource.id)] ??
+                              _resource.customIconId;
+                          _changeResourceIcon(
+                            canEdit: canEdit,
+                            currentIconId: currentIconId,
+                          );
+                          break;
                         case 'offline':
                           if (_resource.isDownloadedLocally) {
                             _removeOffline();
@@ -507,6 +557,20 @@ class _AcademicResourceDetailScreenState
                       }
                     },
                     itemBuilder: (_) => [
+                      PopupMenuItem(
+                        value: 'icon',
+                        child: Row(
+                          children: [
+                            Icon(
+                              Icons.palette_outlined,
+                              size: 19,
+                              color: cs.onSurface,
+                            ),
+                            const SizedBox(width: 10),
+                            const Text('Change icon'),
+                          ],
+                        ),
+                      ),
                       PopupMenuItem(
                         value: 'offline',
                         enabled: !_isDownloading,
@@ -598,8 +662,14 @@ class _AcademicResourceDetailScreenState
           ],
         ),
         body: SafeArea(
-          child: LayoutBuilder(
-            builder: (context, constraints) {
+          child: ValueListenableBuilder<Map<String, String>>(
+            valueListenable: GoogleIconService.instance.customIconsNotifier,
+            builder: (context, customIcons, _) {
+              final effectiveIconId =
+                  customIcons[GoogleIconService.resourceKey(_resource.id)] ??
+                      _resource.customIconId;
+              return LayoutBuilder(
+                builder: (context, constraints) {
               final isWide = constraints.maxWidth >= 900;
               final hasImagePreview = _resource.isImageAttachment &&
                   (_hasLocalFileOnDisk ||
@@ -644,6 +714,7 @@ class _AcademicResourceDetailScreenState
                 hasPdfPreview: hasPdfPreview,
                 hasFileCard: hasFileCard,
                 imageMaxHeight: isWide ? (hasNotes ? 380 : 520) : 360,
+                effectiveIconId: effectiveIconId,
               );
 
               final linkCard = !hasLinkCard ? null : _buildLinkCard(cs);
@@ -700,6 +771,8 @@ class _AcademicResourceDetailScreenState
                                   hasLinkCard: hasLinkCard,
                                   hasNotes: hasNotes,
                                   downloadBanner: downloadBanner,
+                                  effectiveIconId: effectiveIconId,
+                                  canEdit: canEdit,
                                   isWide: true,
                                 ),
                                 const SizedBox(height: 14),
@@ -710,6 +783,7 @@ class _AcademicResourceDetailScreenState
                                     cs: cs,
                                     canEdit: canEdit,
                                     canDelete: canDelete,
+                                    effectiveIconId: effectiveIconId,
                                   ),
                                 ],
                               ],
@@ -737,6 +811,8 @@ class _AcademicResourceDetailScreenState
                         hasLinkCard: hasLinkCard,
                         hasNotes: hasNotes,
                         downloadBanner: downloadBanner,
+                        effectiveIconId: effectiveIconId,
+                        canEdit: canEdit,
                         isWide: false,
                       ),
                       if (mediaAndFileCard != null) ...[
@@ -757,6 +833,8 @@ class _AcademicResourceDetailScreenState
                   ),
                 ),
               );
+                },
+              );
             },
           ),
         ),
@@ -772,6 +850,8 @@ class _AcademicResourceDetailScreenState
     required bool hasLinkCard,
     required bool hasNotes,
     required Widget? downloadBanner,
+    required String? effectiveIconId,
+    required bool canEdit,
     required bool isWide,
   }) {
     final hasAnyPrimaryCta = hasPrimaryAttachment || hasLinkCard || hasNotes;
@@ -830,17 +910,33 @@ class _AcademicResourceDetailScreenState
         children: [
           Row(
             children: [
-              Container(
-                width: 42,
-                height: 42,
-                decoration: BoxDecoration(
-                  color: badgeBg,
-                  borderRadius: BorderRadius.circular(13),
-                ),
-                child: Icon(
-                  iconForAcademicResource(_resource),
-                  color: badgeFg,
-                  size: 21,
+              Tooltip(
+                message: 'Change file icon',
+                child: Material(
+                  color: Colors.transparent,
+                  child: InkWell(
+                    onTap: () => _changeResourceIcon(
+                      canEdit: canEdit,
+                      currentIconId: effectiveIconId,
+                    ),
+                    borderRadius: BorderRadius.circular(13),
+                    child: Ink(
+                      width: 42,
+                      height: 42,
+                      decoration: BoxDecoration(
+                        color: badgeBg,
+                        borderRadius: BorderRadius.circular(13),
+                      ),
+                      child: Center(
+                        child: OnlineGoogleIcon(
+                          iconId: effectiveIconId,
+                          fallbackIcon: iconForAcademicResource(_resource),
+                          color: badgeFg,
+                          size: 21,
+                        ),
+                      ),
+                    ),
+                  ),
                 ),
               ),
               const SizedBox(width: 12),
@@ -1048,6 +1144,7 @@ class _AcademicResourceDetailScreenState
     required bool hasPdfPreview,
     required bool hasFileCard,
     required double imageMaxHeight,
+    required String? effectiveIconId,
   }) {
     if (!hasImagePreview && !hasPdfPreview && !hasFileCard) return null;
 
@@ -1125,10 +1222,13 @@ class _AcademicResourceDetailScreenState
                           color: cs.secondaryContainer,
                           borderRadius: BorderRadius.circular(12),
                         ),
-                        child: Icon(
-                          iconForAcademicResource(_resource),
-                          color: cs.onSecondaryContainer,
-                          size: 20,
+                        child: Center(
+                          child: OnlineGoogleIcon(
+                            iconId: effectiveIconId,
+                            fallbackIcon: iconForAcademicResource(_resource),
+                            color: cs.onSecondaryContainer,
+                            size: 20,
+                          ),
                         ),
                       ),
                       const SizedBox(width: 12),
@@ -1464,6 +1564,7 @@ class _AcademicResourceDetailScreenState
     required ColorScheme cs,
     required bool canEdit,
     required bool canDelete,
+    required String? effectiveIconId,
   }) {
     return Container(
       padding: const EdgeInsets.all(14),
@@ -1489,6 +1590,18 @@ class _AcademicResourceDetailScreenState
             spacing: 8,
             runSpacing: 8,
             children: [
+              FilledButton.tonalIcon(
+                onPressed: () => _changeResourceIcon(
+                  canEdit: canEdit,
+                  currentIconId: effectiveIconId,
+                ),
+                icon: const Icon(Icons.palette_outlined, size: 17),
+                label: const Text('Change icon'),
+                style: FilledButton.styleFrom(
+                  shape: const StadiumBorder(),
+                  visualDensity: VisualDensity.compact,
+                ),
+              ),
               if (canEdit)
                 FilledButton.tonalIcon(
                   onPressed: _openEditScreen,

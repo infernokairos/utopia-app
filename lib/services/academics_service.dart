@@ -199,6 +199,7 @@ class AcademicsService {
     int? attachmentSizeBytes,
     String? externalUrl,
     String? universityId,
+    String? customIconId,
     void Function(String status, double progress)? onProgress,
   }) async {
     final user = _auth.currentUser;
@@ -289,6 +290,9 @@ class AcademicsService {
       uploaderPhotoUrl: uploaderPhoto,
       createdAt: now,
       updatedAt: now,
+      customIconId: customIconId != null && customIconId.trim().isNotEmpty
+          ? customIconId.trim()
+          : null,
     );
 
     await docRef.set(resource.toFirestore());
@@ -330,6 +334,8 @@ class AcademicsService {
     int? newAttachmentSizeBytes,
     bool removeExistingAttachment = false,
     String? externalUrl,
+    String? customIconId,
+    bool clearCustomIcon = false,
     void Function(String status, double progress)? onProgress,
   }) async {
     final user = _auth.currentUser;
@@ -383,6 +389,12 @@ class AcademicsService {
         ? externalUrl.trim()
         : null;
 
+    final resolvedCustomIcon = clearCustomIcon
+        ? null
+        : (customIconId != null && customIconId.trim().isNotEmpty
+            ? customIconId.trim()
+            : existing.customIconId);
+
     await _firestore.collection(_resourcesCol).doc(existing.id).update({
       'branch': normalizedBranch,
       'semester': normalizedSemester,
@@ -396,6 +408,7 @@ class AcademicsService {
       'fileExtension': resolvedExt,
       'fileSizeBytes': resolvedSize,
       'externalUrl': resolvedExternalUrl,
+      'customIconId': resolvedCustomIcon,
       'updatedAt': Timestamp.fromDate(now),
     });
 
@@ -429,6 +442,7 @@ class AcademicsService {
       moderatedByUid: existing.moderatedByUid,
       moderatedAt: existing.moderatedAt,
       downloadCount: existing.downloadCount,
+      customIconId: resolvedCustomIcon,
       localFilePath: attachmentChanged ? null : existing.localFilePath,
       isDownloadedLocally:
           attachmentChanged ? false : existing.isDownloadedLocally,
@@ -448,6 +462,23 @@ class AcademicsService {
 
     onProgress?.call('Saved!', 1.0);
     return updated;
+  }
+
+  /// Updates only the custom Google Icon ID for an uploaded resource.
+  Future<void> updateResourceCustomIcon(
+    String resourceId,
+    String? customIconId,
+  ) async {
+    final user = _auth.currentUser;
+    if (user == null) {
+      throw Exception('Please sign in to update resource icons.');
+    }
+    await _firestore.collection(_resourcesCol).doc(resourceId).update({
+      'customIconId': customIconId != null && customIconId.trim().isNotEmpty
+          ? customIconId.trim()
+          : null,
+      'updatedAt': Timestamp.now(),
+    });
   }
 
   List<String> _cleanTags(List<String> tags) => tags

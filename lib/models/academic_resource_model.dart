@@ -89,6 +89,7 @@ class AcademicResource {
   final String? moderatedByUid;
   final DateTime? moderatedAt;
   final int downloadCount;
+  final String? customIconId;
 
   /// Runtime / local-cache fields (not persisted to Firestore).
   final String? localFilePath;
@@ -125,6 +126,7 @@ class AcademicResource {
     this.moderatedByUid,
     this.moderatedAt,
     this.downloadCount = 0,
+    this.customIconId,
     this.localFilePath,
     this.isDownloadedLocally = false,
     this.downloadedAt,
@@ -201,6 +203,8 @@ class AcademicResource {
     String? moderatedByUid,
     DateTime? moderatedAt,
     int? downloadCount,
+    String? customIconId,
+    bool clearCustomIcon = false,
     String? localFilePath,
     bool? isDownloadedLocally,
     DateTime? downloadedAt,
@@ -235,6 +239,7 @@ class AcademicResource {
       moderatedByUid: moderatedByUid ?? this.moderatedByUid,
       moderatedAt: moderatedAt ?? this.moderatedAt,
       downloadCount: downloadCount ?? this.downloadCount,
+      customIconId: clearCustomIcon ? null : (customIconId ?? this.customIconId),
       localFilePath: localFilePath ?? this.localFilePath,
       isDownloadedLocally: isDownloadedLocally ?? this.isDownloadedLocally,
       downloadedAt: downloadedAt ?? this.downloadedAt,
@@ -480,6 +485,7 @@ class AcademicResource {
       moderatedByUid: map['moderatedByUid']?.toString(),
       moderatedAt: _parseNullableDate(map['moderatedAt']),
       downloadCount: (map['downloadCount'] as num?)?.toInt() ?? 0,
+      customIconId: map['customIconId']?.toString(),
       localFilePath: map['localFilePath']?.toString(),
       isDownloadedLocally: map['isDownloadedLocally'] == true,
       downloadedAt: _parseNullableDate(map['downloadedAt']),
@@ -517,6 +523,8 @@ class AcademicResource {
       'moderatedAt':
           moderatedAt != null ? Timestamp.fromDate(moderatedAt!) : null,
       'downloadCount': downloadCount,
+      if (customIconId != null && customIconId!.isNotEmpty)
+        'customIconId': customIconId,
     };
   }
 
@@ -551,6 +559,7 @@ class AcademicResource {
       'moderatedByUid': moderatedByUid,
       'moderatedAt': moderatedAt?.toIso8601String(),
       'downloadCount': downloadCount,
+      'customIconId': customIconId,
       'localFilePath': localFilePath,
       'isDownloadedLocally': isDownloadedLocally,
       'downloadedAt': downloadedAt?.toIso8601String(),
