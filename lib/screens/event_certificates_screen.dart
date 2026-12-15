@@ -73,7 +73,7 @@ class _EventCertificatesScreenState extends State<EventCertificatesScreen> {
         if (!_isLoading && _certificates.isNotEmpty) _buildSearchBar(),
         Expanded(
           child: _isLoading
-              ? const Center(child: M3ExpressiveShapeLoader(size: 48))
+              ? const Center(child: M3ExpressiveShapeLoader(size: 64))
               : _certificates.isEmpty
                   ? _buildEmptyState()
                   : _filtered.isEmpty

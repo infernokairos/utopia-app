@@ -59,6 +59,7 @@ dependencies:
   appflowy_editor: ^6.2.0
   in_app_update: ^5.0.0
   sensors_plus: ^7.1.0
+  web: ^1.1.1
 
 dev_dependencies:
   flutter_test:

@@ -959,16 +959,6 @@ class AcademicCourseCard extends StatelessWidget {
                           ),
                         ),
                         const Spacer(),
-                        IconButton(
-                          visualDensity: VisualDensity.compact,
-                          tooltip: 'Change course icon',
-                          onPressed: openIconPicker,
-                          icon: Icon(
-                            Icons.edit_outlined,
-                            size: 16,
-                            color: cs.onSurfaceVariant.withValues(alpha: 0.65),
-                          ),
-                        ),
                         Icon(
                           Icons.arrow_forward_rounded,
                           size: 18,
@@ -1071,16 +1061,6 @@ class AcademicCourseCard extends StatelessWidget {
                           ),
                         ),
                       ],
-                    ),
-                  ),
-                  IconButton(
-                    visualDensity: VisualDensity.compact,
-                    tooltip: 'Change course icon',
-                    onPressed: openIconPicker,
-                    icon: Icon(
-                      Icons.edit_outlined,
-                      size: 16,
-                      color: cs.onSurfaceVariant.withValues(alpha: 0.7),
                     ),
                   ),
                   Icon(
@@ -3183,7 +3163,7 @@ class _AcademicUploadComposerState extends State<AcademicUploadComposer> {
               children: [
                 Row(
                   children: [
-                    const M3ExpressiveShapeLoader(size: 36),
+                    const M3ExpressiveShapeLoader(size: 44),
                     const SizedBox(width: 14),
                     Expanded(
                       child: Text(

@@ -99,9 +99,11 @@ class _EventNotificationsScreenState extends State<EventNotificationsScreen>
                     r['requestDocId']?.toString(),
                     dismissedIds: _dismissedIds,
                     lastClearedAt: _lastClearedAt,
+                    createdAt: (r['requestCreatedAt'] as Timestamp?)?.toDate(),
                   ))
               .toList();
         });
+        _syncHomeNotificationCount();
       }
     }, onError: (e) {
       debugPrint('Error listening to pending follow requests: $e');
@@ -120,6 +122,7 @@ class _EventNotificationsScreenState extends State<EventNotificationsScreen>
                   ))
               .toList();
         });
+        _syncHomeNotificationCount();
       }
     }, onError: (e) {
       debugPrint('Error listening to waves: $e');
@@ -134,7 +137,14 @@ class _EventNotificationsScreenState extends State<EventNotificationsScreen>
         .listen((snapshot) {
       if (mounted) {
         final list = snapshot.docs
-            .map((d) => d.data())
+            .map((d) {
+              final data = Map<String, dynamic>.from(d.data());
+              final rawId = data['id']?.toString();
+              if (rawId == null || rawId.isEmpty) {
+                data['id'] = d.id;
+              }
+              return data;
+            })
             .where((n) => !NotificationService.isNotificationDismissed(
                   n['id']?.toString(),
                   dismissedIds: _dismissedIds,
@@ -152,6 +162,7 @@ class _EventNotificationsScreenState extends State<EventNotificationsScreen>
         setState(() {
           _inAppNotifications = list;
         });
+        _syncHomeNotificationCount();
       }
     }, onError: (e) {
       debugPrint('Error listening to notifications: $e');
@@ -199,9 +210,16 @@ class _EventNotificationsScreenState extends State<EventNotificationsScreen>
               .toList();
           _isLoading = false;
         });
+        _syncHomeNotificationCount();
       }
     } catch (e) {
       if (mounted) setState(() => _isLoading = false);
+    }
+  }
+
+  void _syncHomeNotificationCount() {
+    if (!_isLoading) {
+      NotificationService.inAppNotificationCountNotifier.value = _totalCount;
     }
   }
 
@@ -219,6 +237,7 @@ class _EventNotificationsScreenState extends State<EventNotificationsScreen>
         _pendingFollowRequests.removeWhere((r) => r['requestDocId'] == notifId);
         _waves.removeWhere((w) => w['waveId'] == notifId);
       });
+      _syncHomeNotificationCount();
     }
 
     await NotificationService.dismissNotification(notifId);
@@ -264,6 +283,8 @@ class _EventNotificationsScreenState extends State<EventNotificationsScreen>
       });
     }
 
+    NotificationService.inAppNotificationCountNotifier.value = 0;
+
     await NotificationService.clearAllNotifications(
       additionalIds: allIdsToDismiss,
     );
@@ -279,13 +300,9 @@ class _EventNotificationsScreenState extends State<EventNotificationsScreen>
 
   List<Map<String, dynamic>> get _generalInAppNotifications {
     return _inAppNotifications.where((n) {
-      final type = (n['type'] ?? '').toString();
-      if (type == 'follow_request' ||
-          type == 'link_request' ||
-          type == 'wave') {
-        return false;
-      }
-      return true;
+      return !NotificationService.isHiddenInAppNotificationType(
+        n['type']?.toString(),
+      );
     }).toList();
   }
 
@@ -353,49 +370,65 @@ class _EventNotificationsScreenState extends State<EventNotificationsScreen>
                         const SizedBox(width: 12),
                       ],
                       Expanded(
-                        child: Text.rich(
-                          TextSpan(
-                            text: 'notifications',
-                            style: GoogleFonts.inter(
-                              fontSize: 30,
-                              fontWeight: FontWeight.w700,
-                              letterSpacing: -1.1,
-                              color: cs.onSurface,
-                            ),
-                            children: [
-                              TextSpan(
-                                text: '.',
-                                style: TextStyle(color: cs.primary),
+                        child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          alignment: Alignment.centerLeft,
+                          child: Text.rich(
+                            TextSpan(
+                              text: 'notifications',
+                              style: GoogleFonts.inter(
+                                fontSize: 30,
+                                fontWeight: FontWeight.w700,
+                                letterSpacing: -1.1,
+                                color: cs.onSurface,
                               ),
-                            ],
+                              children: [
+                                TextSpan(
+                                  text: '.',
+                                  style: TextStyle(color: cs.primary),
+                                ),
+                              ],
+                            ),
+                            maxLines: 1,
                           ),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
                         ),
                       ),
-                      if (_totalCount > 0)
-                        TextButton(
-                          onPressed: _clearAllNotifications,
-                          style: TextButton.styleFrom(
-                            foregroundColor: cs.primary,
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 12,
-                              vertical: 8,
-                            ),
-                            minimumSize: Size.zero,
-                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                            shape: RoundedRectangleBorder(
-                              borderRadius: M3Shapes.fullRadius,
-                            ),
-                          ),
-                          child: Text(
-                            'Clear all',
-                            style: GoogleFonts.inter(
-                              fontSize: 13,
-                              fontWeight: FontWeight.w600,
-                            ),
+                      const SizedBox(width: 8),
+                      TextButton.icon(
+                        onPressed: _isLoading ? null : _clearAllNotifications,
+                        icon: Icon(
+                          Icons.clear_all_rounded,
+                          size: 17,
+                          color: _totalCount > 0
+                              ? cs.primary
+                              : cs.onSurfaceVariant,
+                        ),
+                        label: Text(
+                          'Clear all',
+                          style: GoogleFonts.inter(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
                           ),
                         ),
+                        style: TextButton.styleFrom(
+                          foregroundColor: _totalCount > 0
+                              ? cs.primary
+                              : cs.onSurfaceVariant,
+                          backgroundColor: _totalCount > 0
+                              ? cs.primaryContainer.withValues(alpha: 0.45)
+                              : cs.surfaceContainer,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 8,
+                          ),
+                          minimumSize: Size.zero,
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: M3Shapes.fullRadius,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 4),
                       IconButton(
                         icon: Icon(
                           Icons.tune_rounded,
@@ -436,7 +469,7 @@ class _EventNotificationsScreenState extends State<EventNotificationsScreen>
                 // ── Content ──
                 Expanded(
                   child: _isLoading
-                      ? const Center(child: M3ExpressiveShapeLoader(size: 44))
+                      ? const Center(child: M3ExpressiveShapeLoader(size: 64))
                       : TabBarView(
                           controller: _tabController,
                           children: [

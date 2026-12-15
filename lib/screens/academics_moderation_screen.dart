@@ -254,7 +254,7 @@ class _AcademicsModerationScreenState extends State<AcademicsModerationScreen> {
             if (snapshot.connectionState == ConnectionState.waiting) {
               return const Center(
                 child: M3ExpressiveShapeLoader(
-                  size: 56,
+                  size: 64,
                   label: 'Loading hidden academic items...',
                 ),
               );
@@ -488,7 +488,7 @@ class _AcademicsModerationScreenState extends State<AcademicsModerationScreen> {
                                                   child: Center(
                                                     child:
                                                         M3ExpressiveShapeLoader(
-                                                      size: 24,
+                                                      size: 28,
                                                       showContainer: false,
                                                     ),
                                                   ),

@@ -576,7 +576,7 @@ class _GoogleIconPickerSheetState extends State<GoogleIconPickerSheet> {
     if (_isLoading) {
       return const Center(
         child: M3ExpressiveShapeLoader(
-          size: 46,
+          size: 60,
           label: 'Fetching Google Icons...',
         ),
       );

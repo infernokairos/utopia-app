@@ -102,10 +102,73 @@ class UniChatService {
   UniChatService._internal();
 
   static const int kAutoHideReportThreshold = 5;
+  static const String anonymousDisplayName = 'Anonymous';
 
   FirebaseFirestore get _firestore => FirebaseFirestore.instance;
 
   String? get _currentUid => FirebaseAuth.instance.currentUser?.uid;
+
+  /// Returns true when a campus chat message was authored by Luna AI.
+  static bool isAiMessage(Map<String, dynamic> data) {
+    final senderId = (data['senderId'] ?? '').toString();
+    return data['isLuna'] == true || data['isAi'] == true || senderId == 'luna_ai';
+  }
+
+  /// Returns true when a campus chat message was sent anonymously.
+  static bool isAnonymousMessage(Map<String, dynamic> data) {
+    if (isAiMessage(data)) return false;
+    return data['isAnonymous'] == true;
+  }
+
+  /// Builds a sanitized `replyTo` payload for [targetMessageId] and [targetData].
+  /// Redacts the target sender's name and ID when replying to an anonymous message.
+  static Map<String, dynamic> buildReplyPayload({
+    required String targetMessageId,
+    required Map<String, dynamic> targetData,
+  }) {
+    final targetIsAnon = isAnonymousMessage(targetData);
+    return <String, dynamic>{
+      'id': targetMessageId,
+      'text': targetData['text'] ?? '',
+      'senderName': targetIsAnon
+          ? anonymousDisplayName
+          : (targetData['senderName'] ?? 'Student'),
+      'senderId': targetIsAnon ? '' : (targetData['senderId'] ?? ''),
+      if (targetIsAnon) 'isAnonymous': true,
+      if (targetData['mediaUrl'] != null) 'mediaUrl': targetData['mediaUrl'],
+      if (targetData['mediaType'] != null) 'mediaType': targetData['mediaType'],
+      if (targetData['fileName'] != null) 'fileName': targetData['fileName'],
+    };
+  }
+
+  /// Builds the base Firestore message payload for Campus Chat.
+  ///
+  /// When [isAnonymous] is true, [senderName] is replaced with [anonymousDisplayName]
+  /// and [senderEmail] / [senderPhotoUrl] are omitted so other students cannot see
+  /// the author's identity, while [senderId] is retained for Firestore ownership,
+  /// unsend/edit, unread tracking, and anti-abuse moderation.
+  static Map<String, dynamic> buildMessageBasePayload({
+    required String senderId,
+    required String senderName,
+    required String senderEmail,
+    String? senderPhotoUrl,
+    required bool isAnonymous,
+    Map<String, dynamic>? replyTo,
+  }) {
+    final cleanPhotoUrl = senderPhotoUrl?.trim() ?? '';
+    return <String, dynamic>{
+      'senderId': senderId,
+      'senderName': isAnonymous ? anonymousDisplayName : senderName,
+      if (!isAnonymous) 'senderEmail': senderEmail,
+      if (!isAnonymous && cleanPhotoUrl.isNotEmpty)
+        'senderPhotoUrl': cleanPhotoUrl,
+      if (isAnonymous) 'isAnonymous': true,
+      'timestamp': FieldValue.serverTimestamp(),
+      'views': [senderId],
+      'viewCount': 1,
+      'replyTo': ?replyTo,
+    };
+  }
 
   /// Returns true when a campus chat message has been hidden by community reports.
   static bool isMessageHidden(Map<String, dynamic> data) {

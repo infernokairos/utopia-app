@@ -200,11 +200,13 @@ class AttendanceHistoryService {
     }
   }
 
-  /// Records a new timed bubble point for today if scraping occurs.
+  /// Records a new timed bubble point for today when attendance changes (or baseline),
+  /// or whenever [force] is true for manual checkpoints.
   static Future<DailyAttendancePoint?> recordDailyPoint(
     String rollNumber,
-    Map<String, dynamic> data,
-  ) async {
+    Map<String, dynamic> data, {
+    bool force = false,
+  }) async {
     final roll = rollNumber.trim().toUpperCase();
     if (roll.isEmpty) return null;
 
@@ -233,9 +235,15 @@ class AttendanceHistoryService {
         deltaAttended = totalAttended - lastPoint.totalAttended;
         deltaHeld = totalClasses - lastPoint.totalClasses;
 
-        // If recorded within last 30 seconds and values haven't changed, return last point
-        if (now.difference(lastPoint.timestamp).inSeconds < 30 &&
-            (deltaOverall.abs() < 0.001 && deltaAttended == 0 && deltaHeld == 0)) {
+        final unchanged = deltaOverall.abs() < 0.001 &&
+            deltaAttended == 0 &&
+            deltaHeld == 0 &&
+            !_subjectsChanged(lastPoint.subjects, subjectsList);
+
+        // Avoid cluttering the timeline on automatic syncs when nothing changed,
+        // and guard manual double-taps within 5 seconds.
+        if (unchanged &&
+            (!force || now.difference(lastPoint.timestamp).inSeconds < 5)) {
           return lastPoint;
         }
       }
@@ -273,6 +281,136 @@ class AttendanceHistoryService {
       debugPrint('AttendanceHistoryService: recordDailyPoint error: $e');
       return null;
     }
+  }
+
+  static bool _subjectsChanged(
+    List<Map<String, dynamic>> prev,
+    List<Map<String, dynamic>> next,
+  ) {
+    if (prev.length != next.length) return true;
+    final prevMap = <String, String>{};
+    for (final s in prev) {
+      final key = (s['subject'] ?? '').toString().trim().toLowerCase();
+      final held = (s['totalClasses'] as num?)?.toInt() ?? 0;
+      final att = (s['attendedClasses'] as num?)?.toInt() ?? 0;
+      prevMap[key] = '$att/$held';
+    }
+    for (final s in next) {
+      final key = (s['subject'] ?? '').toString().trim().toLowerCase();
+      final held = (s['totalClasses'] as num?)?.toInt() ?? 0;
+      final att = (s['attendedClasses'] as num?)?.toInt() ?? 0;
+      if (prevMap[key] != '$att/$held') return true;
+    }
+    return false;
+  }
+
+  /// Deletes a single stored checkpoint by [pointId] for today.
+  static Future<void> deleteDailyPoint(String rollNumber, String pointId) async {
+    final roll = rollNumber.trim().toUpperCase();
+    if (roll.isEmpty || pointId.isEmpty) return;
+
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final existingPoints = await getTodayDailyPoints(roll);
+      final remaining =
+          existingPoints.where((p) => p.id != pointId).toList();
+
+      // Recompute sequential deltas for remaining points
+      final recomputed = <DailyAttendancePoint>[];
+      for (int i = 0; i < remaining.length; i++) {
+        final cur = remaining[i];
+        if (i == 0) {
+          recomputed.add(
+            DailyAttendancePoint(
+              id: cur.id,
+              timestamp: cur.timestamp,
+              dateKey: cur.dateKey,
+              overallPercentage: cur.overallPercentage,
+              totalClasses: cur.totalClasses,
+              totalAttended: cur.totalAttended,
+              deltaOverall: 0.0,
+              deltaAttended: 0,
+              deltaHeld: 0,
+              subjects: cur.subjects,
+            ),
+          );
+        } else {
+          final prev = recomputed[i - 1];
+          recomputed.add(
+            DailyAttendancePoint(
+              id: cur.id,
+              timestamp: cur.timestamp,
+              dateKey: cur.dateKey,
+              overallPercentage: cur.overallPercentage,
+              totalClasses: cur.totalClasses,
+              totalAttended: cur.totalAttended,
+              deltaOverall: cur.overallPercentage - prev.overallPercentage,
+              deltaAttended: cur.totalAttended - prev.totalAttended,
+              deltaHeld: cur.totalClasses - prev.totalClasses,
+              subjects: cur.subjects,
+            ),
+          );
+        }
+      }
+
+      await prefs.setString(
+        _dailyPointsKey(roll),
+        jsonEncode(recomputed.map((p) => p.toJson()).toList()),
+      );
+    } catch (e) {
+      debugPrint('AttendanceHistoryService: deleteDailyPoint error: $e');
+    }
+  }
+
+  /// Computes subject-level diffs between [point] and [previousPoint].
+  static List<SubjectDelta> diffCheckpointSubjects(
+    DailyAttendancePoint point,
+    DailyAttendancePoint? previousPoint,
+  ) {
+    if (previousPoint == null) return const [];
+
+    final prevByKey = <String, Map<String, dynamic>>{};
+    for (final s in previousPoint.subjects) {
+      final key = (s['subject'] ?? '').toString().trim().toLowerCase();
+      if (key.isNotEmpty) prevByKey[key] = s;
+    }
+
+    final changes = <SubjectDelta>[];
+    for (final cur in point.subjects) {
+      final name = (cur['subject'] ?? '').toString();
+      final key = name.trim().toLowerCase();
+      final curHeld = (cur['totalClasses'] as num?)?.toInt() ?? 0;
+      final curAtt = (cur['attendedClasses'] as num?)?.toInt() ?? 0;
+      final curPct = (cur['percentage'] as num?)?.toDouble() ?? 0.0;
+
+      final prev = prevByKey[key];
+      if (prev == null) continue;
+      final prevHeld = (prev['totalClasses'] as num?)?.toInt() ?? curHeld;
+      final prevAtt = (prev['attendedClasses'] as num?)?.toInt() ?? curAtt;
+      final prevPct = (prev['percentage'] as num?)?.toDouble() ?? curPct;
+
+      final deltaHeld = curHeld - prevHeld;
+      final deltaAtt = curAtt - prevAtt;
+      final deltaPct = curPct - prevPct;
+
+      if (deltaHeld != 0 || deltaAtt != 0 || deltaPct.abs() >= 0.05) {
+        changes.add(
+          SubjectDelta(
+            subjectName: name,
+            previousPercentage: prevPct,
+            currentPercentage: curPct,
+            deltaPercentage: deltaPct,
+            previousAttended: prevAtt,
+            currentAttended: curAtt,
+            attendedDelta: deltaAtt,
+            previousHeld: prevHeld,
+            currentHeld: curHeld,
+            heldDelta: deltaHeld,
+          ),
+        );
+      }
+    }
+    return changes;
   }
 
   /// Clears stored daily bubble points for the roll number.

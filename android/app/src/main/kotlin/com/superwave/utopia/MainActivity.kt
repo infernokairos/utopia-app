@@ -1,24 +1,30 @@
 package com.superwave.utopia
 
+import android.content.ContentValues
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.pdf.PdfRenderer
+import android.media.MediaScannerConnection
 import android.os.Build
+import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.os.ParcelFileDescriptor
+import android.provider.MediaStore
 import android.provider.Settings
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileInputStream
 import java.util.concurrent.Executors
 
 class MainActivity : FlutterActivity() {
     private val pdfExecutor = Executors.newSingleThreadExecutor()
+    private val downloadExecutor = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -93,10 +99,41 @@ class MainActivity : FlutterActivity() {
                 else -> result.notImplemented()
             }
         }
+
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "utopia_app/downloads",
+        ).setMethodCallHandler { call, result ->
+            when (call.method) {
+                "saveToDownloads" -> {
+                    val sourcePath = call.argument<String>("sourcePath")
+                    val fileName = call.argument<String>("fileName")
+                    val mimeType = call.argument<String>("mimeType") ?: "application/octet-stream"
+                    val subFolder = call.argument<String>("subFolder") ?: "Utopia"
+                    if (sourcePath.isNullOrBlank() || fileName.isNullOrBlank()) {
+                        result.error("INVALID_ARGS", "sourcePath and fileName are required", null)
+                        return@setMethodCallHandler
+                    }
+                    downloadExecutor.execute {
+                        try {
+                            val saved = saveFileToDownloads(sourcePath, fileName, mimeType, subFolder)
+                            mainHandler.post { result.success(saved) }
+                        } catch (e: Exception) {
+                            mainHandler.post {
+                                result.error("SAVE_FAILED", e.message ?: "Failed to save file", null)
+                            }
+                        }
+                    }
+                }
+
+                else -> result.notImplemented()
+            }
+        }
     }
 
     override fun onDestroy() {
         pdfExecutor.shutdownNow()
+        downloadExecutor.shutdownNow()
         super.onDestroy()
     }
 
@@ -176,6 +213,110 @@ class MainActivity : FlutterActivity() {
             } catch (e: Exception) {
                 // Fallback
             }
+        }
+    }
+
+    private fun saveFileToDownloads(
+        sourcePath: String,
+        rawFileName: String,
+        mimeType: String,
+        rawSubFolder: String,
+    ): Map<String, String> {
+        val sourceFile = File(sourcePath)
+        if (!sourceFile.exists()) {
+            throw IllegalStateException("Source file does not exist")
+        }
+        val safeSubFolder = rawSubFolder.trim().ifEmpty { "Utopia" }.replace(Regex("[^A-Za-z0-9._-]"), "_")
+        val safeFileName = rawFileName.trim().ifEmpty { "utopia_file" }.replace(Regex("[\\\\/:*?\"<>|]"), "_")
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val relativePath = "${Environment.DIRECTORY_DOWNLOADS}/$safeSubFolder"
+            val values = ContentValues().apply {
+                put(MediaStore.Downloads.DISPLAY_NAME, safeFileName)
+                put(MediaStore.Downloads.MIME_TYPE, mimeType)
+                put(MediaStore.Downloads.RELATIVE_PATH, relativePath)
+                put(MediaStore.Downloads.IS_PENDING, 1)
+            }
+            val resolver = applicationContext.contentResolver
+            val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                ?: throw IllegalStateException("Could not create download entry")
+
+            try {
+                resolver.openOutputStream(uri)?.use { out ->
+                    FileInputStream(sourceFile).use { input ->
+                        input.copyTo(out)
+                    }
+                } ?: throw IllegalStateException("Could not open output stream")
+
+                val doneValues = ContentValues().apply {
+                    put(MediaStore.Downloads.IS_PENDING, 0)
+                }
+                resolver.update(uri, doneValues, null, null)
+
+                var actualName = safeFileName
+                var actualPath = ""
+                resolver.query(
+                    uri,
+                    arrayOf(MediaStore.Downloads.DISPLAY_NAME, MediaStore.MediaColumns.DATA),
+                    null,
+                    null,
+                    null,
+                )?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        val nameIdx = cursor.getColumnIndex(MediaStore.Downloads.DISPLAY_NAME)
+                        if (nameIdx >= 0) {
+                            actualName = cursor.getString(nameIdx) ?: safeFileName
+                        }
+                        val dataIdx = cursor.getColumnIndex(MediaStore.MediaColumns.DATA)
+                        if (dataIdx >= 0) {
+                            actualPath = cursor.getString(dataIdx) ?: ""
+                        }
+                    }
+                }
+
+                return mapOf(
+                    "displayPath" to "Downloads/$safeSubFolder/$actualName",
+                    "fileName" to actualName,
+                    "filePath" to actualPath,
+                    "uri" to uri.toString(),
+                )
+            } catch (e: Exception) {
+                resolver.delete(uri, null, null)
+                throw e
+            }
+        } else {
+            @Suppress("DEPRECATION")
+            val baseDownloads = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+            val targetDir = File(baseDownloads, safeSubFolder)
+            if (!targetDir.exists()) {
+                targetDir.mkdirs()
+            }
+            val dotIdx = safeFileName.lastIndexOf('.')
+            val stem = if (dotIdx > 0) safeFileName.substring(0, dotIdx) else safeFileName
+            val ext = if (dotIdx > 0) safeFileName.substring(dotIdx) else ""
+            var targetFile = File(targetDir, safeFileName)
+            var counter = 1
+            while (targetFile.exists()) {
+                targetFile = File(targetDir, "$stem ($counter)$ext")
+                counter++
+            }
+            FileInputStream(sourceFile).use { input ->
+                targetFile.outputStream().use { out ->
+                    input.copyTo(out)
+                }
+            }
+            MediaScannerConnection.scanFile(
+                applicationContext,
+                arrayOf(targetFile.absolutePath),
+                arrayOf(mimeType),
+                null,
+            )
+            return mapOf(
+                "displayPath" to "Downloads/$safeSubFolder/${targetFile.name}",
+                "fileName" to targetFile.name,
+                "filePath" to targetFile.absolutePath,
+                "uri" to "",
+            )
         }
     }
 

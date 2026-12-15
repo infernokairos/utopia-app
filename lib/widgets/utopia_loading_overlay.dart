@@ -58,8 +58,8 @@ class _UtopiaLoadingOverlayState extends State<UtopiaLoadingOverlay>
             Center(
               child: Container(
                 padding: const EdgeInsets.symmetric(
-                  horizontal: 24,
-                  vertical: 20,
+                  horizontal: 28,
+                  vertical: 24,
                 ),
                 decoration: BoxDecoration(
                   color: isDark
@@ -84,7 +84,7 @@ class _UtopiaLoadingOverlayState extends State<UtopiaLoadingOverlay>
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     M3ExpressiveShapeLoader(
-                      size: 44,
+                      size: 64,
                       color: U.primary,
                     ),
                     const SizedBox(height: 16),

@@ -1113,7 +1113,7 @@ class _ChatScreenState extends State<ChatScreen> {
                     fit: BoxFit.contain,
                     placeholder: (c, _) => const Center(
                       child: M3ExpressiveShapeLoader(
-                        size: 32,
+                        size: 52,
                         showContainer: false,
                         color: Colors.white,
                       ),
@@ -2207,7 +2207,7 @@ class _ChatScreenState extends State<ChatScreen> {
                                 ConnectionState.waiting &&
                             !snapshot.hasData) {
                           return const Center(
-                            child: M3ExpressiveShapeLoader(size: 48),
+                            child: M3ExpressiveShapeLoader(size: 64),
                           );
                         }
 
@@ -3138,7 +3138,7 @@ class _ChatScreenState extends State<ChatScreen> {
                         shape: BoxShape.circle,
                       ),
                       child: const M3ExpressiveShapeLoader(
-                        size: 28,
+                        size: 36,
                         showContainer: false,
                         color: Colors.white,
                       ),
@@ -3393,7 +3393,7 @@ class _ChatScreenState extends State<ChatScreen> {
                   fit: BoxFit.contain,
                   placeholder: (context, _) => Center(
                     child: M3ExpressiveShapeLoader(
-                      size: 24,
+                      size: 36,
                       showContainer: false,
                       color: cs.primary,
                     ),
@@ -3439,7 +3439,7 @@ class _ChatScreenState extends State<ChatScreen> {
                     color: cs.surfaceContainer,
                     child: Center(
                       child: M3ExpressiveShapeLoader(
-                        size: 24,
+                        size: 36,
                         showContainer: false,
                         color: cs.primary,
                       ),
@@ -3511,7 +3511,7 @@ class _ChatScreenState extends State<ChatScreen> {
                             color: cs.surfaceContainerHigh,
                             child: Center(
                               child: M3ExpressiveShapeLoader(
-                                size: 22,
+                                size: 36,
                                 showContainer: false,
                                 color: cs.primary,
                               ),

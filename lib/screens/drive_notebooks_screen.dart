@@ -412,7 +412,7 @@ class _DriveNotebooksScreenState extends State<DriveNotebooksScreen> {
               // Notebook List
               Expanded(
                 child: _isLoading
-                    ? const Center(child: M3ExpressiveShapeLoader(size: 48))
+                    ? const Center(child: M3ExpressiveShapeLoader(size: 64))
                     : _notebooks.isEmpty
                         ? _EmptyNotebooksState(
                             isConnected: _driveService.isConnected,

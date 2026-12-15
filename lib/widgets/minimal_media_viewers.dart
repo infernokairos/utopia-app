@@ -117,7 +117,7 @@ class _ZoomableImageViewState extends State<ZoomableImageView>
         fit: widget.fit,
         placeholder: (_, _) => const SizedBox(
           height: 220,
-          child: Center(child: M3ExpressiveShapeLoader(size: 44)),
+          child: Center(child: M3ExpressiveShapeLoader(size: 56)),
         ),
         errorWidget: (_, _, _) => Center(
           child: Icon(
@@ -325,7 +325,7 @@ class _MinimalPdfPreviewCardState extends State<MinimalPdfPreviewCard> {
         ),
         child: const Center(
           child: M3ExpressiveShapeLoader(
-            size: 46,
+            size: 60,
             label: 'Rendering preview...',
           ),
         ),
@@ -676,7 +676,7 @@ class _MinimalPdfViewerScreenState extends State<MinimalPdfViewerScreen>
         child: _loadingCount
             ? const Center(
                 child: M3ExpressiveShapeLoader(
-                  size: 54,
+                  size: 68,
                   label: 'Opening PDF...',
                 ),
               )
@@ -687,7 +687,7 @@ class _MinimalPdfViewerScreenState extends State<MinimalPdfViewerScreen>
                       if (_webLoading)
                         const Center(
                           child: M3ExpressiveShapeLoader(
-                            size: 46,
+                            size: 64,
                             label: 'Loading PDF...',
                           ),
                         ),
@@ -812,7 +812,7 @@ class _MinimalPdfViewerScreenState extends State<MinimalPdfViewerScreen>
                                             height: 440,
                                             child: Center(
                                               child: M3ExpressiveShapeLoader(
-                                                size: 38,
+                                                size: 56,
                                                 label: 'Page ${index + 1}',
                                               ),
                                             ),

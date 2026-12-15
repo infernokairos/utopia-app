@@ -150,7 +150,7 @@ class _ProjectCardState extends State<ProjectCard> with SingleTickerProviderStat
                             fit: BoxFit.cover,
                             placeholder: (context, url) => Center(
                               child: M3ExpressiveShapeLoader(
-                                size: 24,
+                                size: 40,
                                 showContainer: false,
                                 color: U.primary,
                               ),

@@ -63,7 +63,7 @@ class _SavedEventsScreenState extends State<SavedEventsScreen> {
         ),
       ),
       body: _isLoading
-          ? const Center(child: M3ExpressiveShapeLoader(size: 48))
+          ? const Center(child: M3ExpressiveShapeLoader(size: 64))
           : _savedEvents.isEmpty
               ? Center(
                   child: Padding(

@@ -202,7 +202,7 @@ class _ModeratorRequestsScreenState extends State<ModeratorRequestsScreen> {
                   fit: BoxFit.contain,
                   placeholder: (_, _) => const SizedBox(
                     height: 220,
-                    child: Center(child: M3ExpressiveShapeLoader(size: 40)),
+                    child: Center(child: M3ExpressiveShapeLoader(size: 56)),
                   ),
                   errorWidget: (_, _, _) => const SizedBox(
                     height: 180,
@@ -321,7 +321,7 @@ class _ModeratorRequestsScreenState extends State<ModeratorRequestsScreen> {
                           !snap.hasData) {
                         return Center(
                           child: M3ExpressiveShapeLoader(
-                            size: 48,
+                            size: 64,
                             color: cs.primary,
                           ),
                         );

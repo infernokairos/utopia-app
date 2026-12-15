@@ -1216,7 +1216,7 @@ class _CommunityNotesScreenState extends State<CommunityNotesScreen> {
                   const SizedBox(height: 20),
                   Center(
                     child: M3ExpressiveShapeLoader(
-                      size: 38,
+                      size: 52,
                       color: U.primary,
                     ),
                   ),
@@ -1974,7 +1974,7 @@ class _CommunityNotesScreenState extends State<CommunityNotesScreen> {
                 Expanded(
                   child: _loading
                       ? const Center(
-                          child: M3ExpressiveShapeLoader(size: 48),
+                          child: M3ExpressiveShapeLoader(size: 64),
                         )
                       : displayItems.isEmpty
                       ? Center(
@@ -2537,7 +2537,7 @@ class _CommunityNotesScreenState extends State<CommunityNotesScreen> {
                   child: Container(
                     color: U.bg.withValues(alpha: 0.7),
                     child: const Center(
-                      child: M3ExpressiveShapeLoader(size: 48),
+                      child: M3ExpressiveShapeLoader(size: 64),
                     ),
                   ),
                 ),

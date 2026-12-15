@@ -358,7 +358,7 @@ class _UserModerationScreenState extends State<UserModerationScreen> {
                   child: _loading
                       ? Center(
                           child: M3ExpressiveShapeLoader(
-                            size: 48,
+                            size: 64,
                             color: cs.primary,
                           ),
                         )

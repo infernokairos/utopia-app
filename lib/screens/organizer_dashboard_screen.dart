@@ -94,7 +94,7 @@ class _OrganizerDashboardScreenState extends State<OrganizerDashboardScreen> {
         ),
       ),
       body: _isLoading
-          ? const Center(child: M3ExpressiveShapeLoader(size: 48))
+          ? const Center(child: M3ExpressiveShapeLoader(size: 64))
           : RefreshIndicator(
               color: U.primary,
               onRefresh: _loadData,
@@ -627,7 +627,7 @@ class _OrganizerDashboardScreenState extends State<OrganizerDashboardScreen> {
                 showDialog(
                   context: context,
                   barrierDismissible: false,
-                  builder: (context) => const Center(child: M3ExpressiveShapeLoader(size: 48)),
+                  builder: (context) => const Center(child: M3ExpressiveShapeLoader(size: 64)),
                 );
                 try {
                   final regs = await EventService.instance.getRegistrations(event.id!);
@@ -1163,7 +1163,7 @@ class _OrganizerDashboardScreenState extends State<OrganizerDashboardScreen> {
               showDialog(
                 context: dialogContext,
                 barrierDismissible: false,
-                builder: (context) => const Center(child: M3ExpressiveShapeLoader(size: 48)),
+                builder: (context) => const Center(child: M3ExpressiveShapeLoader(size: 64)),
               );
 
               try {

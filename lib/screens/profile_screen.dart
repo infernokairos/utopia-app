@@ -12,15 +12,20 @@ import 'package:google_sign_in/google_sign_in.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../main.dart';
 import '../services/app_update_service.dart';
+import '../services/attendance_cache_service.dart';
 import '../services/cache_service.dart';
 import '../services/email_service.dart';
 import '../services/file_upload_service.dart';
 import '../services/people_interaction_service.dart';
 import '../services/platform_support.dart';
+import '../services/quick_auth_service.dart';
 import '../services/role_service.dart';
+import '../services/secure_storage_service.dart';
+import '../widgets/home_attendance_cards.dart';
 import '../widgets/instagram_badge.dart';
 import '../widgets/m3_expressive_shape_loader.dart';
 import '../widgets/superuser_badge.dart';
@@ -99,7 +104,9 @@ class _ProfileScreenState extends State<ProfileScreen> {
   @override
   void initState() {
     super.initState();
+    unawaited(HomeAttendancePrefs.load());
     PeopleInteractionService().syncMyWavesCount();
+    unawaited(QuickAuthService.instance.ensureCredentialsForCurrentUser());
     RoleService().getCurrentRole().then((role) {
       if (mounted) {
         setState(() {
@@ -117,6 +124,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
 
   Future<void> _signOut() async {
     RoleService().clearCache();
+    QuickAuthService.instance.resetSessionCache();
     await CacheService().deleteAppSetting('cached_university_id');
     await CacheService().deleteAppSetting('cached_university_name');
     AppShell.resetSession();
@@ -286,6 +294,40 @@ class _ProfileScreenState extends State<ProfileScreen> {
     if (mounted) setState(() {});
   }
 
+  Future<void> _openAttendanceCardStylePicker() async {
+    HomeAttendanceSnapshot? preview;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final savedTarget = prefs.getDouble('attendance_target');
+      final targetRatio =
+          (savedTarget == 0.65 || savedTarget == 0.75) ? savedTarget! : 0.75;
+      final credentials = await SecureStorageService.getCredentials();
+      final roll = credentials?['rollNumber'];
+      if (roll != null && roll.isNotEmpty) {
+        final cached = await AttendanceCacheService.load(roll);
+        if (cached != null) {
+          final pct = (cached.data['overallPercentage'] as num?)?.toDouble();
+          final attended = (cached.data['totalAttended'] as num?)?.toInt() ?? 0;
+          final total = (cached.data['totalClasses'] as num?)?.toInt() ?? 0;
+          if (pct != null && pct > 0) {
+            preview = HomeAttendanceSnapshot(
+              hasSelectedUniversity: true,
+              isConnected: true,
+              overallPercentage: pct,
+              totalAttended: attended,
+              totalClasses: total,
+              targetRatio: targetRatio,
+              lastFetched: cached.cachedAt,
+            );
+          }
+        }
+      }
+    } catch (_) {}
+
+    if (!mounted) return;
+    await showAttendanceCardStyleSheet(context, previewSnapshot: preview);
+  }
+
   Future<void> _openEditProfile({
     required String name,
     required String bio,
@@ -368,6 +410,12 @@ class _ProfileScreenState extends State<ProfileScreen> {
                 : user?.photoURL;
             final email = user?.email ?? '';
             final isDesktop = isDesktopLayout(context);
+
+            final hasSocialLinks = instagramId.isNotEmpty ||
+                githubId.isNotEmpty ||
+                discordId.isNotEmpty ||
+                letterboxdId.isNotEmpty ||
+                websiteUrl.isNotEmpty;
 
             final headerRow = Padding(
               padding: const EdgeInsets.symmetric(horizontal: 4),
@@ -560,15 +608,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                       overflow: TextOverflow.ellipsis,
                     ),
                   ],
-                  if (websiteUrl.isNotEmpty) ...[
-                    SizedBox(height: bio.isNotEmpty ? 8 : 12),
-                    WebsiteInlineLink(url: websiteUrl),
-                  ],
                   if (branch.isNotEmpty ||
-                      instagramId.isNotEmpty ||
-                      githubId.isNotEmpty ||
-                      discordId.isNotEmpty ||
-                      letterboxdId.isNotEmpty ||
                       wavesCount > 0 ||
                       (rollNumber.isNotEmpty && showRollNumber)) ...[
                     const SizedBox(height: 14),
@@ -589,14 +629,6 @@ class _ProfileScreenState extends State<ProfileScreen> {
                             label: rollNumber,
                             color: cs.onSurfaceVariant,
                           ),
-                        if (instagramId.isNotEmpty)
-                          InstagramBadge(handle: instagramId),
-                        if (githubId.isNotEmpty)
-                          GithubBadge(handle: githubId),
-                        if (discordId.isNotEmpty)
-                          DiscordBadge(handle: discordId),
-                        if (letterboxdId.isNotEmpty)
-                          LetterboxdBadge(handle: letterboxdId),
                         WaveCountBadge(count: wavesCount),
                       ],
                     ),
@@ -641,6 +673,22 @@ class _ProfileScreenState extends State<ProfileScreen> {
                       ),
                     ),
                   ),
+                  if (hasSocialLinks) ...[
+                    const SizedBox(height: 16),
+                    Divider(
+                      height: 1,
+                      thickness: 1,
+                      color: cs.outlineVariant.withValues(alpha: 0.22),
+                    ),
+                    const SizedBox(height: 12),
+                    _SocialLinksDropdown(
+                      instagramId: instagramId,
+                      githubId: githubId,
+                      discordId: discordId,
+                      letterboxdId: letterboxdId,
+                      websiteUrl: websiteUrl,
+                    ),
+                  ],
                   if (user != null) ...[
                     const SizedBox(height: 16),
                     Divider(
@@ -656,6 +704,36 @@ class _ProfileScreenState extends State<ProfileScreen> {
             );
 
             final settingsColumnItems = <Widget>[
+              // ── Section 0: Quick Browser Login Credentials ──
+              const _ProfileSectionHeader('Quick Login'),
+              _QuickCredentialsCard(
+                onEdit: (creds) async {
+                  final updated = await showModalBottomSheet<bool>(
+                    context: context,
+                    isScrollControlled: true,
+                    useSafeArea: true,
+                    backgroundColor: Colors.transparent,
+                    builder: (_) => _EditQuickCredentialsSheet(
+                      initialUsername: creds?.username ?? '',
+                      initialPassword: creds?.password ?? '',
+                    ),
+                  );
+                  if (updated == true && context.mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(
+                        content: Text(
+                          'Quick login credentials updated',
+                          style: GoogleFonts.inter(fontSize: 13),
+                        ),
+                        behavior: SnackBarBehavior.floating,
+                        duration: const Duration(milliseconds: 1800),
+                      ),
+                    );
+                  }
+                },
+              ),
+              const SizedBox(height: 24),
+
               // ── Section 1: Appearance (exact Interceptor Chrome M3 Settings layout) ──
               const _ProfileSectionHeader('Appearance'),
               _ProfileSettingsGroup(
@@ -705,6 +783,54 @@ class _ProfileScreenState extends State<ProfileScreen> {
                       ],
                     ),
                     onTap: _selectThemeStyle,
+                  ),
+                  ValueListenableBuilder<HomeAttendanceVariant>(
+                    valueListenable: HomeAttendancePrefs.variantNotifier,
+                    builder: (context, selectedVariant, _) {
+                      final idx =
+                          HomeAttendanceVariant.values.indexOf(selectedVariant) +
+                          1;
+                      return _ProfileSettingsTile(
+                        leading: Icon(
+                          Icons.style_outlined,
+                          size: 22,
+                          color: cs.onSurfaceVariant,
+                        ),
+                        title: 'Attendance card style',
+                        subtitle: '$idx · ${selectedVariant.shortLabel}',
+                        trailing: Icon(
+                          Icons.chevron_right_rounded,
+                          size: 20,
+                          color: cs.onSurfaceVariant.withValues(alpha: 0.6),
+                        ),
+                        onTap: _openAttendanceCardStylePicker,
+                      );
+                    },
+                  ),
+                  ValueListenableBuilder<bool>(
+                    valueListenable:
+                        HomeAttendancePrefs.colorByPercentageNotifier,
+                    builder: (context, colorByPct, _) {
+                      return _ProfileSettingsTile(
+                        leading: Icon(
+                          Icons.water_drop_outlined,
+                          size: 22,
+                          color: cs.onSurfaceVariant,
+                        ),
+                        title: 'Color by attendance %',
+                        subtitle: colorByPct
+                            ? 'Red, orange, yellow & green'
+                            : 'Follow app theme',
+                        trailing: Switch.adaptive(
+                          value: colorByPct,
+                          activeTrackColor: cs.primary,
+                          onChanged: HomeAttendancePrefs.setColorByPercentage,
+                        ),
+                        onTap: () => HomeAttendancePrefs.setColorByPercentage(
+                          !colorByPct,
+                        ),
+                      );
+                    },
                   ),
                 ],
               ),
@@ -977,6 +1103,153 @@ class _ProfileScreenState extends State<ProfileScreen> {
           },
         ),
       ),
+    );
+  }
+}
+
+class _SocialLinksDropdown extends StatefulWidget {
+  const _SocialLinksDropdown({
+    required this.instagramId,
+    required this.githubId,
+    required this.discordId,
+    required this.letterboxdId,
+    required this.websiteUrl,
+  });
+
+  final String instagramId;
+  final String githubId;
+  final String discordId;
+  final String letterboxdId;
+  final String websiteUrl;
+
+  @override
+  State<_SocialLinksDropdown> createState() => _SocialLinksDropdownState();
+}
+
+class _SocialLinksDropdownState extends State<_SocialLinksDropdown> {
+  bool _isExpanded = false;
+
+  int get _linkCount => [
+        widget.instagramId,
+        widget.githubId,
+        widget.discordId,
+        widget.letterboxdId,
+        widget.websiteUrl,
+      ].where((value) => value.isNotEmpty).length;
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final hasBadges = widget.instagramId.isNotEmpty ||
+        widget.githubId.isNotEmpty ||
+        widget.discordId.isNotEmpty ||
+        widget.letterboxdId.isNotEmpty;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        InkWell(
+          onTap: () {
+            HapticFeedback.selectionClick();
+            setState(() => _isExpanded = !_isExpanded);
+          },
+          borderRadius: BorderRadius.circular(10),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 4),
+            child: Row(
+              children: [
+                Icon(
+                  Icons.link_rounded,
+                  color: cs.primary,
+                  size: 19,
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Flexible(
+                        child: Text(
+                          'Social links',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: GoogleFonts.inter(
+                            fontSize: 14,
+                            fontWeight: FontWeight.w600,
+                            letterSpacing: -0.2,
+                            color: cs.onSurface,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 7,
+                          vertical: 1.5,
+                        ),
+                        decoration: BoxDecoration(
+                          color: cs.surfaceContainerHigh,
+                          borderRadius: M3Shapes.fullRadius,
+                        ),
+                        child: Text(
+                          '$_linkCount',
+                          style: GoogleFonts.inter(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w600,
+                            color: cs.onSurfaceVariant,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                Icon(
+                  _isExpanded
+                      ? Icons.keyboard_arrow_up_rounded
+                      : Icons.keyboard_arrow_down_rounded,
+                  color: cs.onSurfaceVariant,
+                  size: 20,
+                ),
+              ],
+            ),
+          ),
+        ),
+        AnimatedSize(
+          duration: const Duration(milliseconds: 200),
+          curve: Curves.easeOutCubic,
+          alignment: Alignment.topCenter,
+          child: _isExpanded
+              ? Padding(
+                  padding: const EdgeInsets.only(top: 10),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      if (widget.websiteUrl.isNotEmpty) ...[
+                        WebsiteInlineLink(url: widget.websiteUrl),
+                        if (hasBadges) const SizedBox(height: 10),
+                      ],
+                      if (hasBadges)
+                        Wrap(
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          spacing: 8,
+                          runSpacing: 8,
+                          children: [
+                            if (widget.instagramId.isNotEmpty)
+                              InstagramBadge(handle: widget.instagramId),
+                            if (widget.githubId.isNotEmpty)
+                              GithubBadge(handle: widget.githubId),
+                            if (widget.discordId.isNotEmpty)
+                              DiscordBadge(handle: widget.discordId),
+                            if (widget.letterboxdId.isNotEmpty)
+                              LetterboxdBadge(handle: widget.letterboxdId),
+                          ],
+                        ),
+                    ],
+                  ),
+                )
+              : const SizedBox.shrink(),
+        ),
+      ],
     );
   }
 }
@@ -1572,8 +1845,8 @@ class _EditProfileSheetState extends State<_EditProfileSheet> {
                                         shape: BoxShape.circle,
                                       ),
                                       child: const Center(
-                                        child: const M3ExpressiveShapeLoader(
-                                          size: 22,
+                                        child: M3ExpressiveShapeLoader(
+                                          size: 38,
                                           showContainer: false,
                                           color: Colors.white,
                                         ),
@@ -3108,7 +3381,7 @@ class _UserProjectsProfileSectionState extends State<_UserProjectsProfileSection
                                           fit: BoxFit.cover,
                                           placeholder: (context, url) => Center(
                                             child: M3ExpressiveShapeLoader(
-                                              size: 16,
+                                              size: 24,
                                               showContainer: false,
                                               color: cs.primary,
                                             ),
@@ -3200,6 +3473,684 @@ class _UserProjectsProfileSectionState extends State<_UserProjectsProfileSection
           ],
         );
       },
+    );
+  }
+}
+
+class _QuickCredentialsCard extends StatefulWidget {
+  const _QuickCredentialsCard({required this.onEdit});
+
+  final ValueChanged<QuickCredentials?> onEdit;
+
+  @override
+  State<_QuickCredentialsCard> createState() => _QuickCredentialsCardState();
+}
+
+class _QuickCredentialsCardState extends State<_QuickCredentialsCard> {
+  static const String _webAddress = 'utopia.infernokairos.in';
+  static const String _webUrl = 'https://utopia.infernokairos.in';
+
+  bool _showPassword = false;
+  String? _copiedField;
+
+  Future<void> _openWebAddress() async {
+    HapticFeedback.selectionClick();
+    final uri = Uri.parse(_webUrl);
+    await launchUrl(uri, mode: LaunchMode.externalApplication);
+  }
+
+  void _copy(String field, String value) {
+    if (value.isEmpty) return;
+    HapticFeedback.selectionClick();
+    Clipboard.setData(ClipboardData(text: value));
+    // Avoid showing an in-app bottom SnackBar since OS clipboard toasts
+    // already notify the user; show subtle inline check feedback instead.
+    setState(() => _copiedField = field);
+    Future.delayed(const Duration(milliseconds: 1400), () {
+      if (mounted && _copiedField == field) {
+        setState(() => _copiedField = null);
+      }
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    return StreamBuilder<QuickCredentials?>(
+      stream: QuickAuthService.instance.streamCurrentCredentials(),
+      builder: (context, snapshot) {
+        final creds = snapshot.data;
+        final username = creds?.username ?? '';
+        final password = creds?.password ?? '';
+
+        return Container(
+          padding: const EdgeInsets.all(16),
+          decoration: BoxDecoration(
+            color: cs.surfaceContainer,
+            borderRadius: BorderRadius.circular(20),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Container(
+                    width: 36,
+                    height: 36,
+                    decoration: BoxDecoration(
+                      color: cs.primaryContainer,
+                      borderRadius: BorderRadius.circular(11),
+                    ),
+                    child: Icon(
+                      Icons.key_rounded,
+                      size: 18,
+                      color: cs.onPrimaryContainer,
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Browser quick login',
+                          style: GoogleFonts.inter(
+                            fontSize: 15,
+                            fontWeight: FontWeight.w600,
+                            color: cs.onSurface,
+                          ),
+                        ),
+                        const SizedBox(height: 1),
+                        Text(
+                          'Sign in on any lab PC or browser without Google',
+                          style: GoogleFonts.inter(
+                            fontSize: 12,
+                            color: cs.onSurfaceVariant,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  FilledButton.tonal(
+                    onPressed: () => widget.onEdit(creds),
+                    style: FilledButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      minimumSize: const Size(0, 34),
+                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                      backgroundColor: cs.surfaceContainerHigh,
+                      foregroundColor: cs.onSurface,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                    ),
+                    child: Text(
+                      'Edit',
+                      style: GoogleFonts.inter(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              if (creds == null)
+                Row(
+                  children: [
+                    SizedBox(
+                      width: 14,
+                      height: 14,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: cs.primary,
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        'Assigning your username & password...',
+                        style: GoogleFonts.inter(
+                          fontSize: 12.5,
+                          color: cs.onSurfaceVariant,
+                        ),
+                      ),
+                    ),
+                  ],
+                )
+              else
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                  decoration: BoxDecoration(
+                    color: cs.surfaceContainerLow,
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                  child: Column(
+                    children: [
+                      Row(
+                        children: [
+                          Text(
+                            'Web address',
+                            style: GoogleFonts.inter(
+                              fontSize: 12,
+                              color: cs.onSurfaceVariant,
+                            ),
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: GestureDetector(
+                              onTap: _openWebAddress,
+                              behavior: HitTestBehavior.opaque,
+                              child: Text(
+                                _webAddress,
+                                textAlign: TextAlign.right,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: GoogleFonts.inter(
+                                  fontSize: 13.5,
+                                  fontWeight: FontWeight.w600,
+                                  color: cs.primary,
+                                ),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 4),
+                          IconButton(
+                            onPressed: () => _copy('web', _webUrl),
+                            visualDensity: VisualDensity.compact,
+                            constraints: const BoxConstraints(
+                              minWidth: 30,
+                              minHeight: 30,
+                            ),
+                            padding: EdgeInsets.zero,
+                            tooltip: 'Copy web address',
+                            icon: Icon(
+                              _copiedField == 'web'
+                                  ? Icons.check_rounded
+                                  : Icons.copy_rounded,
+                              size: 16,
+                              color: _copiedField == 'web'
+                                  ? cs.primary
+                                  : cs.onSurfaceVariant,
+                            ),
+                          ),
+                        ],
+                      ),
+                      Divider(
+                        height: 12,
+                        thickness: 0.7,
+                        color: cs.outlineVariant.withValues(alpha: 0.22),
+                      ),
+                      Row(
+                        children: [
+                          Text(
+                            'Username',
+                            style: GoogleFonts.inter(
+                              fontSize: 12,
+                              color: cs.onSurfaceVariant,
+                            ),
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Text(
+                              '@$username',
+                              textAlign: TextAlign.right,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: GoogleFonts.inter(
+                                fontSize: 13.5,
+                                fontWeight: FontWeight.w600,
+                                color: cs.onSurface,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 4),
+                          IconButton(
+                            onPressed: () => _copy('username', username),
+                            visualDensity: VisualDensity.compact,
+                            constraints: const BoxConstraints(
+                              minWidth: 30,
+                              minHeight: 30,
+                            ),
+                            padding: EdgeInsets.zero,
+                            tooltip: 'Copy username',
+                            icon: Icon(
+                              _copiedField == 'username'
+                                  ? Icons.check_rounded
+                                  : Icons.copy_rounded,
+                              size: 16,
+                              color: _copiedField == 'username'
+                                  ? cs.primary
+                                  : cs.onSurfaceVariant,
+                            ),
+                          ),
+                        ],
+                      ),
+                      Divider(
+                        height: 12,
+                        thickness: 0.7,
+                        color: cs.outlineVariant.withValues(alpha: 0.22),
+                      ),
+                      Row(
+                        children: [
+                          Text(
+                            'Password',
+                            style: GoogleFonts.inter(
+                              fontSize: 12,
+                              color: cs.onSurfaceVariant,
+                            ),
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Text(
+                              password.isEmpty
+                                  ? 'Not set'
+                                  : (_showPassword
+                                      ? password
+                                      : '•' * password.length.clamp(6, 12)),
+                              textAlign: TextAlign.right,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: GoogleFonts.inter(
+                                fontSize: 13.5,
+                                fontWeight: FontWeight.w600,
+                                color: cs.onSurface,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 4),
+                          if (password.isNotEmpty) ...[
+                            IconButton(
+                              onPressed: () {
+                                setState(() => _showPassword = !_showPassword);
+                              },
+                              visualDensity: VisualDensity.compact,
+                              constraints: const BoxConstraints(
+                                minWidth: 30,
+                                minHeight: 30,
+                              ),
+                              padding: EdgeInsets.zero,
+                              tooltip: _showPassword ? 'Hide password' : 'Show password',
+                              icon: Icon(
+                                _showPassword
+                                    ? Icons.visibility_off_outlined
+                                    : Icons.visibility_outlined,
+                                size: 17,
+                                color: cs.onSurfaceVariant,
+                              ),
+                            ),
+                            IconButton(
+                              onPressed: () => _copy('password', password),
+                              visualDensity: VisualDensity.compact,
+                              constraints: const BoxConstraints(
+                                minWidth: 30,
+                                minHeight: 30,
+                              ),
+                              padding: EdgeInsets.zero,
+                              tooltip: 'Copy password',
+                              icon: Icon(
+                                _copiedField == 'password'
+                                    ? Icons.check_rounded
+                                    : Icons.copy_rounded,
+                                size: 16,
+                                color: _copiedField == 'password'
+                                    ? cs.primary
+                                    : cs.onSurfaceVariant,
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+}
+
+class _EditQuickCredentialsSheet extends StatefulWidget {
+  const _EditQuickCredentialsSheet({
+    required this.initialUsername,
+    required this.initialPassword,
+  });
+
+  final String initialUsername;
+  final String initialPassword;
+
+  @override
+  State<_EditQuickCredentialsSheet> createState() =>
+      _EditQuickCredentialsSheetState();
+}
+
+class _EditQuickCredentialsSheetState extends State<_EditQuickCredentialsSheet> {
+  late final TextEditingController _usernameController;
+  late final TextEditingController _passwordController;
+  bool _obscure = false;
+  bool _saving = false;
+  String? _error;
+
+  Timer? _debounce;
+  bool _checking = false;
+  bool? _available;
+  String? _hint;
+
+  @override
+  void initState() {
+    super.initState();
+    _usernameController = TextEditingController(text: widget.initialUsername);
+    _passwordController = TextEditingController(text: widget.initialPassword);
+    _usernameController.addListener(_onUsernameChanged);
+  }
+
+  @override
+  void dispose() {
+    _debounce?.cancel();
+    _usernameController.removeListener(_onUsernameChanged);
+    _usernameController.dispose();
+    _passwordController.dispose();
+    super.dispose();
+  }
+
+  void _onUsernameChanged() {
+    _debounce?.cancel();
+    final normalized = QuickAuthService.normalizeUsername(_usernameController.text);
+    if (normalized.isEmpty) {
+      setState(() {
+        _checking = false;
+        _available = null;
+        _hint = null;
+      });
+      return;
+    }
+    if (normalized == widget.initialUsername) {
+      setState(() {
+        _checking = false;
+        _available = true;
+        _hint = 'Current username';
+      });
+      return;
+    }
+    final err = QuickAuthService.validateUsername(normalized);
+    if (err != null) {
+      setState(() {
+        _checking = false;
+        _available = false;
+        _hint = err;
+      });
+      return;
+    }
+    setState(() {
+      _checking = true;
+      _available = null;
+      _hint = 'Checking availability...';
+    });
+    _debounce = Timer(const Duration(milliseconds: 350), () async {
+      final res = await QuickAuthService.instance.checkUsernameAvailability(
+        normalized,
+      );
+      if (!mounted) return;
+      if (QuickAuthService.normalizeUsername(_usernameController.text) != normalized) {
+        return;
+      }
+      setState(() {
+        _checking = false;
+        _available = res.available;
+        _hint = res.available
+            ? '@$normalized is available'
+            : (res.error ?? 'Username is already taken.');
+      });
+    });
+  }
+
+  Future<void> _save() async {
+    final username = QuickAuthService.normalizeUsername(_usernameController.text);
+    final password = _passwordController.text;
+
+    final userErr = QuickAuthService.validateUsername(username);
+    if (userErr != null) {
+      setState(() => _error = userErr);
+      return;
+    }
+    final passErr = QuickAuthService.validatePassword(password);
+    if (passErr != null) {
+      setState(() => _error = passErr);
+      return;
+    }
+
+    setState(() {
+      _saving = true;
+      _error = null;
+    });
+
+    try {
+      await QuickAuthService.instance.updateCredentials(
+        username: username,
+        password: password,
+      );
+      if (mounted) {
+        HapticFeedback.lightImpact();
+        Navigator.pop(context, true);
+      }
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _saving = false;
+        _error = e is QuickAuthException
+            ? e.message
+            : e.toString().replaceFirst('Exception: ', '');
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final bottomInset = MediaQuery.viewInsetsOf(context).bottom;
+
+    return Padding(
+      padding: EdgeInsets.only(bottom: bottomInset),
+      child: Center(
+        heightFactor: 1.0,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 440),
+          child: Container(
+            decoration: BoxDecoration(
+              color: cs.surfaceContainerHigh,
+              borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+            ),
+            padding: const EdgeInsets.fromLTRB(24, 12, 24, 24),
+            child: SafeArea(
+              top: false,
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Center(
+                      child: Container(
+                        width: 36,
+                        height: 4,
+                        decoration: BoxDecoration(
+                          color: cs.outlineVariant.withValues(alpha: 0.7),
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 16),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Expanded(
+                          child: Text(
+                            'Edit quick login',
+                            style: GoogleFonts.inter(
+                              fontSize: 20,
+                              fontWeight: FontWeight.w700,
+                              letterSpacing: -0.4,
+                              color: cs.onSurface,
+                            ),
+                          ),
+                        ),
+                        IconButton(
+                          onPressed: _saving ? null : () => Navigator.pop(context),
+                          icon: Icon(
+                            Icons.close_rounded,
+                            size: 20,
+                            color: cs.onSurfaceVariant,
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 14),
+                    TextField(
+                      controller: _usernameController,
+                      enabled: !_saving,
+                      autocorrect: false,
+                      style: GoogleFonts.inter(color: cs.onSurface, fontSize: 14.5),
+                      decoration: InputDecoration(
+                        labelText: 'Username',
+                        prefixText: '@ ',
+                        prefixStyle: GoogleFonts.inter(
+                          color: cs.primary,
+                          fontWeight: FontWeight.w700,
+                        ),
+                        suffixIcon: _checking
+                            ? const Padding(
+                                padding: EdgeInsets.all(14),
+                                child: SizedBox(
+                                  width: 16,
+                                  height: 16,
+                                  child: CircularProgressIndicator(strokeWidth: 2),
+                                ),
+                              )
+                            : (_available != null
+                                ? Icon(
+                                    _available!
+                                        ? Icons.check_circle_rounded
+                                        : Icons.cancel_rounded,
+                                    size: 19,
+                                    color: _available! ? cs.primary : cs.error,
+                                  )
+                                : null),
+                        filled: true,
+                        fillColor: cs.surfaceContainer,
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(14),
+                          borderSide: BorderSide.none,
+                        ),
+                      ),
+                    ),
+                    if (_hint != null) ...[
+                      const SizedBox(height: 6),
+                      Padding(
+                        padding: const EdgeInsets.only(left: 4),
+                        child: Text(
+                          _hint!,
+                          style: GoogleFonts.inter(
+                            fontSize: 12,
+                            color: _available == false
+                                ? cs.error
+                                : (_available == true
+                                    ? cs.primary
+                                    : cs.onSurfaceVariant),
+                          ),
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: _passwordController,
+                      enabled: !_saving,
+                      obscureText: _obscure,
+                      style: GoogleFonts.inter(color: cs.onSurface, fontSize: 14.5),
+                      decoration: InputDecoration(
+                        labelText: 'Password',
+                        suffixIcon: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            TextButton(
+                              onPressed: _saving
+                                  ? null
+                                  : () {
+                                      _passwordController.text =
+                                          QuickAuthService.generateReadablePassword();
+                                      setState(() => _obscure = false);
+                                    },
+                              child: Text(
+                                'Random',
+                                style: GoogleFonts.inter(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                            IconButton(
+                              onPressed: () => setState(() => _obscure = !_obscure),
+                              icon: Icon(
+                                _obscure
+                                    ? Icons.visibility_outlined
+                                    : Icons.visibility_off_outlined,
+                                size: 19,
+                                color: cs.onSurfaceVariant,
+                              ),
+                            ),
+                          ],
+                        ),
+                        filled: true,
+                        fillColor: cs.surfaceContainer,
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(14),
+                          borderSide: BorderSide.none,
+                        ),
+                      ),
+                    ),
+                    if (_error != null) ...[
+                      const SizedBox(height: 10),
+                      Text(
+                        _error!,
+                        style: GoogleFonts.inter(
+                          color: cs.error,
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 18),
+                    FilledButton(
+                      onPressed: _saving ? null : _save,
+                      style: FilledButton.styleFrom(
+                        backgroundColor: cs.primary,
+                        foregroundColor: cs.onPrimary,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                        padding: const EdgeInsets.symmetric(vertical: 14),
+                      ),
+                      child: _saving
+                          ? M3ExpressiveShapeLoader(
+                              size: 18,
+                              showContainer: false,
+                              color: cs.onPrimary,
+                            )
+                          : Text(
+                              'Save credentials',
+                              style: GoogleFonts.inter(
+                                fontSize: 14.5,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
     );
   }
 }

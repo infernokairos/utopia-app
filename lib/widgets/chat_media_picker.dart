@@ -620,7 +620,7 @@ class _ChatMediaPickerSheetState extends State<ChatMediaPickerSheet> {
             top: 8,
             right: 20,
             child: M3ExpressiveShapeLoader(
-              size: 18,
+              size: 24,
               showContainer: false,
               color: cs.primary,
             ),
@@ -632,7 +632,7 @@ class _ChatMediaPickerSheetState extends State<ChatMediaPickerSheet> {
   Widget _buildMasonrySkeleton(ColorScheme cs) {
     return Center(
       child: M3ExpressiveShapeLoader(
-        size: 44,
+        size: 60,
         color: cs.primary,
       ),
     );
@@ -672,7 +672,7 @@ class _ChatMediaPickerSheetState extends State<ChatMediaPickerSheet> {
     if (_loadingStickers && _stickerResults.isEmpty) {
       return Center(
         child: M3ExpressiveShapeLoader(
-          size: 44,
+          size: 60,
           color: cs.primary,
         ),
       );
@@ -747,7 +747,7 @@ class _ChatMediaPickerSheetState extends State<ChatMediaPickerSheet> {
             top: 8,
             right: 20,
             child: M3ExpressiveShapeLoader(
-              size: 18,
+              size: 24,
               showContainer: false,
               color: cs.primary,
             ),

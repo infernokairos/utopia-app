@@ -108,7 +108,7 @@ class EventCard extends StatelessWidget {
                                     fit: BoxFit.cover,
                                     placeholder: (_, __) => Center(
                                       child: M3ExpressiveShapeLoader(
-                                        size: 16,
+                                        size: 36,
                                         showContainer: false,
                                         color: Colors.white.withValues(alpha: 0.7),
                                       ),
@@ -123,7 +123,7 @@ class EventCard extends StatelessWidget {
                                   fit: BoxFit.cover,
                                   placeholder: (_, __) => Center(
                                     child: M3ExpressiveShapeLoader(
-                                      size: 16,
+                                      size: 36,
                                       showContainer: false,
                                       color: Colors.white.withValues(alpha: 0.7),
                                     ),
@@ -274,7 +274,7 @@ class EventCard extends StatelessWidget {
                                   fit: BoxFit.cover,
                                   placeholder: (_, __) => Center(
                                     child: M3ExpressiveShapeLoader(
-                                      size: 16,
+                                      size: 26,
                                       showContainer: false,
                                       color: Colors.white.withValues(alpha: 0.7),
                                     ),
@@ -289,7 +289,7 @@ class EventCard extends StatelessWidget {
                                 fit: BoxFit.cover,
                                 placeholder: (_, __) => Center(
                                   child: M3ExpressiveShapeLoader(
-                                    size: 16,
+                                    size: 26,
                                     showContainer: false,
                                     color: Colors.white.withValues(alpha: 0.7),
                                   ),

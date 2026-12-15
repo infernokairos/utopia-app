@@ -12,7 +12,9 @@ bool isDesktopLayout(BuildContext context) =>
 enum DesktopTab {
   home,
   attendance,
+  timetable,
   campusChat,
+  savedFiles,
   academics,
   friends,
   projects,

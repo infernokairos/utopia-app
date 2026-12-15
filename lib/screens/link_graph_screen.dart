@@ -564,7 +564,7 @@ class _LinkGraphScreenState extends State<LinkGraphScreen>
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      const M3ExpressiveShapeLoader(size: 52),
+                      const M3ExpressiveShapeLoader(size: 64),
                       const SizedBox(height: 18),
                       Text(
                         'Generating campus link graph...',

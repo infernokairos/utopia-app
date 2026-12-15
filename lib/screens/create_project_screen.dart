@@ -941,7 +941,7 @@ class _CreateProjectScreenState extends State<CreateProjectScreen> {
                       fit: BoxFit.cover,
                       placeholder: (context, url) => Center(
                         child: M3ExpressiveShapeLoader(
-                          size: 36,
+                          size: 48,
                           showContainer: false,
                           color: U.primary,
                         ),
@@ -2261,7 +2261,7 @@ class _CreateProjectScreenState extends State<CreateProjectScreen> {
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
             M3ExpressiveShapeLoader(
-              size: 56,
+              size: 68,
               color: U.primary,
             ),
             const SizedBox(height: 24),
@@ -2582,7 +2582,7 @@ class _AddContributorSheetState extends State<_AddContributorSheet> {
                 if (snapshot.connectionState == ConnectionState.waiting) {
                   return Center(
                     child: M3ExpressiveShapeLoader(
-                      size: 48,
+                      size: 64,
                       color: U.primary,
                     ),
                   );

@@ -468,7 +468,7 @@ class _ThoughtCloudOverlayWidgetState extends State<_ThoughtCloudOverlayWidget>
                                   height: 80,
                                   alignment: Alignment.center,
                                   child: M3ExpressiveShapeLoader(
-                                    size: 18,
+                                    size: 32,
                                     showContainer: false,
                                     color: U.primary,
                                   ),

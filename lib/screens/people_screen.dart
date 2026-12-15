@@ -2046,7 +2046,7 @@ class _PeopleSkeleton extends StatelessWidget {
     return const Padding(
       padding: EdgeInsets.symmetric(vertical: 80),
       child: Center(
-        child: M3ExpressiveShapeLoader(size: 48),
+        child: M3ExpressiveShapeLoader(size: 64),
       ),
     );
   }

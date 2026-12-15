@@ -196,7 +196,7 @@ class _OrganizerCertificateDashboardState
           // ── Body ──
           Expanded(
             child: _isLoading
-                ? const Center(child: M3ExpressiveShapeLoader(size: 48))
+                ? const Center(child: M3ExpressiveShapeLoader(size: 64))
                 : TabBarView(
                     controller: _tabs,
                     children: [

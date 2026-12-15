@@ -1031,7 +1031,7 @@ class _NoteViewerScreenState extends State<NoteViewerScreen> {
             Expanded(
               child: _loading
                   ? const Center(
-                      child: M3ExpressiveShapeLoader(size: 44),
+                      child: M3ExpressiveShapeLoader(size: 64),
                     )
                   : RefreshIndicator(
                       color: U.primary,
@@ -1287,7 +1287,7 @@ class _ShareNoteSheetState extends State<_ShareNoteSheet> {
                           child: Padding(
                             padding: const EdgeInsets.symmetric(vertical: 24),
                             child: M3ExpressiveShapeLoader(
-                              size: 32,
+                              size: 42,
                               showContainer: false,
                               color: U.primary,
                             ),
@@ -3303,7 +3303,7 @@ class _CachedImageState extends State<_CachedImage> {
         ),
         child: Center(
           child: M3ExpressiveShapeLoader(
-            size: 28,
+            size: 40,
             showContainer: false,
             color: U.primary,
           ),
@@ -3397,7 +3397,7 @@ class _CachedImageState extends State<_CachedImage> {
       ),
       child: Center(
         child: M3ExpressiveShapeLoader(
-          size: 28,
+          size: 40,
           showContainer: false,
           color: U.primary,
         ),

@@ -58,6 +58,7 @@ class _TotalAttendanceScreenState extends State<TotalAttendanceScreen> {
   }
 
   Future<void> _refresh() async {
+    if (_refreshing) return;
     debugPrint('[TotalAttendance] _refresh called');
     setState(() => _refreshing = true);
     try {
@@ -136,9 +137,21 @@ class _TotalAttendanceScreenState extends State<TotalAttendanceScreen> {
                 fontWeight: FontWeight.w700,
               ),
             ),
-            Text(
-              college,
-              style: GoogleFonts.outfit(color: U.sub, fontSize: 12),
+            ValueListenableBuilder<AttendanceFetchStatus?>(
+              valueListenable: AttendanceService.liveStatusNotifier,
+              builder: (context, status, _) {
+                final text = (_refreshing && status != null && !status.isTerminal)
+                    ? status.message
+                    : (_refreshing ? 'Syncing' : college);
+                return Text(
+                  text,
+                  style: GoogleFonts.outfit(
+                    color: _refreshing ? U.primary : U.sub,
+                    fontSize: 12,
+                    fontWeight: _refreshing ? FontWeight.w600 : FontWeight.normal,
+                  ),
+                );
+              },
             ),
           ],
         ),
@@ -146,7 +159,7 @@ class _TotalAttendanceScreenState extends State<TotalAttendanceScreen> {
           if (_refreshing)
             const Padding(
               padding: EdgeInsets.only(right: 20),
-              child: const M3ExpressiveShapeLoader(
+              child: M3ExpressiveShapeLoader(
                 size: 20,
                 showContainer: false,
               ),

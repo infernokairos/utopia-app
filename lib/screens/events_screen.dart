@@ -170,7 +170,7 @@ class _EventsScreenState extends State<EventsScreen> {
                         if (_isLoading)
                           const Padding(
                             padding: EdgeInsets.symmetric(vertical: 80),
-                            child: Center(child: M3ExpressiveShapeLoader(size: 48)),
+                            child: Center(child: M3ExpressiveShapeLoader(size: 64)),
                           )
                         else if (_searchQuery.isNotEmpty || _selectedCategory != 'All') ...[
                           _buildSectionTitle('Results'),

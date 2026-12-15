@@ -12,6 +12,8 @@ import '../firebase_options.dart';
 import '../main.dart';
 import 'platform_support.dart';
 import 'follow_service.dart';
+import 'event_service.dart';
+import '../models/event_model.dart';
 import 'people_interaction_service.dart';
 import 'chat_service.dart';
 import 'uni_chat_service.dart';
@@ -2683,6 +2685,154 @@ class NotificationService {
   // Cloud & Local Notification Clearance & Dismissal Synchronization
   // ---------------------------------------------------------------------------
 
+  /// Live count of active in-app notifications shown in the Notifications panel.
+  static final ValueNotifier<int> inAppNotificationCountNotifier =
+      ValueNotifier<int>(0);
+
+  /// Notification doc types handled natively via `follows` / `waves` collections
+  /// and therefore hidden from the generic `notifications` list.
+  static bool isHiddenInAppNotificationType(String? type) {
+    final normalized = (type ?? '').trim();
+    return normalized == 'follow_request' ||
+        normalized == 'link_request' ||
+        normalized == 'wave';
+  }
+
+  /// Computes and publishes the exact unread/active notification count matching
+  /// [EventNotificationsScreen] so home indicators never drift out of sync.
+  static Future<int> refreshInAppNotificationCount() async {
+    try {
+      final uid = FirebaseAuth.instance.currentUser?.uid ?? '';
+      final dismissedIds = await getDismissedNotificationIds();
+      final lastClearedAt = await getLastNotificationsClearedAt();
+
+      int socialCount = 0;
+      if (uid.isNotEmpty) {
+        try {
+          final pendingReqs = await FirebaseFirestore.instance
+              .collection('follows')
+              .where('followingId', isEqualTo: uid)
+              .where('status', isEqualTo: 'pending')
+              .get();
+          final unseenWaves = await FirebaseFirestore.instance
+              .collection('waves')
+              .where('receiverId', isEqualTo: uid)
+              .limit(20)
+              .get();
+          final unreadNotifs = await FirebaseFirestore.instance
+              .collection('notifications')
+              .where('recipientId', isEqualTo: uid)
+              .limit(30)
+              .get();
+
+          int validReqs = 0;
+          for (final d in pendingReqs.docs) {
+            final data = d.data();
+            final followerId = (data['followerId'] ?? '').toString();
+            if (followerId.isEmpty) continue;
+            final createdAt = (data['createdAt'] as Timestamp?)?.toDate();
+            if (isNotificationDismissed(
+              d.id,
+              dismissedIds: dismissedIds,
+              lastClearedAt: lastClearedAt,
+              createdAt: createdAt,
+            )) {
+              continue;
+            }
+            try {
+              final userDoc = await FirebaseFirestore.instance
+                  .collection('users')
+                  .doc(followerId)
+                  .get();
+              if (userDoc.exists) {
+                validReqs++;
+              }
+            } catch (_) {}
+          }
+
+          final validWaves = unseenWaves.docs.where((d) {
+            final data = d.data();
+            final rawWaveId = data['waveId']?.toString();
+            final waveId =
+                (rawWaveId != null && rawWaveId.isNotEmpty) ? rawWaveId : d.id;
+            final createdAt = (data['createdAt'] as Timestamp?)?.toDate();
+            return !isNotificationDismissed(
+              waveId,
+              dismissedIds: dismissedIds,
+              lastClearedAt: lastClearedAt,
+              createdAt: createdAt,
+            );
+          }).length;
+
+          final validNotifs = unreadNotifs.docs.where((d) {
+            final data = d.data();
+            if (isHiddenInAppNotificationType(data['type']?.toString())) {
+              return false;
+            }
+            final rawId = data['id']?.toString();
+            final notifId = (rawId != null && rawId.isNotEmpty) ? rawId : d.id;
+            final createdAt = (data['createdAt'] as Timestamp?)?.toDate();
+            return !isNotificationDismissed(
+              notifId,
+              dismissedIds: dismissedIds,
+              lastClearedAt: lastClearedAt,
+              createdAt: createdAt,
+            );
+          }).length;
+
+          socialCount = validReqs + validWaves + validNotifs;
+        } catch (e) {
+          debugPrint('NOTIF: Error computing social notification count: $e');
+        }
+      }
+
+      final results = await Future.wait([
+        EventService.instance.getEndingSoonEvents(limit: 5),
+        EventService.instance.getUpcomingEvents(limit: 5),
+        EventService.instance.getMyCertificates(),
+      ]);
+
+      final endingSoonCount = (results[0] as List<EventModel>)
+          .where(
+            (e) => !isNotificationDismissed(
+              e.id,
+              dismissedIds: dismissedIds,
+              lastClearedAt: lastClearedAt,
+              createdAt: e.createdAt ?? e.date,
+            ),
+          )
+          .length;
+      final newEventsCount = (results[1] as List<EventModel>)
+          .where(
+            (e) => !isNotificationDismissed(
+              e.id,
+              dismissedIds: dismissedIds,
+              lastClearedAt: lastClearedAt,
+              createdAt: e.createdAt ?? e.date,
+            ),
+          )
+          .length;
+      final certificatesCount = (results[2] as List<EventCertificate>)
+          .where(
+            (c) => !isNotificationDismissed(
+              c.id,
+              dismissedIds: dismissedIds,
+              lastClearedAt: lastClearedAt,
+              createdAt: c.issuedAt,
+            ),
+          )
+          .length;
+
+      final total =
+          socialCount + endingSoonCount + newEventsCount + certificatesCount;
+      inAppNotificationCountNotifier.value = total;
+      return total;
+    } catch (e) {
+      debugPrint('NOTIF: Error refreshing in-app notification count: $e');
+      return inAppNotificationCountNotifier.value;
+    }
+  }
+
   /// Fetches dismissed notification IDs merged from local preferences & Firestore user document.
   static Future<Set<String>> getDismissedNotificationIds() async {
     final Set<String> dismissed = {};
@@ -2775,6 +2925,7 @@ class NotificationService {
           await FirebaseFirestore.instance.collection('waves').doc(notifId).delete();
         } catch (_) {}
       }
+      unawaited(refreshInAppNotificationCount());
     } catch (e) {
       debugPrint('NOTIF: Error dismissing notification $notifId: $e');
     }
@@ -2783,6 +2934,7 @@ class NotificationService {
   /// Clear all notifications across local and cloud Firestore storage permanently.
   static Future<void> clearAllNotifications({List<String>? additionalIds}) async {
     try {
+      inAppNotificationCountNotifier.value = 0;
       final now = DateTime.now();
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString('last_notifications_cleared_at', now.toIso8601String());
@@ -2841,6 +2993,7 @@ class NotificationService {
           debugPrint('NOTIF: Error deleting waves batch: $e');
         }
       }
+      inAppNotificationCountNotifier.value = 0;
     } catch (e) {
       debugPrint('NOTIF: Error in clearAllNotifications: $e');
     }

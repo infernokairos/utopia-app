@@ -346,7 +346,7 @@ class _EventChatScreenState extends State<EventChatScreen> {
                         stream: EventService.instance.streamChat(widget.event.id!),
                         builder: (context, snapshot) {
                           if (snapshot.connectionState == ConnectionState.waiting && !snapshot.hasData) {
-                            return const Center(child: M3ExpressiveShapeLoader(size: 48));
+                            return const Center(child: M3ExpressiveShapeLoader(size: 64));
                           }
 
                           final messages = snapshot.data ?? [];

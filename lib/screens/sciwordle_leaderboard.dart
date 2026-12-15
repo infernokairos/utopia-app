@@ -122,7 +122,7 @@ class _SciwordleLeaderboardScreenState
         centerTitle: true,
       ),
       body: _loading
-          ? const Center(child: M3ExpressiveShapeLoader(size: 48))
+          ? const Center(child: M3ExpressiveShapeLoader(size: 64))
           : _error != null
               ? _buildErrorView()
               : _entries.isEmpty

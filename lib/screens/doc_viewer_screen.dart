@@ -262,7 +262,7 @@ class _DocViewerScreenState extends State<DocViewerScreen> {
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         M3ExpressiveShapeLoader(
-                          size: 48,
+                          size: 64,
                           color: U.primary,
                         ),
                         const SizedBox(height: 16),

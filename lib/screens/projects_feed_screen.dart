@@ -195,7 +195,7 @@ class _ProjectsFeedScreenState extends State<ProjectsFeedScreen> {
                     if (snapshot.connectionState == ConnectionState.waiting) {
                       return Center(
                         child: M3ExpressiveShapeLoader(
-                          size: 48,
+                          size: 64,
                           color: U.primary,
                         ),
                       );

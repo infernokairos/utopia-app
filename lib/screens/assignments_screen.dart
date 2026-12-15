@@ -685,7 +685,7 @@ class _AssignmentsScreenState extends State<AssignmentsScreen> with SingleTicker
                     child: isSaving
                         ? const Center(
                             child: M3ExpressiveShapeLoader(
-                              size: 24,
+                              size: 34,
                               showContainer: false,
                             ),
                           )
@@ -985,7 +985,7 @@ class _AssignmentsScreenState extends State<AssignmentsScreen> with SingleTicker
       ),
       body: SafeArea(
         child: _isLoading
-            ? const Center(child: M3ExpressiveShapeLoader(size: 48))
+            ? const Center(child: M3ExpressiveShapeLoader(size: 64))
             : (_rollNumber.isEmpty && !_isSuperUserOverride)
                 ? _buildLoginCard()
                 : Column(

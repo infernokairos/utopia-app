@@ -9,7 +9,13 @@ import 'package:shared_preferences/shared_preferences.dart';
 class AttendanceCacheService {
   static final _firestore = FirebaseFirestore.instance;
 
-  static String? get _uid => FirebaseAuth.instance.currentUser?.uid;
+  static String? get _uid {
+    try {
+      return FirebaseAuth.instance.currentUser?.uid;
+    } catch (_) {
+      return null;
+    }
+  }
 
   static String _localKey(String roll) =>
       'attendance_cache_local_${roll.trim().toUpperCase()}';

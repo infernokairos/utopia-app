@@ -1318,7 +1318,7 @@ class _RocketsScreenState extends State<RocketsScreen> {
                 child: _isLoadingList
                     ? Center(
                         child: M3ExpressiveShapeLoader(
-                          size: 48,
+                          size: 64,
                           color: U.primary,
                         ),
                       )
@@ -2582,7 +2582,7 @@ class _EmbeddedPlayerScreenState extends State<EmbeddedPlayerScreen> {
                    ),
                    const SizedBox(height: 32),
                    M3ExpressiveShapeLoader(
-                     size: 52,
+                     size: 68,
                      color: stageTheme.wStrongColor,
                      showContainer: false,
                    ),

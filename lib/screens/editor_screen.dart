@@ -1503,7 +1503,7 @@ class _QABlockBodyState extends State<_QABlockBody> {
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       M3ExpressiveShapeLoader(
-                        size: 14,
+                        size: 18,
                         showContainer: false,
                         color: U.primary,
                       ),

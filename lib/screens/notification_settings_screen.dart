@@ -170,7 +170,7 @@ class _NotificationSettingsScreenState extends State<NotificationSettingsScreen>
       backgroundColor: cs.surfaceContainerLowest,
       body: SafeArea(
         child: _isLoading
-            ? const Center(child: M3ExpressiveShapeLoader(size: 44))
+            ? const Center(child: M3ExpressiveShapeLoader(size: 64))
             : ListView(
                 physics: const BouncingScrollPhysics(),
                 padding: EdgeInsets.fromLTRB(

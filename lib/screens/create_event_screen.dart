@@ -431,7 +431,7 @@ class _CreateEventScreenState extends State<CreateEventScreen> {
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  M3ExpressiveShapeLoader(size: 48, color: U.primary),
+                  M3ExpressiveShapeLoader(size: 64, color: U.primary),
                   const SizedBox(height: 16),
                   Text('Publishing event...', style: GoogleFonts.outfit(color: U.sub, fontSize: 16)),
                 ],

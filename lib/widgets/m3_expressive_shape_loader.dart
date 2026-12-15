@@ -18,7 +18,7 @@ class M3ExpressiveShapeLoader extends StatefulWidget {
 
   const M3ExpressiveShapeLoader({
     super.key,
-    this.size = 48,
+    this.size = 64,
     this.color,
     this.containerColor,
     this.showContainer = true,
@@ -61,7 +61,7 @@ class _M3ExpressiveShapeLoaderState extends State<M3ExpressiveShapeLoader>
     final cs = Theme.of(context).colorScheme;
     final fg = widget.color ?? cs.primary;
     final bg = widget.containerColor ?? cs.primaryContainer.withValues(alpha: 0.72);
-    final shapeSize = widget.showContainer ? widget.size * 0.62 : widget.size;
+    final shapeSize = widget.showContainer ? widget.size * 0.76 : widget.size;
 
     final indicator = SizedBox(
       width: widget.size,
@@ -206,7 +206,7 @@ class M3ExpressiveWavyProgress extends StatefulWidget {
   const M3ExpressiveWavyProgress({
     super.key,
     this.progress,
-    this.height = 10,
+    this.height = 12,
     this.color,
     this.trackColor,
   });
@@ -277,7 +277,7 @@ class _WavyProgressPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     final midY = size.height / 2;
-    final strokeWidth = (size.height * 0.36).clamp(2.5, 4.5);
+    final strokeWidth = (size.height * 0.36).clamp(3.0, 5.0);
     final leftEdge = strokeWidth / 2;
     final rightEdge = size.width - strokeWidth / 2;
     if (rightEdge <= leftEdge) return;

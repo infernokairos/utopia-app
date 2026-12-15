@@ -205,7 +205,7 @@ class _CampusChatReportsScreenState extends State<CampusChatReportsScreen> {
                           !snap.hasData) {
                         return Center(
                           child: M3ExpressiveShapeLoader(
-                            size: 48,
+                            size: 64,
                             color: cs.primary,
                           ),
                         );

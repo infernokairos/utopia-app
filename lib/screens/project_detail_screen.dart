@@ -131,7 +131,7 @@ class _ProjectDetailScreenState extends State<ProjectDetailScreen> with SingleTi
             appBar: AppBar(backgroundColor: U.bg),
             body: Center(
               child: snapshot.connectionState == ConnectionState.waiting
-                  ? M3ExpressiveShapeLoader(size: 48, color: U.primary)
+                  ? M3ExpressiveShapeLoader(size: 64, color: U.primary)
                   : Text(
                       'Project not found or deleted.',
                       style: GoogleFonts.robotoFlex(color: U.sub, fontSize: 14),
@@ -205,7 +205,7 @@ class _ProjectDetailScreenState extends State<ProjectDetailScreen> with SingleTi
                               fit: BoxFit.cover,
                               placeholder: (context, url) => Center(
                                 child: M3ExpressiveShapeLoader(
-                                  size: 36,
+                                  size: 48,
                                   showContainer: false,
                                   color: U.primary,
                                 ),

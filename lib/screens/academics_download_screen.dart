@@ -10,6 +10,7 @@ import 'package:open_filex/open_filex.dart';
 import '../models/academic_resource_model.dart';
 import '../services/academics_offline_service.dart';
 import '../services/academics_service.dart';
+import '../services/device_download_service.dart';
 import '../theme/m3_expressive_theme.dart';
 import '../widgets/academics_widgets.dart';
 import '../widgets/app_motion.dart';
@@ -250,6 +251,52 @@ class _AcademicsDownloadScreenState extends State<AcademicsDownloadScreen> {
       _statusMessage = 'Cancelling...';
     });
     _activeCancelToken?.cancel('Cancelled by user');
+  }
+
+  Future<void> _saveItemToDeviceDownloads(AcademicResource item) async {
+    if (!item.hasAttachmentFile) return;
+    final targetName = item.fileName?.trim().isNotEmpty == true
+        ? item.fileName!.trim()
+        : '${item.title.trim()}.${item.resolvedExtension.toLowerCase()}';
+    final hasLocal = !kIsWeb &&
+        item.localFilePath != null &&
+        item.localFilePath!.isNotEmpty &&
+        File(item.localFilePath!).existsSync();
+
+    setState(() {
+      _failedIds.remove(item.id);
+      _itemProgress[item.id] = 0.05;
+    });
+    try {
+      final res = await DeviceDownloadService.instance.downloadToUtopiaDownloads(
+        url: item.fileUrl!,
+        fileName: targetName,
+        localCachedPath: hasLocal ? item.localFilePath : null,
+        onProgress: (p) {
+          if (mounted) setState(() => _itemProgress[item.id] = p);
+        },
+      );
+      if (!mounted) return;
+      setState(() => _itemProgress.remove(item.id));
+      showUtopiaSnackBar(
+        context,
+        message: res.isWebDownload
+            ? 'Downloading "${res.fileName}"...'
+            : 'Saved to ${res.displayPath}',
+        tone: UtopiaSnackBarTone.success,
+      );
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _itemProgress.remove(item.id);
+        _failedIds.add(item.id);
+      });
+      showUtopiaSnackBar(
+        context,
+        message: 'Download failed: $e',
+        tone: UtopiaSnackBarTone.error,
+      );
+    }
   }
 
   Future<void> _downloadSingle(AcademicResource item) async {
@@ -638,7 +685,7 @@ class _AcademicsDownloadScreenState extends State<AcademicsDownloadScreen> {
                   child: _loading
                       ? const Center(
                           child: M3ExpressiveShapeLoader(
-                            size: 56,
+                            size: 64,
                             label: 'Checking local files...',
                           ),
                         )
@@ -768,7 +815,7 @@ class _AcademicsDownloadScreenState extends State<AcademicsDownloadScreen> {
                                                 const SizedBox(height: 6),
                                                 M3ExpressiveWavyProgress(
                                                   progress: progress,
-                                                  height: 6,
+                                                  height: 8,
                                                 ),
                                               ],
                                             ],
@@ -784,10 +831,32 @@ class _AcademicsDownloadScreenState extends State<AcademicsDownloadScreen> {
                                           Row(
                                             mainAxisSize: MainAxisSize.min,
                                             children: [
+                                              if (item.hasAttachmentFile)
+                                                IconButton(
+                                                  onPressed: () =>
+                                                      _saveItemToDeviceDownloads(
+                                                          item),
+                                                  tooltip: kIsWeb
+                                                      ? 'Download file'
+                                                      : 'Save to /Downloads/Utopia',
+                                                  visualDensity:
+                                                      VisualDensity.compact,
+                                                  constraints:
+                                                      const BoxConstraints(
+                                                    minWidth: 32,
+                                                    minHeight: 32,
+                                                  ),
+                                                  padding: EdgeInsets.zero,
+                                                  icon: Icon(
+                                                    Icons.save_alt_rounded,
+                                                    size: 18,
+                                                    color: cs.primary,
+                                                  ),
+                                                ),
                                               Icon(
                                                 Icons.check_circle_rounded,
                                                 color: cs.primary,
-                                                size: 20,
+                                                size: 19,
                                               ),
                                               IconButton(
                                                 onPressed: () =>
@@ -795,6 +864,12 @@ class _AcademicsDownloadScreenState extends State<AcademicsDownloadScreen> {
                                                 tooltip: 'Remove local copy',
                                                 visualDensity:
                                                     VisualDensity.compact,
+                                                constraints:
+                                                    const BoxConstraints(
+                                                  minWidth: 32,
+                                                  minHeight: 32,
+                                                ),
+                                                padding: EdgeInsets.zero,
                                                 icon: Icon(
                                                   Icons.close_rounded,
                                                   size: 18,
@@ -804,20 +879,55 @@ class _AcademicsDownloadScreenState extends State<AcademicsDownloadScreen> {
                                             ],
                                           )
                                         else if (!widget.isOfflineMode)
-                                          IconButton(
-                                            onPressed: () =>
-                                                _downloadSingle(item),
-                                            tooltip: isFailed
-                                                ? 'Retry download'
-                                                : 'Download locally',
-                                            icon: Icon(
-                                              isFailed
-                                                  ? Icons.refresh_rounded
-                                                  : Icons.download_rounded,
-                                              color: isFailed
-                                                  ? cs.error
-                                                  : cs.primary,
-                                            ),
+                                          Row(
+                                            mainAxisSize: MainAxisSize.min,
+                                            children: [
+                                              if (item.hasAttachmentFile)
+                                                IconButton(
+                                                  onPressed: () =>
+                                                      _saveItemToDeviceDownloads(
+                                                          item),
+                                                  tooltip: kIsWeb
+                                                      ? 'Download file'
+                                                      : 'Save to /Downloads/Utopia',
+                                                  visualDensity:
+                                                      VisualDensity.compact,
+                                                  constraints:
+                                                      const BoxConstraints(
+                                                    minWidth: 32,
+                                                    minHeight: 32,
+                                                  ),
+                                                  padding: EdgeInsets.zero,
+                                                  icon: Icon(
+                                                    Icons.save_alt_rounded,
+                                                    size: 18,
+                                                    color: cs.onSurfaceVariant,
+                                                  ),
+                                                ),
+                                              IconButton(
+                                                onPressed: () =>
+                                                    _downloadSingle(item),
+                                                visualDensity:
+                                                    VisualDensity.compact,
+                                                constraints:
+                                                    const BoxConstraints(
+                                                  minWidth: 32,
+                                                  minHeight: 32,
+                                                ),
+                                                padding: EdgeInsets.zero,
+                                                tooltip: isFailed
+                                                    ? 'Retry download'
+                                                    : 'Save offline',
+                                                icon: Icon(
+                                                  isFailed
+                                                      ? Icons.refresh_rounded
+                                                      : Icons.download_rounded,
+                                                  color: isFailed
+                                                      ? cs.error
+                                                      : cs.primary,
+                                                ),
+                                              ),
+                                            ],
                                           ),
                                       ],
                                     ),

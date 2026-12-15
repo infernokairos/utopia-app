@@ -1,5 +1,8 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:math' as math;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_animate/flutter_animate.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:firebase_auth/firebase_auth.dart';
@@ -7,22 +10,24 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../main.dart';
-import '../models/event_model.dart';
 import '../models/university_model.dart';
 import '../services/attendance_cache_service.dart';
-import '../services/event_service.dart';
+import '../services/attendance_history_service.dart';
+import '../services/cache_service.dart';
 import '../services/focus_supabase_service.dart';
 import '../services/notification_service.dart';
 import '../services/secure_storage_service.dart';
 import '../services/uni_chat_service.dart';
 import '../widgets/app_motion.dart';
 import '../widgets/desktop_shell_scope.dart';
+import '../widgets/home_attendance_cards.dart';
 import '../widgets/utopia_snackbar.dart';
-import 'academics_screen.dart';
 import 'attendance_screen.dart';
 import 'event_notifications_screen.dart';
 import 'friends_screen.dart';
 import 'projects_feed_screen.dart';
+import 'saved_files_screen.dart';
+import 'timetable_screen.dart';
 import 'uni_chat_screen.dart';
 import 'university_selection_screen.dart';
 
@@ -42,14 +47,35 @@ class FocusScreen extends StatefulWidget {
   State<FocusScreen> createState() => _FocusScreenState();
 }
 
-class _FocusScreenState extends State<FocusScreen> {
-  final _service = FocusSupabaseService();
+class _FocusScreenState extends State<FocusScreen>
+    with TickerProviderStateMixin {
+  final GlobalKey _homeStackKey = GlobalKey();
   double? _attendancePct;
   bool _isAttendanceConnected = false;
   DateTime? _lastAttendanceFetched;
+  int _totalAttended = 0;
+  int _totalClasses = 0;
+  double _attendanceTarget = 0.75;
+  List<HomeSubjectSummary> _subjectSummaries = const [];
+  bool _hasPreviousDelta = false;
+  double _overallDelta = 0.0;
+  int _attendedDelta = 0;
+  int _heldDelta = 0;
+  String? _topMoverSubject;
+  double? _topMoverDelta;
+  List<double> _trendPoints = const [];
   String _universityId = U.cachedUniversityId;
   String _universityName = U.cachedUniversityName;
-  int _notificationCount = 0;
+
+  late final AnimationController _rippleController;
+  late final AnimationController _pulseController;
+  Offset _rippleOrigin = const Offset(72, 64);
+  Color _rippleColor = Colors.transparent;
+  bool _rippleIsDark = true;
+  AppTheme? _activeThemeBadge;
+  Timer? _badgeHideTimer;
+  Timer? _firestoreThemeSyncTimer;
+  String? _pendingFirestoreThemeKey;
 
   bool get _hasSelectedUniversity =>
       _universityId.trim().isNotEmpty || _universityName.trim().isNotEmpty;
@@ -57,15 +83,176 @@ class _FocusScreenState extends State<FocusScreen> {
   @override
   void initState() {
     super.initState();
+    final preloaded = HomeAttendancePrefs.cachedSnapshot;
+    if (preloaded != null) {
+      _attendancePct = preloaded.overallPercentage;
+      _isAttendanceConnected = preloaded.isConnected;
+      _lastAttendanceFetched = preloaded.lastFetched;
+      _totalAttended = preloaded.totalAttended;
+      _totalClasses = preloaded.totalClasses;
+      _attendanceTarget = preloaded.targetRatio;
+    }
+    _rippleController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 520),
+    );
+    _pulseController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 260),
+    );
     U.universityNotifier.addListener(_onUniversityChanged);
+    HomeAttendancePrefs.variantNotifier.addListener(_onAttendancePrefsChanged);
+    HomeAttendancePrefs.colorByPercentageNotifier.addListener(
+      _onAttendancePrefsChanged,
+    );
+    unawaited(_loadStats());
     _loadData();
     _loadNotificationCount();
   }
 
   @override
   void dispose() {
+    _badgeHideTimer?.cancel();
+    if (_firestoreThemeSyncTimer?.isActive ?? false) {
+      _firestoreThemeSyncTimer?.cancel();
+      final pending = _pendingFirestoreThemeKey;
+      if (pending != null) {
+        unawaited(_persistThemeToFirestore(pending));
+      }
+    }
+    _rippleController.dispose();
+    _pulseController.dispose();
     U.universityNotifier.removeListener(_onUniversityChanged);
+    HomeAttendancePrefs.variantNotifier.removeListener(
+      _onAttendancePrefsChanged,
+    );
+    HomeAttendancePrefs.colorByPercentageNotifier.removeListener(
+      _onAttendancePrefsChanged,
+    );
     super.dispose();
+  }
+
+  void _onAttendancePrefsChanged() {
+    if (!mounted) return;
+    setState(() {});
+  }
+
+  Offset _measureTitleCenter() {
+    final titleCtx = FocusScreen.titleKey.currentContext;
+    final stackCtx = _homeStackKey.currentContext;
+    if (titleCtx != null && stackCtx != null) {
+      final titleBox = titleCtx.findRenderObject() as RenderBox?;
+      final stackBox = stackCtx.findRenderObject() as RenderBox?;
+      if (titleBox != null &&
+          stackBox != null &&
+          titleBox.hasSize &&
+          stackBox.hasSize) {
+        final globalCenter = titleBox.localToGlobal(
+          Offset(titleBox.size.width * 0.85, titleBox.size.height * 0.5),
+        );
+        return stackBox.globalToLocal(globalCenter);
+      }
+    }
+    return const Offset(72, 64);
+  }
+
+  Future<void> _persistThemeToFirestore(String themeKey) async {
+    try {
+      final user = FirebaseAuth.instance.currentUser;
+      if (user == null) return;
+      await FirebaseFirestore.instance.collection('users').doc(user.uid).set({
+        'themeAccent': themeKey,
+      }, SetOptions(merge: true));
+    } catch (_) {}
+  }
+
+  void _cycleThemeOnDoubleTap() {
+    HapticFeedback.lightImpact();
+    final origin = _measureTitleCenter();
+    final next = U.cycleNextTheme();
+
+    setState(() {
+      _rippleOrigin = origin;
+      _rippleColor = next.primary;
+      _rippleIsDark = next.isDark;
+      _activeThemeBadge = next;
+    });
+
+    _pulseController.forward(from: 0.0);
+    _rippleController.forward(from: 0.0);
+
+    _badgeHideTimer?.cancel();
+    _badgeHideTimer = Timer(const Duration(milliseconds: 1500), () {
+      if (mounted) {
+        setState(() => _activeThemeBadge = null);
+      }
+    });
+
+    unawaited(() async {
+      try {
+        await CacheService().saveAppSetting('theme_accent', next.key);
+      } catch (_) {}
+    }());
+
+    _pendingFirestoreThemeKey = next.key;
+    _firestoreThemeSyncTimer?.cancel();
+    _firestoreThemeSyncTimer = Timer(const Duration(milliseconds: 900), () {
+      final keyToSave = _pendingFirestoreThemeKey;
+      _pendingFirestoreThemeKey = null;
+      if (keyToSave != null) {
+        unawaited(_persistThemeToFirestore(keyToSave));
+      }
+    });
+  }
+
+  Widget _buildInteractiveTitle(
+    ColorScheme colorScheme, {
+    required double fontSize,
+  }) {
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onDoubleTap: _cycleThemeOnDoubleTap,
+      child: AnimatedBuilder(
+        animation: _pulseController,
+        builder: (context, child) {
+          final t = _pulseController.value;
+          final scale = t == 0.0 ? 1.0 : 1.0 - (0.06 * math.sin(t * math.pi));
+          return Transform.scale(
+            scale: scale,
+            alignment: Alignment.centerLeft,
+            child: child,
+          );
+        },
+        child: ValueListenableBuilder<bool>(
+          valueListenable: FocusScreen.hideTitleForHandoff,
+          builder: (context, hideTitle, child) {
+            return Opacity(
+              opacity: hideTitle ? 0.0 : 1.0,
+              child: child,
+            );
+          },
+          child: Text.rich(
+            key: FocusScreen.titleKey,
+            TextSpan(
+              text: 'utopia',
+              style: GoogleFonts.inter(
+                fontSize: fontSize,
+                fontWeight: FontWeight.w700,
+                letterSpacing: -1.2,
+                color: colorScheme.onSurface,
+              ),
+              children: [
+                TextSpan(
+                  text: '.',
+                  style: TextStyle(color: colorScheme.primary),
+                ),
+              ],
+            ),
+            maxLines: 1,
+          ),
+        ),
+      ),
+    );
   }
 
   void _onUniversityChanged() {
@@ -77,113 +264,7 @@ class _FocusScreenState extends State<FocusScreen> {
   }
 
   Future<void> _loadNotificationCount() async {
-    try {
-      final uid = FirebaseAuth.instance.currentUser?.uid ?? '';
-      final dismissedIds =
-          await NotificationService.getDismissedNotificationIds();
-      final lastClearedAt =
-          await NotificationService.getLastNotificationsClearedAt();
-
-      int socialCount = 0;
-      if (uid.isNotEmpty) {
-        try {
-          final pendingReqs = await FirebaseFirestore.instance
-              .collection('follows')
-              .where('followingId', isEqualTo: uid)
-              .where('status', isEqualTo: 'pending')
-              .get();
-          final unseenWaves = await FirebaseFirestore.instance
-              .collection('waves')
-              .where('receiverId', isEqualTo: uid)
-              .limit(10)
-              .get();
-          final unreadNotifs = await FirebaseFirestore.instance
-              .collection('notifications')
-              .where('recipientId', isEqualTo: uid)
-              .limit(10)
-              .get();
-
-          final validReqs = pendingReqs.docs
-              .where(
-                (d) => !NotificationService.isNotificationDismissed(
-                  d.id,
-                  dismissedIds: dismissedIds,
-                  lastClearedAt: lastClearedAt,
-                ),
-              )
-              .length;
-
-          final validWaves = unseenWaves.docs.where((d) {
-            final createdAt = (d.data()['createdAt'] as Timestamp?)?.toDate();
-            return !NotificationService.isNotificationDismissed(
-              d.id,
-              dismissedIds: dismissedIds,
-              lastClearedAt: lastClearedAt,
-              createdAt: createdAt,
-            );
-          }).length;
-
-          final validNotifs = unreadNotifs.docs.where((d) {
-            final createdAt = (d.data()['createdAt'] as Timestamp?)?.toDate();
-            return !NotificationService.isNotificationDismissed(
-              d.id,
-              dismissedIds: dismissedIds,
-              lastClearedAt: lastClearedAt,
-              createdAt: createdAt,
-            );
-          }).length;
-
-          socialCount = validReqs + validWaves + validNotifs;
-        } catch (_) {}
-      }
-
-      final results = await Future.wait([
-        EventService.instance.getEndingSoonEvents(limit: 5),
-        EventService.instance.getUpcomingEvents(limit: 5),
-        EventService.instance.getMyCertificates(),
-      ]);
-
-      final endingSoon = (results[0] as List<EventModel>)
-          .where(
-            (e) => !NotificationService.isNotificationDismissed(
-              e.id,
-              dismissedIds: dismissedIds,
-              lastClearedAt: lastClearedAt,
-              createdAt: e.createdAt ?? e.date,
-            ),
-          )
-          .toList();
-      final newEvents = (results[1] as List<EventModel>)
-          .where(
-            (e) => !NotificationService.isNotificationDismissed(
-              e.id,
-              dismissedIds: dismissedIds,
-              lastClearedAt: lastClearedAt,
-              createdAt: e.createdAt ?? e.date,
-            ),
-          )
-          .toList();
-      final certificates = (results[2] as List<EventCertificate>)
-          .where(
-            (c) => !NotificationService.isNotificationDismissed(
-              c.id,
-              dismissedIds: dismissedIds,
-              lastClearedAt: lastClearedAt,
-              createdAt: c.issuedAt,
-            ),
-          )
-          .toList();
-
-      if (mounted) {
-        setState(() {
-          _notificationCount =
-              socialCount +
-              endingSoon.length +
-              newEvents.length +
-              certificates.length;
-        });
-      }
-    } catch (_) {}
+    await NotificationService.refreshInAppNotificationCount();
   }
 
   Future<void> _loadData() async {
@@ -213,9 +294,9 @@ class _FocusScreenState extends State<FocusScreen> {
         }
         if (mounted) setState(() {});
       }
-      await _service.initialize();
-      _service.syncDownAllData().then((_) => _loadStats());
-      _loadStats();
+      final service = FocusSupabaseService();
+      await service.initialize();
+      service.syncDownAllData().then((_) => _loadStats());
     } catch (_) {}
   }
 
@@ -224,20 +305,38 @@ class _FocusScreenState extends State<FocusScreen> {
       double? attendancePct;
       bool isConnected = false;
       DateTime? lastFetched;
+      int totalAttended = 0;
+      int totalClasses = 0;
+      double attendanceTarget = 0.75;
+      List<HomeSubjectSummary> subjectSummaries = const [];
+      bool hasPreviousDelta = false;
+      double overallDelta = 0.0;
+      int attendedDelta = 0;
+      int heldDelta = 0;
+      String? topMoverSubject;
+      double? topMoverDelta;
+      List<double> trendPoints = const [];
+
+      await HomeAttendancePrefs.load(force: true);
+      final prefs = await SharedPreferences.getInstance();
+      final savedTarget = prefs.getDouble('attendance_target');
+      if (savedTarget != null &&
+          (savedTarget == 0.65 || savedTarget == 0.75)) {
+        attendanceTarget = savedTarget;
+      }
+
       try {
         final credentials = await SecureStorageService.getCredentials();
         if (credentials != null) {
           isConnected = true;
           final roll = credentials['rollNumber'];
           if (roll != null) {
+            Map<String, dynamic>? sourceData;
             final cachedAttendance = await AttendanceCacheService.load(roll);
             if (cachedAttendance != null) {
-              attendancePct =
-                  (cachedAttendance.data['overallPercentage'] as num?)
-                      ?.toDouble();
+              sourceData = cachedAttendance.data;
               lastFetched = cachedAttendance.cachedAt;
             } else {
-              final prefs = await SharedPreferences.getInstance();
               final currJson = prefs.getString(
                 'attendance_history_curr_${roll.trim().toUpperCase()}',
               );
@@ -248,10 +347,90 @@ class _FocusScreenState extends State<FocusScreen> {
                   if (tsStr != null) {
                     lastFetched = DateTime.tryParse(tsStr);
                   }
-                  attendancePct ??=
-                      (currMap['overallPercentage'] as num?)?.toDouble();
+                  sourceData = currMap;
                 } catch (_) {}
               }
+            }
+
+            if (sourceData != null) {
+              attendancePct =
+                  (sourceData['overallPercentage'] as num?)?.toDouble();
+              totalAttended =
+                  (sourceData['totalAttended'] as num?)?.toInt() ?? 0;
+              totalClasses =
+                  (sourceData['totalClasses'] as num?)?.toInt() ?? 0;
+              final rawSubjects = sourceData['subjects'] as List<dynamic>? ?? const [];
+              final parsed = <HomeSubjectSummary>[];
+              var sumAttended = 0;
+              var sumTotal = 0;
+              for (final item in rawSubjects) {
+                if (item is! Map) continue;
+                final map = Map<String, dynamic>.from(item);
+                final name = (map['subject'] ?? 'Subject').toString().trim();
+                final attended =
+                    (map['attendedClasses'] as num?)?.toInt() ??
+                    (map['attended'] as num?)?.toInt() ??
+                    0;
+                final total =
+                    (map['totalClasses'] as num?)?.toInt() ??
+                    (map['held'] as num?)?.toInt() ??
+                    0;
+                final pct =
+                    (map['percentage'] as num?)?.toDouble() ??
+                    (total > 0 ? (attended / total) * 100 : 0.0);
+                sumAttended += attended;
+                sumTotal += total;
+                parsed.add(
+                  HomeSubjectSummary(
+                    name: name.isEmpty ? 'Subject' : name,
+                    attended: attended,
+                    total: total,
+                    percentage: pct,
+                  ),
+                );
+              }
+              if (totalClasses <= 0 && sumTotal > 0) {
+                totalClasses = sumTotal;
+                totalAttended = sumAttended;
+              }
+              subjectSummaries = parsed;
+
+              try {
+                final comparison = await AttendanceHistoryService.getComparison(
+                  roll,
+                  sourceData,
+                );
+                hasPreviousDelta = comparison.hasPrevious;
+                overallDelta = comparison.overallDelta;
+                attendedDelta = comparison.attendedDelta;
+                heldDelta = comparison.heldDelta;
+                if (comparison.subjectDeltas.isNotEmpty) {
+                  final changed = comparison.subjectDeltas
+                      .where((s) => s.deltaPercentage.abs() >= 0.05)
+                      .toList()
+                    ..sort(
+                      (a, b) => b.deltaPercentage.abs().compareTo(
+                        a.deltaPercentage.abs(),
+                      ),
+                    );
+                  if (changed.isNotEmpty) {
+                    topMoverSubject = changed.first.subjectName;
+                    topMoverDelta = changed.first.deltaPercentage;
+                  }
+                }
+                final dailyPoints =
+                    await AttendanceHistoryService.getTodayDailyPoints(roll);
+                if (dailyPoints.length >= 2) {
+                  trendPoints = dailyPoints
+                      .map((p) => p.overallPercentage)
+                      .toList();
+                } else if (comparison.hasPrevious) {
+                  trendPoints = [
+                    comparison.previousOverall,
+                    comparison.currentOverall,
+                  ];
+                }
+              } catch (_) {}
             }
           }
         }
@@ -264,41 +443,42 @@ class _FocusScreenState extends State<FocusScreen> {
           _attendancePct = attendancePct;
           _isAttendanceConnected = isConnected;
           _lastAttendanceFetched = lastFetched;
+          _totalAttended = totalAttended;
+          _totalClasses = totalClasses;
+          _attendanceTarget = attendanceTarget;
+          _subjectSummaries = subjectSummaries;
+          _hasPreviousDelta = hasPreviousDelta;
+          _overallDelta = overallDelta;
+          _attendedDelta = attendedDelta;
+          _heldDelta = heldDelta;
+          _topMoverSubject = topMoverSubject;
+          _topMoverDelta = topMoverDelta;
+          _trendPoints = trendPoints;
         });
+        unawaited(HomeAttendancePrefs.saveSnapshot(_attendanceSnapshot));
       }
     } catch (_) {}
   }
 
-  String _formatDate(DateTime date) {
-    const months = [
-      'Jan',
-      'Feb',
-      'Mar',
-      'Apr',
-      'May',
-      'Jun',
-      'Jul',
-      'Aug',
-      'Sep',
-      'Oct',
-      'Nov',
-      'Dec',
-    ];
-    return '${date.day} ${months[date.month - 1]}';
-  }
-
-  String get _attendanceSubtitle {
-    if (!_hasSelectedUniversity) {
-      return 'Select university';
-    }
-    if (!_isAttendanceConnected) {
-      return 'Connect portal';
-    }
-    if (_lastAttendanceFetched != null) {
-      return 'Synced ${_formatDate(_lastAttendanceFetched!)}';
-    }
-    return 'Portal connected';
-  }
+  HomeAttendanceSnapshot get _attendanceSnapshot => HomeAttendanceSnapshot(
+    hasSelectedUniversity:
+        _hasSelectedUniversity ||
+        (_isAttendanceConnected && _attendancePct != null),
+    isConnected: _isAttendanceConnected,
+    overallPercentage: _attendancePct,
+    totalAttended: _totalAttended,
+    totalClasses: _totalClasses,
+    targetRatio: _attendanceTarget,
+    lastFetched: _lastAttendanceFetched,
+    subjects: _subjectSummaries,
+    hasPreviousDelta: _hasPreviousDelta,
+    overallDelta: _overallDelta,
+    attendedDelta: _attendedDelta,
+    heldDelta: _heldDelta,
+    topMoverSubject: _topMoverSubject,
+    topMoverDelta: _topMoverDelta,
+    trendPoints: _trendPoints,
+  );
 
   Future<void> _openAttendance() async {
     if (!_hasSelectedUniversity) {
@@ -346,195 +526,228 @@ class _FocusScreenState extends State<FocusScreen> {
     final hasSelectedUniversity = _hasSelectedUniversity;
     final isAditya = U.isAdityaCollege(_universityId, _universityName);
     final showAttendanceCard = !hasSelectedUniversity || isAditya;
-    final hasAttendancePct =
-        hasSelectedUniversity &&
-        _isAttendanceConnected &&
-        _attendancePct != null &&
-        _attendancePct! > 0;
-
     final isDesktop = isDesktopLayout(context);
-    if (isDesktop) {
-      return _buildDesktopHome(
-        context: context,
-        colorScheme: colorScheme,
-        showAttendanceCard: showAttendanceCard,
-        hasAttendancePct: hasAttendancePct,
-      );
-    }
-
-    return Scaffold(
-      backgroundColor: colorScheme.surfaceContainerLowest,
-      body: SafeArea(
-        bottom: false,
-        child: Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 620),
-            child: ListView(
-              physics: const BouncingScrollPhysics(),
-              padding: const EdgeInsets.fromLTRB(24, 32, 24, 32),
-              children: [
-                // ── Header (exact Interceptor HubScreen style) ──
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  crossAxisAlignment: CrossAxisAlignment.center,
-                  children: [
-                    Expanded(
-                      child: Align(
-                        alignment: Alignment.centerLeft,
-                        child: ValueListenableBuilder<bool>(
-                          valueListenable: FocusScreen.hideTitleForHandoff,
-                          builder: (context, hideTitle, child) {
-                            return Opacity(
-                              opacity: hideTitle ? 0.0 : 1.0,
-                              child: child,
-                            );
-                          },
-                          child: Text.rich(
-                            key: FocusScreen.titleKey,
-                            TextSpan(
-                              text: 'utopia',
-                              style: GoogleFonts.inter(
+    final homeContent = isDesktop
+        ? _buildDesktopHome(
+            context: context,
+            colorScheme: colorScheme,
+            showAttendanceCard: showAttendanceCard,
+          )
+        : Scaffold(
+            backgroundColor: colorScheme.surfaceContainerLowest,
+            body: SafeArea(
+              bottom: false,
+              child: Center(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 620),
+                  child: ListView(
+                    physics: const BouncingScrollPhysics(),
+                    padding: const EdgeInsets.fromLTRB(24, 32, 24, 32),
+                    children: [
+                      // ── Header (exact Interceptor HubScreen style) ──
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        crossAxisAlignment: CrossAxisAlignment.center,
+                        children: [
+                          Expanded(
+                            child: Align(
+                              alignment: Alignment.centerLeft,
+                              child: _buildInteractiveTitle(
+                                colorScheme,
                                 fontSize: 32,
-                                fontWeight: FontWeight.w700,
-                                letterSpacing: -1.2,
-                                color: colorScheme.onSurface,
                               ),
-                              children: [
-                                TextSpan(
-                                  text: '.',
-                                  style: TextStyle(color: colorScheme.primary),
-                                ),
-                              ],
                             ),
-                            maxLines: 1,
+                          ),
+                          const SizedBox(width: 12),
+                          ValueListenableBuilder<int>(
+                            valueListenable:
+                                NotificationService.inAppNotificationCountNotifier,
+                            builder: (context, notificationCount, _) {
+                              return Stack(
+                                clipBehavior: Clip.none,
+                                children: [
+                                  IconButton(
+                                    onPressed: () async {
+                                      await Navigator.push(
+                                        context,
+                                        MaterialPageRoute(
+                                          builder: (_) =>
+                                              const EventNotificationsScreen(),
+                                        ),
+                                      );
+                                      _loadNotificationCount();
+                                    },
+                                    icon: const Icon(
+                                      Icons.notifications_none_rounded,
+                                    ),
+                                    color: colorScheme.onSurfaceVariant,
+                                    iconSize: 24,
+                                    tooltip: 'Notifications',
+                                  ),
+                                  if (notificationCount > 0)
+                                    Positioned(
+                                      top: 8,
+                                      right: 8,
+                                      child: Container(
+                                        width: 8,
+                                        height: 8,
+                                        decoration: BoxDecoration(
+                                          color: colorScheme.primary,
+                                          shape: BoxShape.circle,
+                                        ),
+                                      ),
+                                    ),
+                                ],
+                              );
+                            },
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 32),
+
+                      // ── Primary Card ──
+                      if (showAttendanceCard)
+                        HomeAttendanceCardHost(
+                          variant: HomeAttendancePrefs.variantNotifier.value,
+                          colorByPercentage:
+                              HomeAttendancePrefs.colorByPercentageNotifier.value,
+                          snapshot: _attendanceSnapshot,
+                          onTap: _openAttendance,
+                        )
+                      else
+                        _PrimaryBannerCard(
+                          icon: Icons.rocket_launch_outlined,
+                          title: 'Projects',
+                          subtitle: 'Explore & showcase campus builds',
+                          onTap: () => Navigator.push(
+                            context,
+                            MaterialPageRoute(
+                              builder: (_) => const ProjectsFeedScreen(),
+                            ),
                           ),
                         ),
+                      const SizedBox(height: 36),
+
+                      // ── Section Header (exact Interceptor Collection header style) ──
+                      Text(
+                        'Explore',
+                        style: GoogleFonts.inter(
+                          fontSize: 20,
+                          fontWeight: FontWeight.w700,
+                          letterSpacing: -0.5,
+                          color: colorScheme.onSurface,
+                        ),
                       ),
-                    ),
-                    const SizedBox(width: 12),
-                    Stack(
-                      clipBehavior: Clip.none,
-                      children: [
-                        IconButton(
-                          onPressed: () async {
-                            await Navigator.push(
+                      const SizedBox(height: 14),
+
+                      // ── Squared Cards Grid (exact Interceptor Drive-style cards) ──
+                      GridView.count(
+                        shrinkWrap: true,
+                        physics: const NeverScrollableScrollPhysics(),
+                        crossAxisCount: 2,
+                        crossAxisSpacing: 14,
+                        mainAxisSpacing: 14,
+                        childAspectRatio: 1.0,
+                        children: [
+                          _CampusChatSquaredCard(),
+                          _SquaredHubCard(
+                            title: 'Timetable',
+                            icon: Icons.calendar_view_week_rounded,
+                            onTap: () => Navigator.push(
                               context,
-                              MaterialPageRoute(
-                                builder: (_) =>
-                                    const EventNotificationsScreen(),
-                              ),
-                            );
-                            _loadNotificationCount();
-                          },
-                          icon: const Icon(Icons.notifications_none_rounded),
-                          color: colorScheme.onSurfaceVariant,
-                          iconSize: 24,
-                          tooltip: 'Notifications',
-                        ),
-                        if (_notificationCount > 0)
-                          Positioned(
-                            top: 8,
-                            right: 8,
-                            child: Container(
-                              width: 8,
-                              height: 8,
-                              decoration: BoxDecoration(
-                                color: colorScheme.primary,
-                                shape: BoxShape.circle,
-                              ),
+                              buildForwardRoute(const TimetableScreen()),
                             ),
                           ),
-                      ],
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 32),
-
-                // ── Primary Card (exact Interceptor Moodify card style) ──
-                if (showAttendanceCard)
-                  _PrimaryBannerCard(
-                    icon: Icons.donut_large_rounded,
-                    title: 'Attendance',
-                    subtitle: _attendanceSubtitle,
-                    trailingValue: hasAttendancePct
-                        ? '${_attendancePct!.toStringAsFixed(1)}%'
-                        : null,
-                    onTap: _openAttendance,
-                  )
-                else
-                  _PrimaryBannerCard(
-                    icon: Icons.rocket_launch_outlined,
-                    title: 'Projects',
-                    subtitle: 'Explore & showcase campus builds',
-                    onTap: () => Navigator.push(
-                      context,
-                      MaterialPageRoute(
-                        builder: (_) => const ProjectsFeedScreen(),
-                      ),
-                    ),
-                  ),
-                const SizedBox(height: 36),
-
-                // ── Section Header (exact Interceptor Collection header style) ──
-                Text(
-                  'Explore',
-                  style: GoogleFonts.inter(
-                    fontSize: 20,
-                    fontWeight: FontWeight.w700,
-                    letterSpacing: -0.5,
-                    color: colorScheme.onSurface,
-                  ),
-                ),
-                const SizedBox(height: 14),
-
-                // ── Squared Cards Grid (exact Interceptor Drive-style cards) ──
-                GridView.count(
-                  shrinkWrap: true,
-                  physics: const NeverScrollableScrollPhysics(),
-                  crossAxisCount: 2,
-                  crossAxisSpacing: 14,
-                  mainAxisSpacing: 14,
-                  childAspectRatio: 1.0,
-                  children: [
-                    _CampusChatSquaredCard(),
-                    _SquaredHubCard(
-                      title: 'Academics',
-                      icon: Icons.menu_book_rounded,
-                      onTap: () => Navigator.push(
-                        context,
-                        buildForwardRoute(
-                          AcademicsScreen(universityId: _universityId),
-                        ),
-                      ),
-                    ),
-                    _SquaredHubCard(
-                      title: 'Friends',
-                      icon: Icons.people_outline_rounded,
-                      onTap: () => Navigator.push(
-                        context,
-                        buildForwardRoute(const FriendsScreen()),
-                      ),
-                    ),
-                    if (showAttendanceCard)
-                      _SquaredHubCard(
-                        title: 'Projects',
-                        icon: Icons.rocket_launch_outlined,
-                        onTap: () => Navigator.push(
-                          context,
-                          MaterialPageRoute(
-                            builder: (_) => const ProjectsFeedScreen(),
+                          _SquaredHubCard(
+                            title: 'Saved Files',
+                            icon: Icons.folder_copy_outlined,
+                            onTap: () => Navigator.push(
+                              context,
+                              buildForwardRoute(const SavedFilesScreen()),
+                            ),
                           ),
-                        ),
+                          _SquaredHubCard(
+                            title: 'Friends',
+                            icon: Icons.people_outline_rounded,
+                            onTap: () => Navigator.push(
+                              context,
+                              buildForwardRoute(const FriendsScreen()),
+                            ),
+                          ),
+                          if (showAttendanceCard)
+                            _SquaredHubCard(
+                              title: 'Projects',
+                              icon: Icons.rocket_launch_outlined,
+                              onTap: () => Navigator.push(
+                                context,
+                                MaterialPageRoute(
+                                  builder: (_) => const ProjectsFeedScreen(),
+                                ),
+                              ),
+                            ),
+                        ],
                       ),
-                  ],
+                    ]
+                        .animate(interval: 40.ms)
+                        .fadeIn(duration: 300.ms, curve: Curves.easeOut),
+                  ),
                 ),
-              ]
-                  .animate(interval: 40.ms)
-                  .fadeIn(duration: 300.ms, curve: Curves.easeOut),
+              ),
+            ),
+          );
+
+    return Stack(
+      key: _homeStackKey,
+      children: [
+        homeContent,
+        Positioned.fill(
+          child: IgnorePointer(
+            child: AnimatedBuilder(
+              animation: _rippleController,
+              builder: (context, _) {
+                final progress = _rippleController.value;
+                if (progress <= 0.0 || progress >= 1.0) {
+                  return const SizedBox.shrink();
+                }
+                return CustomPaint(
+                  painter: _ThemeRipplePainter(
+                    progress: progress,
+                    origin: _rippleOrigin,
+                    color: _rippleColor,
+                    isDark: _rippleIsDark,
+                  ),
+                );
+              },
             ),
           ),
         ),
-      ),
+        Positioned(
+          left: 0,
+          right: 0,
+          bottom: 18,
+          child: IgnorePointer(
+            child: SafeArea(
+              top: false,
+              child: Center(
+                child: AnimatedSlide(
+                  offset: _activeThemeBadge != null
+                      ? Offset.zero
+                      : const Offset(0, 0.35),
+                  duration: const Duration(milliseconds: 220),
+                  curve: Curves.easeOutCubic,
+                  child: AnimatedOpacity(
+                    opacity: _activeThemeBadge != null ? 1.0 : 0.0,
+                    duration: const Duration(milliseconds: 200),
+                    child: _activeThemeBadge == null
+                        ? const SizedBox.shrink()
+                        : _ThemeSwitchPill(theme: _activeThemeBadge!),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ],
     );
   }
 
@@ -542,7 +755,6 @@ class _FocusScreenState extends State<FocusScreen> {
     required BuildContext context,
     required ColorScheme colorScheme,
     required bool showAttendanceCard,
-    required bool hasAttendancePct,
   }) {
     final desktopScope = DesktopShellScope.maybeOf(context);
     final screenWidth = MediaQuery.sizeOf(context).width;
@@ -578,35 +790,9 @@ class _FocusScreenState extends State<FocusScreen> {
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              ValueListenableBuilder<bool>(
-                                valueListenable: FocusScreen.hideTitleForHandoff,
-                                builder: (context, hideTitle, child) {
-                                  return Opacity(
-                                    opacity: hideTitle ? 0.0 : 1.0,
-                                    child: child,
-                                  );
-                                },
-                                child: Text.rich(
-                                  key: FocusScreen.titleKey,
-                                  TextSpan(
-                                    text: 'utopia',
-                                    style: GoogleFonts.inter(
-                                      fontSize: 34,
-                                      fontWeight: FontWeight.w700,
-                                      letterSpacing: -1.2,
-                                      color: colorScheme.onSurface,
-                                    ),
-                                    children: [
-                                      TextSpan(
-                                        text: '.',
-                                        style: TextStyle(
-                                          color: colorScheme.primary,
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                  maxLines: 1,
-                                ),
+                              _buildInteractiveTitle(
+                                colorScheme,
+                                fontSize: 34,
                               ),
                               const SizedBox(height: 4),
                               Text(
@@ -654,28 +840,34 @@ class _FocusScreenState extends State<FocusScreen> {
                                 color: colorScheme.surfaceContainer,
                                 borderRadius: BorderRadius.circular(999),
                               ),
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Icon(
-                                    Icons.notifications_none_rounded,
-                                    size: 19,
-                                    color: _notificationCount > 0
-                                        ? colorScheme.primary
-                                        : colorScheme.onSurfaceVariant,
-                                  ),
-                                  const SizedBox(width: 8),
-                                  Text(
-                                    _notificationCount > 0
-                                        ? 'Notifications ($_notificationCount)'
-                                        : 'Notifications',
-                                    style: GoogleFonts.inter(
-                                      fontSize: 13,
-                                      fontWeight: FontWeight.w600,
-                                      color: colorScheme.onSurface,
-                                    ),
-                                  ),
-                                ],
+                              child: ValueListenableBuilder<int>(
+                                valueListenable: NotificationService
+                                    .inAppNotificationCountNotifier,
+                                builder: (context, notificationCount, _) {
+                                  return Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(
+                                        Icons.notifications_none_rounded,
+                                        size: 19,
+                                        color: notificationCount > 0
+                                            ? colorScheme.primary
+                                            : colorScheme.onSurfaceVariant,
+                                      ),
+                                      const SizedBox(width: 8),
+                                      Text(
+                                        notificationCount > 0
+                                            ? 'Notifications ($notificationCount)'
+                                            : 'Notifications',
+                                        style: GoogleFonts.inter(
+                                          fontSize: 13,
+                                          fontWeight: FontWeight.w600,
+                                          color: colorScheme.onSurface,
+                                        ),
+                                      ),
+                                    ],
+                                  );
+                                },
                               ),
                             ),
                           ),
@@ -686,13 +878,11 @@ class _FocusScreenState extends State<FocusScreen> {
 
                     // ── Primary Hero Card ──
                     if (showAttendanceCard)
-                      _PrimaryBannerCard(
-                        icon: Icons.donut_large_rounded,
-                        title: 'Attendance',
-                        subtitle: _attendanceSubtitle,
-                        trailingValue: hasAttendancePct
-                            ? '${_attendancePct!.toStringAsFixed(1)}%'
-                            : null,
+                      HomeAttendanceCardHost(
+                        variant: HomeAttendancePrefs.variantNotifier.value,
+                        colorByPercentage:
+                            HomeAttendancePrefs.colorByPercentageNotifier.value,
+                        snapshot: _attendanceSnapshot,
                         onTap: () {
                           if (_hasSelectedUniversity && desktopScope != null) {
                             desktopScope.onSelectTab(DesktopTab.attendance);
@@ -739,12 +929,21 @@ class _FocusScreenState extends State<FocusScreen> {
                           ),
                         ),
                         _DesktopHubCard(
-                          title: 'Academics',
-                          subtitle: 'Notes, past papers & files',
-                          icon: Icons.menu_book_rounded,
+                          title: 'Timetable',
+                          subtitle: 'Class grid & public schedules',
+                          icon: Icons.calendar_view_week_rounded,
                           onTap: () => navigateOrPush(
-                            DesktopTab.academics,
-                            (_) => AcademicsScreen(universityId: _universityId),
+                            DesktopTab.timetable,
+                            (_) => const TimetableScreen(),
+                          ),
+                        ),
+                        _DesktopHubCard(
+                          title: 'Saved Files',
+                          subtitle: 'Send files across devices',
+                          icon: Icons.folder_copy_outlined,
+                          onTap: () => navigateOrPush(
+                            DesktopTab.savedFiles,
+                            (_) => const SavedFilesScreen(),
                           ),
                         ),
                         _DesktopHubCard(
@@ -925,14 +1124,12 @@ class _PrimaryBannerCard extends StatelessWidget {
   final IconData icon;
   final String title;
   final String subtitle;
-  final String? trailingValue;
   final VoidCallback onTap;
 
   const _PrimaryBannerCard({
     required this.icon,
     required this.title,
     required this.subtitle,
-    this.trailingValue,
     required this.onTap,
   });
 
@@ -982,19 +1179,6 @@ class _PrimaryBannerCard extends StatelessWidget {
                   ],
                 ),
               ),
-              if (trailingValue != null) ...[
-                const SizedBox(width: 12),
-                Text(
-                  trailingValue!,
-                  style: GoogleFonts.inter(
-                    fontSize: 17,
-                    fontWeight: FontWeight.w700,
-                    letterSpacing: -0.3,
-                    color: colorScheme.primary,
-                  ),
-                ),
-                const SizedBox(width: 4),
-              ],
               Icon(Icons.chevron_right_rounded, size: 20, color: muted),
             ],
           ),
@@ -1085,7 +1269,10 @@ class _SquaredHubCard extends StatelessWidget {
 class _CampusChatSquaredCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
-    final currentUid = FirebaseAuth.instance.currentUser?.uid ?? '';
+    String currentUid = '';
+    try {
+      currentUid = FirebaseAuth.instance.currentUser?.uid ?? '';
+    } catch (_) {}
     return StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
       stream: currentUid.isNotEmpty
           ? FirebaseFirestore.instance
@@ -1107,8 +1294,15 @@ class _CampusChatSquaredCard extends StatelessWidget {
           U.cachedUniversityId = liveUniId;
         }
 
+        Stream<bool> unreadStream = Stream.value(false);
+        if (currentUid.isNotEmpty) {
+          try {
+            unreadStream = UniChatService().unreadStatusStream(uniId);
+          } catch (_) {}
+        }
+
         return StreamBuilder<bool>(
-          stream: UniChatService().unreadStatusStream(uniId),
+          stream: unreadStream,
           initialData: false,
           builder: (context, snapshot) {
             final hasUnread = snapshot.data ?? false;
@@ -1126,6 +1320,122 @@ class _CampusChatSquaredCard extends StatelessWidget {
           },
         );
       },
+    );
+  }
+}
+
+class _ThemeRipplePainter extends CustomPainter {
+  const _ThemeRipplePainter({
+    required this.progress,
+    required this.origin,
+    required this.color,
+    required this.isDark,
+  });
+
+  final double progress;
+  final Offset origin;
+  final Color color;
+  final bool isDark;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (progress <= 0.0 || progress >= 1.0) return;
+    final t = Curves.easeOutCubic.transform(progress);
+    final maxRadius = math.sqrt(
+      math.pow(math.max(origin.dx, size.width - origin.dx), 2) +
+          math.pow(math.max(origin.dy, size.height - origin.dy), 2),
+    );
+    final radius = maxRadius * t;
+    final fade = 1.0 - Curves.easeIn.transform(progress);
+
+    final washPaint = Paint()
+      ..shader = RadialGradient(
+        colors: [
+          color.withValues(alpha: (isDark ? 0.16 : 0.12) * fade),
+          color.withValues(alpha: (isDark ? 0.06 : 0.04) * fade),
+          color.withValues(alpha: 0.0),
+        ],
+        stops: const [0.0, 0.7, 1.0],
+      ).createShader(
+        Rect.fromCircle(center: origin, radius: math.max(radius, 1.0)),
+      );
+    canvas.drawCircle(origin, radius, washPaint);
+
+    final ringPaint = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 2.0 * (1.0 - t * 0.5)
+      ..color = color.withValues(alpha: (isDark ? 0.34 : 0.28) * fade);
+    canvas.drawCircle(origin, radius, ringPaint);
+  }
+
+  @override
+  bool shouldRepaint(covariant _ThemeRipplePainter oldDelegate) {
+    return oldDelegate.progress != progress ||
+        oldDelegate.origin != origin ||
+        oldDelegate.color != color ||
+        oldDelegate.isDark != isDark;
+  }
+}
+
+class _ThemeSwitchPill extends StatelessWidget {
+  const _ThemeSwitchPill({required this.theme});
+
+  final AppTheme theme;
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    return Material(
+      type: MaterialType.transparency,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 220),
+        curve: Curves.easeOutCubic,
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+        decoration: BoxDecoration(
+          color: cs.surfaceContainerHigh,
+          borderRadius: BorderRadius.circular(999),
+          border: Border.all(
+            color: cs.outlineVariant.withValues(alpha: 0.7),
+            width: 0.9,
+          ),
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withValues(alpha: theme.isDark ? 0.36 : 0.10),
+              blurRadius: 16,
+              offset: const Offset(0, 6),
+            ),
+          ],
+        ),
+        child: AnimatedSwitcher(
+          duration: const Duration(milliseconds: 180),
+          switchInCurve: Curves.easeOutCubic,
+          switchOutCurve: Curves.easeInCubic,
+          child: Row(
+            key: ValueKey(theme.key),
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: 10,
+                height: 10,
+                decoration: BoxDecoration(
+                  color: theme.primary,
+                  shape: BoxShape.circle,
+                ),
+              ),
+              const SizedBox(width: 8),
+              Text(
+                theme.label,
+                style: GoogleFonts.inter(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w600,
+                  letterSpacing: -0.1,
+                  color: cs.onSurface,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }

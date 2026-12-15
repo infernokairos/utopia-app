@@ -4,8 +4,39 @@ import 'dart:io';
 import 'dart:ui';
 
 import 'package:encrypt/encrypt.dart' as encrypt;
+import 'package:flutter/foundation.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart' hide Cookie;
 import 'attendance_cache_service.dart';
+import 'attendance_service.dart';
+
+class _CachedAusSession {
+  const _CachedAusSession({
+    required this.rollNumber,
+    required this.passwordHash,
+    required this.cookies,
+    required this.userAgent,
+    required this.authenticatedAt,
+  });
+
+  final String rollNumber;
+  final int passwordHash;
+  final Map<String, String> cookies;
+  final String userAgent;
+  final DateTime authenticatedAt;
+
+  bool get isFresh =>
+      DateTime.now().difference(authenticatedAt) < const Duration(minutes: 10);
+}
+
+class _WebViewLoginResult {
+  const _WebViewLoginResult({
+    required this.cookies,
+    required this.userAgent,
+  });
+
+  final Map<String, String> cookies;
+  final String userAgent;
+}
 
 class AusAttendanceService {
   static const String _portalHost = 'info.aec.edu.in';
@@ -13,17 +44,107 @@ class AusAttendanceService {
   static const String _prefix = '/aus';
   static const String _loginPath = '$_prefix/default.aspx';
   static const String _studentMasterPath = '$_prefix/StudentMaster.aspx';
-  static const String _attendancePagePath =
-      '$_prefix/Academics/studentattendance.aspx?scrid=3&showtype=SA';
-  static const String _attendancePath =
-      '$_prefix/Academics/studentattendance.aspx/ShowAttendance';
-  static const String _ajaxJsPath = '$_prefix/JSFiles/AjaxMethods.js';
 
   static const Duration _timeout = Duration(seconds: 20);
-  static String _userAgent =
+  static const Duration _webViewTimeout = Duration(seconds: 35);
+  static const String _defaultUserAgent =
       'Mozilla/5.0 (Linux; Android 14; vivo I2305) '
       'AppleWebKit/537.36 (KHTML, like Gecko) '
       'Chrome/123.0.0.0 Mobile Safari/537.36';
+
+  static _CachedAusSession? _cachedSession;
+  static Future<void>? _loginMutex;
+  static Future<_CachedAusSession>? _inFlightLogin;
+  static String? _inFlightLoginKey;
+  static String? _activeLoginRoll;
+  static VoidCallback? _activeCancelCallback;
+  static int _sessionEpoch = 0;
+
+  @visibleForTesting
+  static Future<Map<String, String>> Function(
+    String rollNumber,
+    String password, {
+    AttendanceStatusCallback? onStatus,
+  })? debugWebViewLoginOverride;
+
+  @visibleForTesting
+  static Future<Map<String, String>> ensureSessionForTest(
+    String rollNumber,
+    String password, {
+    bool forceRefresh = false,
+    AttendanceStatusCallback? onStatus,
+  }) async {
+    final session = await _ensureAuthenticatedSession(
+      rollNumber,
+      password,
+      forceRefresh: forceRefresh,
+      onStatus: onStatus,
+    );
+    return Map<String, String>.from(session.cookies);
+  }
+
+  static void _emit(
+    AttendanceStatusCallback? onStatus,
+    AttendanceFetchStage stage,
+    String message,
+    String rollNumber,
+  ) {
+    if (onStatus == null) return;
+    onStatus(
+      AttendanceFetchStatus(
+        stage: stage,
+        message: message,
+        rollNumber: rollNumber,
+        college: 'aus',
+        timestamp: DateTime.now(),
+      ),
+    );
+  }
+
+  /// Clears cached AUS session cookies and WebView cookies for the portal host.
+  static Future<void> clearSessionCache({String? rollNumber}) async {
+    final normalized = rollNumber?.trim().toUpperCase();
+    final isAll = normalized == null || normalized.isEmpty;
+    final matchesCached = !isAll && _cachedSession?.rollNumber == normalized;
+    final matchesInFlight =
+        !isAll && (_inFlightLoginKey?.startsWith('$normalized|') ?? false);
+    final matchesActive = !isAll && _activeLoginRoll == normalized;
+
+    if (isAll || matchesCached || matchesInFlight || matchesActive) {
+      if (isAll || matchesCached) {
+        _cachedSession = null;
+      }
+      _sessionEpoch += 1;
+      _activeCancelCallback?.call();
+    }
+    try {
+      if (InAppWebViewPlatform.instance != null) {
+        await CookieManager.instance().deleteCookies(
+          url: WebUri('https://$_portalHost'),
+        );
+      }
+    } catch (e) {
+      debugPrint('[AusAttendanceService] clearSessionCache cookie error: $e');
+    }
+  }
+
+  static Future<T> _withLoginMutex<T>(Future<T> Function() action) {
+    final previous = _loginMutex ?? Future<void>.value();
+    final gate = Completer<void>();
+    _loginMutex = gate.future;
+    return previous.catchError((_) {}).then((_) async {
+      try {
+        return await action();
+      } finally {
+        if (!gate.isCompleted) {
+          gate.complete();
+        }
+        if (identical(_loginMutex, gate.future)) {
+          _loginMutex = null;
+        }
+      }
+    });
+  }
 
   static Future<String> _encryptPassword(String password) async {
     final key = encrypt.Key.fromUtf8(_aesSecret);
@@ -34,40 +155,273 @@ class AusAttendanceService {
     return aes.encrypt(password, iv: iv).base64;
   }
 
-  static Future<Map<String, String>> _loginViaWebView(
+  static bool _looksLikeCredentialError(String text) {
+    final lower = text.toLowerCase();
+    return lower.contains('invalid') ||
+        lower.contains('incorrect') ||
+        lower.contains('wrong password') ||
+        lower.contains('wrong user') ||
+        lower.contains('does not match') ||
+        lower.contains('not match') ||
+        lower.contains('check userid') ||
+        lower.contains('check username');
+  }
+
+  static bool _looksLikeLoginHtml(String html) {
+    final lower = html.toLowerCase();
+    final hasUserInput = lower.contains('txtuserid') || lower.contains('txtid2');
+    final hasPwdInput =
+        lower.contains('txtpassword') || lower.contains('txtpwd2');
+    return hasUserInput && hasPwdInput;
+  }
+
+  static Future<_CachedAusSession> _ensureAuthenticatedSession(
     String rollNumber,
-    String password,
-  ) async {
-    print('[AusAttendanceService] _loginViaWebView: started for $rollNumber');
-    final completer = Completer<Map<String, String>>();
+    String password, {
+    bool forceRefresh = false,
+    AttendanceStatusCallback? onStatus,
+  }) async {
+    final normalizedRoll = rollNumber.trim().toUpperCase();
+    final passwordHash = password.hashCode;
+    final loginKey = '$normalizedRoll|$passwordHash';
+
+    final cached = _cachedSession;
+    if (!forceRefresh &&
+        cached != null &&
+        cached.rollNumber == normalizedRoll &&
+        cached.passwordHash == passwordHash &&
+        cached.isFresh) {
+      debugPrint(
+        '[AusAttendanceService] Reusing cached session for $normalizedRoll',
+      );
+      _emit(
+        onStatus,
+        AttendanceFetchStage.loginSuccess,
+        'Using active session',
+        normalizedRoll,
+      );
+      return cached;
+    }
+
+    final existingInFlight = _inFlightLogin;
+    if (!forceRefresh &&
+        existingInFlight != null &&
+        _inFlightLoginKey == loginKey) {
+      debugPrint(
+        '[AusAttendanceService] Joining active WebView login for $normalizedRoll',
+      );
+      return existingInFlight;
+    }
+
+    final epochAtStart = _sessionEpoch;
+    final Future<_CachedAusSession> task = _withLoginMutex(() async {
+      // Re-check inside the mutex in case another queued caller just signed in.
+      final freshCached = _cachedSession;
+      if (!forceRefresh &&
+          freshCached != null &&
+          freshCached.rollNumber == normalizedRoll &&
+          freshCached.passwordHash == passwordHash &&
+          freshCached.isFresh) {
+        _emit(
+          onStatus,
+          AttendanceFetchStage.loginSuccess,
+          'Using active session',
+          normalizedRoll,
+        );
+        return freshCached;
+      }
+
+      if (forceRefresh) {
+        _cachedSession = null;
+      }
+
+      final result = await _loginViaWebViewWithRecovery(
+        rollNumber.trim(),
+        password,
+        epochAtStart: epochAtStart,
+        onStatus: onStatus,
+      );
+
+      final sessionId = result.cookies['ASP.NET_SessionId'];
+      final frmAuth = result.cookies['frmAuth'];
+      if (sessionId == null ||
+          sessionId.isEmpty ||
+          frmAuth == null ||
+          frmAuth.isEmpty) {
+        throw Exception('Invalid credentials');
+      }
+
+      final session = _CachedAusSession(
+        rollNumber: normalizedRoll,
+        passwordHash: passwordHash,
+        cookies: Map<String, String>.from(result.cookies),
+        userAgent: result.userAgent,
+        authenticatedAt: DateTime.now(),
+      );
+      if (epochAtStart == _sessionEpoch) {
+        _cachedSession = session;
+      }
+      return session;
+    });
+
+    _inFlightLoginKey = loginKey;
+    _inFlightLogin = task;
+    unawaited(
+      task.whenComplete(() {
+        if (identical(_inFlightLogin, task)) {
+          _inFlightLogin = null;
+          _inFlightLoginKey = null;
+        }
+      }),
+    );
+    return task;
+  }
+
+  static Future<_WebViewLoginResult> _loginViaWebViewWithRecovery(
+    String rollNumber,
+    String password, {
+    required int epochAtStart,
+    AttendanceStatusCallback? onStatus,
+  }) async {
+    Object? lastError;
+    for (int attempt = 1; attempt <= 2; attempt++) {
+      if (epochAtStart != _sessionEpoch) {
+        throw Exception('Connection cancelled');
+      }
+      if (attempt > 1) {
+        _emit(
+          onStatus,
+          AttendanceFetchStage.recovering,
+          'Retrying portal connection',
+          rollNumber,
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 650));
+        if (epochAtStart != _sessionEpoch) {
+          throw Exception('Connection cancelled');
+        }
+      }
+
+      try {
+        final override = debugWebViewLoginOverride;
+        if (override != null) {
+          final cookies = await override(
+            rollNumber,
+            password,
+            onStatus: onStatus,
+          );
+          return _WebViewLoginResult(
+            cookies: cookies,
+            userAgent: _defaultUserAgent,
+          );
+        }
+
+        try {
+          await CookieManager.instance().deleteCookies(
+            url: WebUri('https://$_portalHost'),
+          );
+        } catch (e) {
+          debugPrint('[AusAttendanceService] Cookie clear warning: $e');
+        }
+
+        return await _loginViaWebView(
+          rollNumber,
+          password,
+          epochAtStart: epochAtStart,
+          onStatus: onStatus,
+        );
+      } catch (e) {
+        lastError = e;
+        final msg = e.toString();
+        final isNonRetryable = e is FormatException ||
+            msg.contains('Invalid credentials') ||
+            msg.contains('Connection cancelled');
+        if (isNonRetryable || attempt >= 2) {
+          rethrow;
+        }
+        debugPrint(
+          '[AusAttendanceService] Login attempt $attempt failed ($e); performing clean auto-recovery retry...',
+        );
+      }
+    }
+    throw lastError ?? Exception('Could not sign in to the college portal');
+  }
+
+  static Future<_WebViewLoginResult> _loginViaWebView(
+    String rollNumber,
+    String password, {
+    required int epochAtStart,
+    AttendanceStatusCallback? onStatus,
+  }) async {
+    debugPrint('[AusAttendanceService] _loginViaWebView: started for $rollNumber');
+    final completer = Completer<_WebViewLoginResult>();
     final encryptedPassword = await _encryptPassword(password);
-    print('[AusAttendanceService] _loginViaWebView: password encrypted');
-    
+
     HeadlessInAppWebView? headlessWebView;
     Timer? timeoutTimer;
+    bool isDisposed = false;
+    bool isHandlingDefaultPage = false;
+    bool hasCompletedAuth = false;
+    int submitAttempts = 0;
+    const int maxSubmitAttempts = 2;
+    String? portalErrorMessage;
+    late final VoidCallback cancelCallback;
 
-    void cleanup() {
-      print('[AusAttendanceService] _loginViaWebView: cleaning up...');
+    void safeCleanup() {
+      if (isDisposed) return;
+      isDisposed = true;
       timeoutTimer?.cancel();
-      try {
-        headlessWebView?.dispose();
-        print('[AusAttendanceService] _loginViaWebView: WebView disposed.');
-      } catch (e) {
-        print('[AusAttendanceService] _loginViaWebView: dispose error: $e');
+      timeoutTimer = null;
+      if (identical(_activeCancelCallback, cancelCallback)) {
+        _activeCancelCallback = null;
+        _activeLoginRoll = null;
+      }
+      final view = headlessWebView;
+      headlessWebView = null;
+      if (view != null) {
+        try {
+          view.dispose();
+          debugPrint('[AusAttendanceService] WebView disposed cleanly.');
+        } catch (e) {
+          debugPrint('[AusAttendanceService] WebView dispose error: $e');
+        }
       }
     }
 
-    timeoutTimer = Timer(const Duration(seconds: 30), () {
-      print('[AusAttendanceService] _loginViaWebView: 30s TIMEOUT reached!');
-      cleanup();
-      if (!completer.isCompleted) {
-        completer.completeError(
-          Exception('Could not sign in to the college portal'),
-        );
-      }
+    void finishSuccess(Map<String, String> cookies, String ua) {
+      if (completer.isCompleted) return;
+      hasCompletedAuth = true;
+      completer.complete(
+        _WebViewLoginResult(cookies: cookies, userAgent: ua),
+      );
+      unawaited(Future<void>.delayed(const Duration(milliseconds: 50), safeCleanup));
+    }
+
+    void finishError(Object error) {
+      if (completer.isCompleted) return;
+      completer.completeError(error);
+      unawaited(Future<void>.delayed(const Duration(milliseconds: 50), safeCleanup));
+    }
+
+    cancelCallback = () {
+      finishError(Exception('Connection cancelled'));
+    };
+    _activeLoginRoll = rollNumber.trim().toUpperCase();
+    _activeCancelCallback = cancelCallback;
+
+    timeoutTimer = Timer(_webViewTimeout, () {
+      debugPrint('[AusAttendanceService] _loginViaWebView: timeout reached');
+      finishError(
+        Exception('College portal timed out. Please try again.'),
+      );
     });
 
-    print('[AusAttendanceService] _loginViaWebView: constructing HeadlessInAppWebView');
+    _emit(
+      onStatus,
+      AttendanceFetchStage.loadingPage,
+      'Opening login page',
+      rollNumber,
+    );
+
     headlessWebView = HeadlessInAppWebView(
       initialSize: const Size(360, 800),
       initialUrlRequest: URLRequest(
@@ -80,125 +434,74 @@ class AusAttendanceService {
         thirdPartyCookiesEnabled: true,
         javaScriptCanOpenWindowsAutomatically: true,
       ),
+      onJsAlert: (controller, jsAlertRequest) async {
+        final msg = (jsAlertRequest.message ?? '').trim();
+        debugPrint('[AusAttendanceService] WebView JS Alert: $msg');
+        if (msg.isNotEmpty) {
+          portalErrorMessage = msg;
+          if (_looksLikeCredentialError(msg)) {
+            finishError(Exception('Invalid credentials'));
+          }
+        }
+        return JsAlertResponse(
+          handledByClient: true,
+          action: JsAlertResponseAction.CONFIRM,
+        );
+      },
+      onJsConfirm: (controller, jsConfirmRequest) async {
+        return JsConfirmResponse(
+          handledByClient: true,
+          action: JsConfirmResponseAction.CANCEL,
+        );
+      },
       onLoadStart: (controller, url) {
-        print('[AusAttendanceService] WebView LoadStart: $url');
+        if (isDisposed || completer.isCompleted) return;
+        debugPrint('[AusAttendanceService] WebView LoadStart: $url');
       },
       onLoadStop: (controller, url) async {
+        if (isDisposed || completer.isCompleted || hasCompletedAuth) return;
+        if (epochAtStart != _sessionEpoch) {
+          finishError(Exception('Connection cancelled'));
+          return;
+        }
+
         final currentUrl = url?.toString() ?? '';
-        print('[AusAttendanceService] WebView LoadStop: $currentUrl');
-        
-        if (currentUrl.contains('default.aspx')) {
-          print('[AusAttendanceService] WebView default.aspx detected. Waiting for DOM...');
-          
-          // 1. Wait for username input to be present in DOM
-          bool isFormReady = false;
-          for (int i = 0; i < 20; i++) {
-            if (completer.isCompleted) {
-              print('[AusAttendanceService] WebView: task completed/timed out during DOM check. Aborting.');
-              return;
-            }
-            final checkForm = "document.querySelector('#txtUserId') !== null";
-            final res = await controller.evaluateJavascript(source: checkForm);
-            if (res == true) {
-              isFormReady = true;
-              break;
-            }
-            await Future.delayed(const Duration(milliseconds: 300));
-          }
-          print('[AusAttendanceService] WebView form ready: $isFormReady');
-          
-          if (!isFormReady) {
-            print('[AusAttendanceService] WebView: Form elements not detected. Aborting.');
-            return;
-          }
+        final lowerUrl = currentUrl.toLowerCase();
+        debugPrint('[AusAttendanceService] WebView LoadStop: $currentUrl');
 
-          // 2. Check if Turnstile captcha is actually present on the page
-          final checkTurnstilePresence = "document.querySelector('.cf-turnstile') !== null || document.querySelector('[class*=\"cf-\"]') !== null || document.querySelector('iframe[src*=\"cloudflare\"]') !== null || document.querySelector('[name=\"cf-turnstile-response\"]') !== null";
-          final hasTurnstile = await controller.evaluateJavascript(source: checkTurnstilePresence) == true;
-          print('[AusAttendanceService] WebView hasTurnstile: $hasTurnstile');
-
-          if (hasTurnstile) {
-            print('[AusAttendanceService] WebView polling for Turnstile token...');
-            String turnstileToken = '';
-            for (int i = 0; i < 30; i++) {
-              if (completer.isCompleted) {
-                print('[AusAttendanceService] WebView: task completed/timed out during Turnstile check. Aborting.');
-                return;
-              }
-              final checkToken = "var el = document.querySelector('[name=\"cf-turnstile-response\"]'); el ? el.value : '';";
-              final tokenRes = await controller.evaluateJavascript(source: checkToken);
-              if (tokenRes != null && tokenRes.toString().isNotEmpty) {
-                turnstileToken = tokenRes.toString();
-                print('[AusAttendanceService] WebView Turnstile solved! Token length: ${turnstileToken.length}');
-                break;
-              }
-              print('[AusAttendanceService] WebView Turnstile not solved yet (attempt ${i + 1}/30)...');
-              await Future.delayed(const Duration(milliseconds: 500));
-            }
-
-            if (turnstileToken.isEmpty) {
-              print('[AusAttendanceService] WebView WARNING: Turnstile token is still empty after 15s!');
-            }
-          } else {
-            print('[AusAttendanceService] WebView: No Turnstile detected. Skipping Turnstile token polling.');
-          }
-
-          if (completer.isCompleted) {
-            print('[AusAttendanceService] WebView: task completed/timed out before JS injection. Aborting.');
-            return;
-          }
-
-          print('[AusAttendanceService] WebView Injecting JS credentials...');
-          final jsCode = """
-            (function() {
-              var txtUserId = document.querySelector('#txtUserId') || document.querySelector('#txtId2') || document.querySelector('#txtid2') || document.querySelector('[id*="txtUserId"]') || document.querySelector('[id*="txtId2"]');
-              var txtPassword = document.querySelector('#txtPassword') || document.querySelector('#txtPwd2') || document.querySelector('#txtpwd2') || document.querySelector('[id*="txtPassword"]') || document.querySelector('[id*="txtPwd2"]');
-              var hdnpwd = document.querySelector('#hdnpwd') || document.querySelector('#hdnpwd1') || document.querySelector('#hdnpwd2') || document.querySelector('#hdnpwd3') || document.querySelector('[id*="hdnpwd"]');
-              var rbtStudent = document.querySelector('#rbtStudent') || document.querySelector('#rbtStudent2') || document.querySelector('[id*="rbtStudent"]');
-
-              if (txtUserId) txtUserId.value = '${rollNumber.trim()}';
-              if (txtPassword) txtPassword.value = '$encryptedPassword';
-              if (hdnpwd) hdnpwd.value = '$encryptedPassword';
-              if (rbtStudent) rbtStudent.checked = true;
-
-              // Prioritize clicking the submit button directly
-              var loginBtn = document.querySelector('#btnLogin') || document.querySelector('[id*="btnLogin"]') || document.querySelector('#imgBtn2') || document.querySelector('[id*="imgBtn2"]');
-              if (loginBtn) {
-                loginBtn.click();
-              } else if (typeof __doPostBack === 'function') {
-                __doPostBack('btnLogin', '');
-              } else {
-                var form = document.querySelector('form');
-                if (form) form.submit();
-              }
-            })();
-          """;
-
+        if (lowerUrl.contains('studentmaster.aspx')) {
+          if (completer.isCompleted || hasCompletedAuth) return;
+          _emit(
+            onStatus,
+            AttendanceFetchStage.loginSuccess,
+            'Login successful',
+            rollNumber,
+          );
           try {
-            await controller.evaluateJavascript(source: jsCode);
-            print('[AusAttendanceService] WebView JS credentials successfully injected and submitted.');
-          } catch (e) {
-            print('[AusAttendanceService] WebView JS evaluation error: $e');
-          }
-        } else if (currentUrl.contains('StudentMaster.aspx')) {
-          if (completer.isCompleted) return;
-          print('[AusAttendanceService] WebView StudentMaster.aspx detected! Extracting cookies...');
-          try {
-            // Extract the actual WebView User-Agent to align all subsequent HttpClient requests
-            final ua = await controller.evaluateJavascript(source: "navigator.userAgent");
-            if (ua != null && ua.toString().isNotEmpty) {
-              _userAgent = ua.toString();
-              print('[AusAttendanceService] WebView resolved native User-Agent: $_userAgent');
-            }
-            final cookieManager = CookieManager.instance();
-            final cookiesList = await cookieManager.getCookies(
-              url: WebUri(currentUrl),
+            final uaRaw = await controller.evaluateJavascript(
+              source: 'navigator.userAgent',
             );
+            final resolvedUa =
+                (uaRaw != null && uaRaw.toString().trim().isNotEmpty)
+                    ? uaRaw.toString().trim()
+                    : _defaultUserAgent;
+
+            final cookieManager = CookieManager.instance();
+            var cookiesList = await cookieManager.getCookies(
+              url: WebUri('https://$_portalHost'),
+            );
+            if (cookiesList.isEmpty) {
+              cookiesList = await cookieManager.getCookies(
+                url: WebUri(currentUrl),
+              );
+            }
             final extractedCookies = <String, String>{};
             for (final cookie in cookiesList) {
               extractedCookies[cookie.name] = cookie.value.toString();
             }
-            print('[AusAttendanceService] WebView extracted cookies: ${extractedCookies.keys.toList()}');
+            debugPrint(
+              '[AusAttendanceService] WebView cookies: ${extractedCookies.keys.toList()}',
+            );
 
             final sessionId = extractedCookies['ASP.NET_SessionId'];
             final frmAuth = extractedCookies['frmAuth'];
@@ -207,114 +510,401 @@ class AusAttendanceService {
                 sessionId.isEmpty ||
                 frmAuth == null ||
                 frmAuth.isEmpty) {
-              print('[AusAttendanceService] WebView error: SessionId or frmAuth missing/empty!');
-              if (!completer.isCompleted) {
-                completer.completeError(Exception('Invalid credentials'));
-              }
+              finishError(Exception('Invalid credentials'));
             } else {
-              print('[AusAttendanceService] WebView login successful! Resolving extracted cookies.');
-              if (!completer.isCompleted) {
-                completer.complete(extractedCookies);
-              }
+              finishSuccess(extractedCookies, resolvedUa);
             }
           } catch (e) {
-            print('[AusAttendanceService] WebView cookie extraction exception: $e');
-            if (!completer.isCompleted) {
-              completer.completeError(e);
+            debugPrint('[AusAttendanceService] Cookie extraction error: $e');
+            finishError(e);
+          }
+          return;
+        }
+
+        if (lowerUrl.contains('default.aspx')) {
+          if (isHandlingDefaultPage) {
+            debugPrint(
+              '[AusAttendanceService] Ignoring duplicate onLoadStop while login page handler is active.',
+            );
+            return;
+          }
+          isHandlingDefaultPage = true;
+          try {
+            if (submitAttempts > 0) {
+              await Future<void>.delayed(const Duration(milliseconds: 250));
+              if (isDisposed || completer.isCompleted || hasCompletedAuth) {
+                return;
+              }
+              if (portalErrorMessage != null &&
+                  _looksLikeCredentialError(portalErrorMessage!)) {
+                finishError(Exception('Invalid credentials'));
+                return;
+              }
+
+              final domErrRaw = await controller.evaluateJavascript(
+                source: '''
+                  (function() {
+                    var selectors = ['#lblMsg', '#lblError', '#lblStatus', '.alert', '.error', '.text-danger', 'span[id*="lbl"]'];
+                    for (var i = 0; i < selectors.length; i++) {
+                      var nodes = document.querySelectorAll(selectors[i]);
+                      for (var j = 0; j < nodes.length; j++) {
+                        var t = (nodes[j].innerText || nodes[j].textContent || '').trim();
+                        if (t.length > 0 && /invalid|incorrect|wrong|match|fail|error/i.test(t)) {
+                          return t;
+                        }
+                      }
+                    }
+                    return '';
+                  })();
+                ''',
+              );
+              final domErr = (domErrRaw ?? '').toString().trim();
+              if (domErr.isNotEmpty) {
+                portalErrorMessage = domErr;
+                if (_looksLikeCredentialError(domErr)) {
+                  finishError(Exception('Invalid credentials'));
+                  return;
+                }
+              }
+
+              if (submitAttempts >= maxSubmitAttempts) {
+                finishError(
+                  Exception(
+                    portalErrorMessage != null && portalErrorMessage!.isNotEmpty
+                        ? portalErrorMessage!
+                        : 'Could not sign in to the college portal',
+                  ),
+                );
+                return;
+              }
+
+              _emit(
+                onStatus,
+                AttendanceFetchStage.recovering,
+                'Retrying sign in',
+                rollNumber,
+              );
+              await Future<void>.delayed(const Duration(milliseconds: 500));
+              if (isDisposed || completer.isCompleted || hasCompletedAuth) {
+                return;
+              }
+            }
+
+            // 1. Wait for username & password inputs to be present in DOM
+            bool isFormReady = false;
+            const checkFormJs = '''
+              (function() {
+                var u = document.querySelector('#txtUserId, #txtId2, #txtid2, [id*="txtUserId"], [id*="txtId2"]');
+                var p = document.querySelector('#txtPassword, #txtPwd2, #txtpwd2, [id*="txtPassword"], [id*="txtPwd2"]');
+                return !!(u && p);
+              })();
+            ''';
+            for (int i = 0; i < 20; i++) {
+              if (isDisposed || completer.isCompleted || hasCompletedAuth) {
+                return;
+              }
+              if (epochAtStart != _sessionEpoch) {
+                finishError(Exception('Connection cancelled'));
+                return;
+              }
+              final res = await controller.evaluateJavascript(
+                source: checkFormJs,
+              );
+              if (res == true) {
+                isFormReady = true;
+                break;
+              }
+              await Future<void>.delayed(const Duration(milliseconds: 250));
+            }
+
+            if (!isFormReady) {
+              final current = (await controller.getUrl())?.toString().toLowerCase() ?? '';
+              if (current.contains('studentmaster.aspx')) {
+                return;
+              }
+              finishError(
+                Exception('Login form did not load on college portal'),
+              );
+              return;
+            }
+
+            if (isDisposed || completer.isCompleted || hasCompletedAuth) return;
+
+            // 2. Check if Turnstile captcha widget is present on the page
+            const checkTurnstilePresence = '''
+              (function() {
+                return document.querySelector('.cf-turnstile') !== null ||
+                       document.querySelector('iframe[src*="challenges.cloudflare.com"]') !== null ||
+                       document.querySelector('iframe[src*="turnstile"]') !== null ||
+                       document.querySelector('[name="cf-turnstile-response"]') !== null ||
+                       document.querySelector('[id^="cf-chl-widget-"]') !== null;
+              })();
+            ''';
+            final hasTurnstile = await controller.evaluateJavascript(
+                  source: checkTurnstilePresence,
+                ) ==
+                true;
+            debugPrint('[AusAttendanceService] WebView hasTurnstile: $hasTurnstile');
+
+            if (hasTurnstile) {
+              String turnstileToken = '';
+              const checkTokenJs =
+                  'var el = document.querySelector(\'[name="cf-turnstile-response"]\'); el ? el.value : "";';
+              final immediateToken = await controller.evaluateJavascript(
+                source: checkTokenJs,
+              );
+              if (immediateToken != null &&
+                  immediateToken.toString().trim().isNotEmpty) {
+                turnstileToken = immediateToken.toString().trim();
+              } else {
+                _emit(
+                  onStatus,
+                  AttendanceFetchStage.solvingCaptcha,
+                  'Solving captcha',
+                  rollNumber,
+                );
+                for (int i = 0; i < 45; i++) {
+                  if (isDisposed || completer.isCompleted || hasCompletedAuth) {
+                    return;
+                  }
+                  if (epochAtStart != _sessionEpoch) {
+                    finishError(Exception('Connection cancelled'));
+                    return;
+                  }
+                  await Future<void>.delayed(const Duration(milliseconds: 350));
+                  if (isDisposed || completer.isCompleted || hasCompletedAuth) {
+                    return;
+                  }
+                  final tokenRes = await controller.evaluateJavascript(
+                    source: checkTokenJs,
+                  );
+                  if (tokenRes != null &&
+                      tokenRes.toString().trim().isNotEmpty) {
+                    turnstileToken = tokenRes.toString().trim();
+                    break;
+                  }
+                }
+              }
+
+              if (turnstileToken.isEmpty) {
+                finishError(
+                  Exception(
+                    'Portal verification timed out. Please try again.',
+                  ),
+                );
+                return;
+              }
+
+              _emit(
+                onStatus,
+                AttendanceFetchStage.captchaSolved,
+                'Captcha solved',
+                rollNumber,
+              );
+              await Future<void>.delayed(const Duration(milliseconds: 160));
+            }
+
+            if (isDisposed || completer.isCompleted || hasCompletedAuth) {
+              return;
+            }
+            if (epochAtStart != _sessionEpoch) {
+              finishError(Exception('Connection cancelled'));
+              return;
+            }
+
+            _emit(
+              onStatus,
+              AttendanceFetchStage.signingIn,
+              'Signing in',
+              rollNumber,
+            );
+            submitAttempts += 1;
+
+            final encodedRoll = jsonEncode(rollNumber.trim());
+            final encodedPwd = jsonEncode(encryptedPassword);
+            final jsCode = '''
+              (function() {
+                var txtUserId = document.querySelector('#txtUserId') || document.querySelector('#txtId2') || document.querySelector('#txtid2') || document.querySelector('[id*="txtUserId"]') || document.querySelector('[id*="txtId2"]');
+                var txtPassword = document.querySelector('#txtPassword') || document.querySelector('#txtPwd2') || document.querySelector('#txtpwd2') || document.querySelector('[id*="txtPassword"]') || document.querySelector('[id*="txtPwd2"]');
+                var hdnpwd = document.querySelector('#hdnpwd') || document.querySelector('#hdnpwd1') || document.querySelector('#hdnpwd2') || document.querySelector('#hdnpwd3') || document.querySelector('[id*="hdnpwd"]');
+                var rbtStudent = document.querySelector('#rbtStudent') || document.querySelector('#rbtStudent2') || document.querySelector('[id*="rbtStudent"]');
+
+                if (txtUserId) txtUserId.value = $encodedRoll;
+                if (txtPassword) txtPassword.value = $encodedPwd;
+                if (hdnpwd) hdnpwd.value = $encodedPwd;
+                if (rbtStudent) rbtStudent.checked = true;
+
+                var loginBtn = document.querySelector('#btnLogin') || document.querySelector('[id*="btnLogin"]') || document.querySelector('#imgBtn2') || document.querySelector('[id*="imgBtn2"]');
+                if (loginBtn) {
+                  loginBtn.click();
+                } else if (typeof __doPostBack === 'function') {
+                  __doPostBack('btnLogin', '');
+                } else {
+                  var form = document.querySelector('form');
+                  if (form) form.submit();
+                }
+              })();
+            ''';
+
+            await controller.evaluateJavascript(source: jsCode);
+            debugPrint(
+              '[AusAttendanceService] WebView credentials submitted (attempt $submitAttempts).',
+            );
+          } catch (e) {
+            debugPrint('[AusAttendanceService] Login page handling error: $e');
+            if (!completer.isCompleted && !hasCompletedAuth) {
+              finishError(Exception('Could not sign in to the college portal'));
             }
           } finally {
-            cleanup();
+            isHandlingDefaultPage = false;
           }
         }
       },
       onReceivedError: (controller, request, error) {
-        print('[AusAttendanceService] WebView Error: ${error.description} (code: ${error.type})');
+        debugPrint(
+          '[AusAttendanceService] WebView Error: ${error.description} (type: ${error.type}, mainFrame: ${request.isForMainFrame})',
+        );
+        if (isDisposed || completer.isCompleted || hasCompletedAuth) return;
+        final desc = error.description.toUpperCase();
+        final isAborted = error.type == WebResourceErrorType.CANCELLED ||
+            desc.contains('ERR_ABORTED') ||
+            desc.contains('-999');
+        if (request.isForMainFrame == true && !isAborted) {
+          finishError(Exception('Could not reach the college portal'));
+        }
       },
       onReceivedHttpError: (controller, request, errorResponse) {
-        print('[AusAttendanceService] WebView HTTP Error: ${errorResponse.statusCode} - ${errorResponse.reasonPhrase}');
+        final code = errorResponse.statusCode ?? 0;
+        debugPrint(
+          '[AusAttendanceService] WebView HTTP Error: $code - ${errorResponse.reasonPhrase}',
+        );
+        if (isDisposed || completer.isCompleted || hasCompletedAuth) return;
+        if (request.isForMainFrame == true && code >= 500) {
+          finishError(
+            Exception('College portal is temporarily unavailable ($code)'),
+          );
+        }
       },
       onConsoleMessage: (controller, consoleMessage) {
-        print('[AusAttendanceService] WebView Console: [${consoleMessage.messageLevel}] ${consoleMessage.message}');
+        debugPrint(
+          '[AusAttendanceService] WebView Console: [${consoleMessage.messageLevel}] ${consoleMessage.message}',
+        );
       },
     );
 
     try {
-      print('[AusAttendanceService] WebView running headlessWebView...');
-      await headlessWebView.run();
-      print('[AusAttendanceService] WebView headless run initiated.');
+      await headlessWebView!.run();
+      debugPrint('[AusAttendanceService] WebView headless run initiated.');
     } catch (e) {
-      print('[AusAttendanceService] WebView run() error: $e');
-      cleanup();
-      completer.completeError(e);
+      debugPrint('[AusAttendanceService] WebView run() error: $e');
+      finishError(e);
     }
 
     return completer.future;
   }
-
-  static Future<void> _login(
-    HttpClient client,
-    String rollNumber,
-    String password,
-    Map<String, String> cookies,
-  ) async {
-    try {
-      final webViewCookies = await _loginViaWebView(rollNumber, password);
-      cookies.addAll(webViewCookies);
-
-      final sessionId = cookies['ASP.NET_SessionId'];
-      final frmAuth = cookies['frmAuth'];
-      if (sessionId == null ||
-          frmAuth == null ||
-          sessionId.isEmpty ||
-          frmAuth.isEmpty) {
-        throw Exception('Invalid credentials');
-      }
-    } on FormatException {
-      rethrow;
-    } catch (e) {
-      if (e is Exception && e.toString().contains('Invalid credentials')) {
-        rethrow;
-      }
-      throw Exception('Could not sign in to the college portal');
-    }
-  }
-
 
   static Future<Map<String, dynamic>> fetchAttendance(
     String rollNumber,
     String password, {
     String fromDate = '',
     String toDate = '',
+    AttendanceStatusCallback? onStatus,
   }) async {
+    final normalizedRoll = rollNumber.trim();
     final client = HttpClient()..connectionTimeout = _timeout;
-    final cookies = <String, String>{};
     try {
-      await _login(client, rollNumber, password, cookies);
+      var session = await _ensureAuthenticatedSession(
+        normalizedRoll,
+        password,
+        onStatus: onStatus,
+      );
+      var cookies = Map<String, String>.from(session.cookies);
+      var userAgent = session.userAgent;
 
+      _emit(
+        onStatus,
+        AttendanceFetchStage.fetchingAttendance,
+        'Loading student profile',
+        normalizedRoll,
+      );
+
+      final profilePath = '$_prefix/Academics/StudentProfile.aspx?scrid=17';
       await _sendRequest(
         client,
         method: 'GET',
         path: _studentMasterPath,
         cookies: cookies,
         followRedirects: true,
+        userAgent: userAgent,
       );
 
-      final profilePath = '$_prefix/Academics/StudentProfile.aspx?scrid=17';
-      final profilePageResponse = await _sendRequest(
+      var profilePageResponse = await _sendRequest(
         client,
         method: 'GET',
         path: profilePath,
         cookies: cookies,
         followRedirects: true,
+        userAgent: userAgent,
       );
+
+      // Auto-fix expired cached session if portal redirected back to login page.
+      if (profilePageResponse.statusCode == HttpStatus.unauthorized ||
+          _looksLikeLoginHtml(profilePageResponse.body)) {
+        debugPrint(
+          '[AusAttendanceService] Cached session expired; refreshing session...',
+        );
+        _emit(
+          onStatus,
+          AttendanceFetchStage.recovering,
+          'Session expired, refreshing',
+          normalizedRoll,
+        );
+        session = await _ensureAuthenticatedSession(
+          normalizedRoll,
+          password,
+          forceRefresh: true,
+          onStatus: onStatus,
+        );
+        cookies = Map<String, String>.from(session.cookies);
+        userAgent = session.userAgent;
+
+        _emit(
+          onStatus,
+          AttendanceFetchStage.fetchingAttendance,
+          'Loading student profile',
+          normalizedRoll,
+        );
+        await _sendRequest(
+          client,
+          method: 'GET',
+          path: _studentMasterPath,
+          cookies: cookies,
+          followRedirects: true,
+          userAgent: userAgent,
+        );
+        profilePageResponse = await _sendRequest(
+          client,
+          method: 'GET',
+          path: profilePath,
+          cookies: cookies,
+          followRedirects: true,
+          userAgent: userAgent,
+        );
+      }
 
       final rollNoMatch = RegExp(
               r'id="ctl00_CapPlaceHolder_txtRollNo"[^>]*value="([^"]+)"')
           .firstMatch(profilePageResponse.body);
-      final rollNo = rollNoMatch?.group(1) ?? '';
+      final rollNo = rollNoMatch?.group(1) ?? normalizedRoll;
 
       final authToken = cookies['AuthToken'] ?? cookies['authtoken'] ?? '';
 
+      _emit(
+        onStatus,
+        AttendanceFetchStage.fetchingAttendance,
+        'Fetching attendance',
+        normalizedRoll,
+      );
       final showResp = await _sendRequest(
         client,
         method: 'POST',
@@ -323,6 +913,7 @@ class AusAttendanceService {
         followRedirects: false,
         contentType: 'application/json; charset=UTF-8',
         body: jsonEncode({'RollNo': rollNo, 'isImageDisplay': false}),
+        userAgent: userAgent,
         extraHeaders: {
           'Origin': 'https://$_portalHost',
           HttpHeaders.refererHeader: 'https://$_portalHost$profilePath',
@@ -339,20 +930,28 @@ class AusAttendanceService {
       // ── Fetch Academic Marks Report (scrid=15) ──
       Map<String, dynamic>? academicInsights;
       try {
+        _emit(
+          onStatus,
+          AttendanceFetchStage.fetchingMarks,
+          'Fetching marks',
+          normalizedRoll,
+        );
         final marksReportPath = '$_prefix/Academics/StudentMarksReport.aspx?scrid=15';
-        final marksResp = await _sendRequest(
+        await _sendRequest(
           client,
           method: 'GET',
           path: marksReportPath,
           cookies: cookies,
           followRedirects: true,
+          userAgent: userAgent,
           extraHeaders: {
             HttpHeaders.refererHeader: 'https://$_portalHost$_studentMasterPath',
             'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
           },
         );
 
-        final authToken = cookies['AuthToken'] ?? cookies['authtoken'] ?? '';
+        final marksAuthToken =
+            cookies['AuthToken'] ?? cookies['authtoken'] ?? '';
 
         final marksPostResp = await _sendRequest(
           client,
@@ -362,11 +961,12 @@ class AusAttendanceService {
           followRedirects: false,
           contentType: 'application/json; charset=UTF-8',
           body: jsonEncode({}),
+          userAgent: userAgent,
           extraHeaders: {
             'Origin': 'https://$_portalHost',
             HttpHeaders.refererHeader: 'https://$_portalHost$marksReportPath',
             'X-Requested-With': 'XMLHttpRequest',
-            'X-Auth-Token': authToken,
+            'X-Auth-Token': marksAuthToken,
             'Accept': 'application/json, text/javascript, */*',
             'Sec-Fetch-Dest': 'empty',
             'Sec-Fetch-Mode': 'cors',
@@ -392,13 +992,16 @@ class AusAttendanceService {
 
         if (marksHtml.isNotEmpty) {
           academicInsights = _parseAcademicMarks(marksHtml);
-          print('[AusAttendanceService] Academic insights parsed from ShowMarks: CGPA=${academicInsights?['cgpa']}, Semesters=${(academicInsights?['semesters'] as List?)?.length}');
+          debugPrint(
+            '[AusAttendanceService] Academic insights parsed: CGPA=${academicInsights?['cgpa']}, Semesters=${(academicInsights?['semesters'] as List?)?.length}',
+          );
         }
       } catch (marksErr) {
-        print('[AusAttendanceService] Failed to fetch StudentMarksReport: $marksErr');
+        debugPrint('[AusAttendanceService] Failed to fetch StudentMarksReport: $marksErr');
       }
 
       if (showResp.statusCode == HttpStatus.unauthorized) {
+        _cachedSession = null;
         throw Exception(
           'Attendance records not published yet. Please try again later.',
         );
@@ -406,6 +1009,13 @@ class AusAttendanceService {
       if (showResp.statusCode != HttpStatus.ok) {
         throw Exception('Could not fetch attendance right now');
       }
+
+      _emit(
+        onStatus,
+        AttendanceFetchStage.parsing,
+        'Parsing records',
+        normalizedRoll,
+      );
 
       String profileHtml;
       try {
@@ -466,6 +1076,17 @@ class AusAttendanceService {
         parsedMap['academicInsights'] = academicInsights;
       }
 
+      // Refresh cached session timestamp & updated cookies on success
+      if (_cachedSession?.rollNumber == normalizedRoll.toUpperCase()) {
+        _cachedSession = _CachedAusSession(
+          rollNumber: normalizedRoll.toUpperCase(),
+          passwordHash: password.hashCode,
+          cookies: Map<String, String>.from(cookies),
+          userAgent: userAgent,
+          authenticatedAt: DateTime.now(),
+        );
+      }
+
       final hasReport = parsedMap['hasReport'] as bool? ?? false;
       final subjectsList = parsedMap['subjects'] as List? ?? [];
       if (subjectsList.isEmpty && !hasReport) {
@@ -500,7 +1121,13 @@ class AusAttendanceService {
       if (e is Exception &&
           (e.toString().contains('Invalid credentials') ||
               e.toString().contains('Attendance data was not found') ||
+              e.toString().contains('Attendance records not published') ||
               e.toString().contains('Could not fetch attendance') ||
+              e.toString().contains('Could not sign in') ||
+              e.toString().contains('Could not reach') ||
+              e.toString().contains('verification timed out') ||
+              e.toString().contains('timed out') ||
+              e.toString().contains('did not load') ||
               e.toString().contains('temporarily unavailable'))) {
         rethrow;
       }
@@ -516,6 +1143,7 @@ class AusAttendanceService {
     required String path,
     required Map<String, String> cookies,
     required bool followRedirects,
+    String userAgent = _defaultUserAgent,
     String? body,
     String? contentType,
     Map<String, String>? extraHeaders,
@@ -527,7 +1155,7 @@ class AusAttendanceService {
     while (true) {
       final request = await _openRequest(client, currentMethod, currentUri);
       request.followRedirects = false;
-      request.headers.set(HttpHeaders.userAgentHeader, _userAgent);
+      request.headers.set(HttpHeaders.userAgentHeader, userAgent);
       request.headers.set(
         HttpHeaders.acceptHeader,
         'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
@@ -764,7 +1392,7 @@ class AusAttendanceService {
         if (m != null) overallResult = m.group(1);
       }
 
-      print('[AusAttendanceService] _parseAcademicMarks success: CGPA=$cgpa, Semesters=${semesters.length}, Passed=$passedTotal, Failed=$failedTotal');
+      debugPrint('[AusAttendanceService] _parseAcademicMarks success: CGPA=$cgpa, Semesters=${semesters.length}, Passed=$passedTotal, Failed=$failedTotal');
 
       if (cgpa != null || semesters.isNotEmpty) {
         return {
@@ -778,7 +1406,7 @@ class AusAttendanceService {
       }
       return null;
     } catch (e) {
-      print('[AusAttendanceService] _parseAcademicMarks error: $e');
+      debugPrint('[AusAttendanceService] _parseAcademicMarks error: $e');
       return null;
     }
   }
@@ -1020,10 +1648,8 @@ class AusAttendanceService {
 
   static void _debugResponse(String label, int statusCode, String body) {
     final preview = body.length <= 500 ? body : body.substring(0, 500);
-    // ignore: avoid_print
-    print('$label response code: $statusCode');
-    // ignore: avoid_print
-    print('$label response body preview: $preview');
+    debugPrint('$label response code: $statusCode');
+    debugPrint('$label response body preview: $preview');
   }
 }
 

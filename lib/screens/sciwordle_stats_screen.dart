@@ -93,7 +93,7 @@ class _SciwordleStatsScreenState extends State<SciwordleStatsScreen> {
         centerTitle: true,
       ),
       body: _loading
-          ? const Center(child: M3ExpressiveShapeLoader(size: 48))
+          ? const Center(child: M3ExpressiveShapeLoader(size: 64))
           : RefreshIndicator(
               color: U.primary,
               backgroundColor: U.surface,

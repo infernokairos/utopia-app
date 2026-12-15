@@ -199,7 +199,7 @@ class _UniversitySelectionScreenState extends State<UniversitySelectionScreen> {
             Expanded(
               child: _isLoading
                   ? const Center(
-                      child: M3ExpressiveShapeLoader(size: 48),
+                      child: M3ExpressiveShapeLoader(size: 64),
                     )
                   : RefreshIndicator(
                       onRefresh: () async => _subscribeToUniversities(),

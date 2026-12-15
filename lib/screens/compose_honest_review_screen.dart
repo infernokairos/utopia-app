@@ -218,7 +218,7 @@ class _ComposeHonestReviewScreenState extends State<ComposeHonestReviewScreen> {
                   child: Column(
                     mainAxisAlignment: MainAxisAlignment.center,
                     children: [
-                      const M3ExpressiveShapeLoader(size: 48),
+                      const M3ExpressiveShapeLoader(size: 64),
                       const SizedBox(height: 12),
                       Text('Submitting your review...', style: GoogleFonts.robotoFlex(color: U.sub, fontSize: 13)),
                     ],

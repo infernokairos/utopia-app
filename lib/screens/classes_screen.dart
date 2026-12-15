@@ -204,7 +204,7 @@ class _ClassesScreenState extends State<ClassesScreen> {
                     child: isCreating
                         ? Center(
                             child: M3ExpressiveShapeLoader(
-                              size: 28,
+                              size: 34,
                               showContainer: false,
                               color: U.primary,
                             ),
@@ -342,7 +342,7 @@ class _ClassesScreenState extends State<ClassesScreen> {
                     child: isJoining
                         ? Center(
                             child: M3ExpressiveShapeLoader(
-                              size: 28,
+                              size: 34,
                               showContainer: false,
                               color: U.primary,
                             ),
@@ -677,7 +677,7 @@ class _ClassesScreenState extends State<ClassesScreen> {
       ),
       body: SafeArea(
         child: _isLoading
-            ? const Center(child: M3ExpressiveShapeLoader(size: 48))
+            ? const Center(child: M3ExpressiveShapeLoader(size: 64))
             : sortedClasses.isEmpty
                 ? Center(
                     child: Padding(

@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io' show Platform;
+import 'dart:math' as math;
 import 'dart:ui';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
@@ -37,6 +38,7 @@ import 'widgets/m3_expressive_shape_loader.dart';
 import 'services/event_service.dart';
 import 'theme/m3_expressive_theme.dart';
 import 'widgets/app_motion.dart';
+import 'widgets/home_attendance_cards.dart';
 import 'widgets/post_login_handoff.dart';
 
 final GlobalKey<NavigatorState> navigatorKey = GlobalKey<NavigatorState>();
@@ -83,10 +85,14 @@ class AppTheme {
     required Brightness brightness,
     DynamicSchemeVariant variant = DynamicSchemeVariant.tonalSpot,
   }) {
-    final cs = ColorScheme.fromSeed(
+    final base = ColorScheme.fromSeed(
       seedColor: seedColor,
       brightness: brightness,
       dynamicSchemeVariant: variant,
+    );
+    final cs = _enhanceContrast(
+      base,
+      isNeutral: variant == DynamicSchemeVariant.neutral,
     );
     String toHex(Color c) {
       final rgb = c.toARGB32() & 0x00FFFFFF;
@@ -102,6 +108,372 @@ class AppTheme {
       mermaidPrimary: toHex(cs.primary),
       mermaidBackground: toHex(cs.surfaceContainer),
       mermaidLine: toHex(cs.onSurface),
+    );
+  }
+
+  static Color _shiftHsl(
+    Color color, {
+    double? lightness,
+    double? minLightness,
+    double? maxLightness,
+    double satBoost = 0.0,
+    double? maxSat,
+  }) {
+    final hsl = HSLColor.fromColor(color);
+    var s = hsl.saturation;
+    if (satBoost > 0 && s > 0.05) {
+      s = (s + (1.0 - s) * satBoost).clamp(0.0, maxSat ?? 0.94);
+    } else if (maxSat != null && s > maxSat) {
+      s = maxSat;
+    }
+    var l = lightness ?? hsl.lightness;
+    if (minLightness != null && l < minLightness) l = minLightness;
+    if (maxLightness != null && l > maxLightness) l = maxLightness;
+    return hsl
+        .withSaturation(s.clamp(0.0, 1.0))
+        .withLightness(l.clamp(0.0, 1.0))
+        .toColor();
+  }
+
+  static double _contrastRatio(Color a, Color b) {
+    final la = a.computeLuminance();
+    final lb = b.computeLuminance();
+    return (math.max(la, lb) + 0.05) / (math.min(la, lb) + 0.05);
+  }
+
+  static Color _ensureContrastOn(
+    Color fg,
+    Color bg, {
+    required double minRatio,
+    required bool lighten,
+  }) {
+    var hsl = HSLColor.fromColor(fg);
+    for (var i = 0; i < 24; i++) {
+      final candidate = hsl.toColor();
+      if (_contrastRatio(candidate, bg) >= minRatio) {
+        return candidate;
+      }
+      final nextL = lighten
+          ? (hsl.lightness + 0.03).clamp(0.0, 0.98)
+          : (hsl.lightness - 0.03).clamp(0.06, 1.0);
+      if (nextL == hsl.lightness) break;
+      hsl = hsl.withLightness(nextL);
+    }
+    return hsl.toColor();
+  }
+
+  static Color _onColorFor(Color bg, {required double satCap}) {
+    final darkCandidate = _shiftHsl(bg, lightness: 0.08, maxSat: satCap);
+    final lightCandidate = _shiftHsl(bg, lightness: 0.97, maxSat: 0.14);
+    return _contrastRatio(darkCandidate, bg) >=
+            _contrastRatio(lightCandidate, bg)
+        ? darkCandidate
+        : lightCandidate;
+  }
+
+  static ColorScheme _enhanceContrast(
+    ColorScheme cs, {
+    required bool isNeutral,
+  }) {
+    if (cs.brightness == Brightness.dark) {
+      final primaryBoost = isNeutral ? 0.0 : 0.22;
+      final secondaryBoost = isNeutral ? 0.0 : 0.14;
+      final tertiaryBoost = isNeutral ? 0.0 : 0.18;
+
+      final cardSurface = _shiftHsl(
+        cs.surfaceContainer,
+        lightness: 0.128,
+        maxSat: 0.22,
+      );
+      final primary = _ensureContrastOn(
+        _shiftHsl(
+          cs.primary,
+          satBoost: primaryBoost,
+          minLightness: 0.67,
+          maxLightness: 0.77,
+          maxSat: isNeutral ? 0.26 : 0.92,
+        ),
+        cardSurface,
+        minRatio: 5.5,
+        lighten: true,
+      );
+      final secondary = _ensureContrastOn(
+        _shiftHsl(
+          cs.secondary,
+          satBoost: secondaryBoost,
+          minLightness: 0.71,
+          maxLightness: 0.80,
+          maxSat: isNeutral ? 0.20 : 0.72,
+        ),
+        cardSurface,
+        minRatio: 4.8,
+        lighten: true,
+      );
+      final tertiary = _ensureContrastOn(
+        _shiftHsl(
+          cs.tertiary,
+          satBoost: tertiaryBoost,
+          minLightness: 0.69,
+          maxLightness: 0.79,
+          maxSat: isNeutral ? 0.24 : 0.85,
+        ),
+        cardSurface,
+        minRatio: 4.8,
+        lighten: true,
+      );
+
+      final primaryContainer = _shiftHsl(
+        cs.primaryContainer,
+        satBoost: primaryBoost,
+        lightness: 0.255,
+        maxSat: isNeutral ? 0.22 : 0.85,
+      );
+      final secondaryContainer = _shiftHsl(
+        cs.secondaryContainer,
+        satBoost: secondaryBoost,
+        lightness: 0.205,
+        maxSat: isNeutral ? 0.18 : 0.58,
+      );
+      final tertiaryContainer = _shiftHsl(
+        cs.tertiaryContainer,
+        satBoost: tertiaryBoost,
+        lightness: 0.24,
+        maxSat: isNeutral ? 0.20 : 0.75,
+      );
+
+      return cs.copyWith(
+        primary: primary,
+        onPrimary: _onColorFor(primary, satCap: 0.65),
+        primaryContainer: primaryContainer,
+        onPrimaryContainer: _ensureContrastOn(
+          _shiftHsl(
+            cs.onPrimaryContainer,
+            satBoost: isNeutral ? 0.0 : 0.10,
+            lightness: 0.94,
+            maxSat: 0.90,
+          ),
+          primaryContainer,
+          minRatio: 5.5,
+          lighten: true,
+        ),
+        secondary: secondary,
+        onSecondary: _onColorFor(secondary, satCap: 0.50),
+        secondaryContainer: secondaryContainer,
+        onSecondaryContainer: _ensureContrastOn(
+          _shiftHsl(
+            cs.onSecondaryContainer,
+            lightness: 0.92,
+            maxSat: 0.70,
+          ),
+          secondaryContainer,
+          minRatio: 5.0,
+          lighten: true,
+        ),
+        tertiary: tertiary,
+        onTertiary: _onColorFor(tertiary, satCap: 0.55),
+        tertiaryContainer: tertiaryContainer,
+        onTertiaryContainer: _ensureContrastOn(
+          _shiftHsl(
+            cs.onTertiaryContainer,
+            lightness: 0.92,
+            maxSat: 0.80,
+          ),
+          tertiaryContainer,
+          minRatio: 5.0,
+          lighten: true,
+        ),
+        error: _shiftHsl(
+          cs.error,
+          satBoost: 0.12,
+          minLightness: 0.73,
+          maxLightness: 0.80,
+        ),
+        errorContainer: _shiftHsl(
+          cs.errorContainer,
+          satBoost: 0.10,
+          lightness: 0.25,
+        ),
+        onErrorContainer: _shiftHsl(cs.onErrorContainer, lightness: 0.94),
+        surface: _shiftHsl(cs.surface, lightness: 0.050, maxSat: 0.22),
+        onSurface: _shiftHsl(cs.onSurface, lightness: 0.955, maxSat: 0.10),
+        onSurfaceVariant: _shiftHsl(
+          cs.onSurfaceVariant,
+          lightness: 0.745,
+          maxSat: 0.16,
+        ),
+        surfaceDim: _shiftHsl(cs.surfaceDim, lightness: 0.042, maxSat: 0.22),
+        surfaceBright: _shiftHsl(
+          cs.surfaceBright,
+          lightness: 0.255,
+          maxSat: 0.22,
+        ),
+        surfaceContainerLowest: _shiftHsl(
+          cs.surfaceContainerLowest,
+          lightness: 0.030,
+          maxSat: 0.22,
+        ),
+        surfaceContainerLow: _shiftHsl(
+          cs.surfaceContainerLow,
+          lightness: 0.074,
+          maxSat: 0.22,
+        ),
+        surfaceContainer: cardSurface,
+        surfaceContainerHigh: _shiftHsl(
+          cs.surfaceContainerHigh,
+          lightness: 0.172,
+          maxSat: 0.22,
+        ),
+        surfaceContainerHighest: _shiftHsl(
+          cs.surfaceContainerHighest,
+          lightness: 0.220,
+          maxSat: 0.22,
+        ),
+        outline: _shiftHsl(cs.outline, lightness: 0.60, maxSat: 0.18),
+        outlineVariant: _shiftHsl(
+          cs.outlineVariant,
+          lightness: 0.32,
+          maxSat: 0.20,
+        ),
+      );
+    }
+
+    final primaryBoost = isNeutral ? 0.0 : 0.14;
+    final secondaryBoost = isNeutral ? 0.0 : 0.10;
+    final tertiaryBoost = isNeutral ? 0.0 : 0.12;
+
+    final cardSurface = _shiftHsl(
+      cs.surfaceContainer,
+      lightness: 0.916,
+      maxSat: 0.22,
+    );
+    final primary = _ensureContrastOn(
+      _shiftHsl(
+        cs.primary,
+        satBoost: primaryBoost,
+        minLightness: 0.30,
+        maxLightness: 0.40,
+        maxSat: isNeutral ? 0.26 : 0.90,
+      ),
+      cardSurface,
+      minRatio: 4.8,
+      lighten: false,
+    );
+    final secondary = _ensureContrastOn(
+      _shiftHsl(
+        cs.secondary,
+        satBoost: secondaryBoost,
+        minLightness: 0.32,
+        maxLightness: 0.42,
+        maxSat: isNeutral ? 0.20 : 0.70,
+      ),
+      cardSurface,
+      minRatio: 4.6,
+      lighten: false,
+    );
+    final tertiary = _ensureContrastOn(
+      _shiftHsl(
+        cs.tertiary,
+        satBoost: tertiaryBoost,
+        minLightness: 0.31,
+        maxLightness: 0.41,
+        maxSat: isNeutral ? 0.22 : 0.82,
+      ),
+      cardSurface,
+      minRatio: 4.6,
+      lighten: false,
+    );
+
+    final primaryContainer = _shiftHsl(
+      cs.primaryContainer,
+      satBoost: isNeutral ? 0.0 : 0.12,
+      lightness: 0.865,
+      maxSat: isNeutral ? 0.20 : 0.85,
+    );
+    final secondaryContainer = _shiftHsl(
+      cs.secondaryContainer,
+      satBoost: isNeutral ? 0.0 : 0.08,
+      lightness: 0.875,
+      maxSat: isNeutral ? 0.18 : 0.60,
+    );
+    final tertiaryContainer = _shiftHsl(
+      cs.tertiaryContainer,
+      satBoost: isNeutral ? 0.0 : 0.10,
+      lightness: 0.87,
+      maxSat: isNeutral ? 0.20 : 0.72,
+    );
+
+    return cs.copyWith(
+      primary: primary,
+      onPrimary: _onColorFor(primary, satCap: 0.55),
+      primaryContainer: primaryContainer,
+      onPrimaryContainer: _ensureContrastOn(
+        _shiftHsl(
+          cs.onPrimaryContainer,
+          lightness: 0.14,
+          maxSat: 0.75,
+        ),
+        primaryContainer,
+        minRatio: 5.5,
+        lighten: false,
+      ),
+      secondary: secondary,
+      onSecondary: _onColorFor(secondary, satCap: 0.45),
+      secondaryContainer: secondaryContainer,
+      onSecondaryContainer: _ensureContrastOn(
+        _shiftHsl(
+          cs.onSecondaryContainer,
+          lightness: 0.15,
+          maxSat: 0.65,
+        ),
+        secondaryContainer,
+        minRatio: 5.0,
+        lighten: false,
+      ),
+      tertiary: tertiary,
+      onTertiary: _onColorFor(tertiary, satCap: 0.50),
+      tertiaryContainer: tertiaryContainer,
+      onTertiaryContainer: _ensureContrastOn(
+        _shiftHsl(
+          cs.onTertiaryContainer,
+          lightness: 0.15,
+          maxSat: 0.70,
+        ),
+        tertiaryContainer,
+        minRatio: 5.0,
+        lighten: false,
+      ),
+      surface: _shiftHsl(cs.surface, lightness: 0.975, maxSat: 0.22),
+      onSurface: _shiftHsl(cs.onSurface, lightness: 0.095, maxSat: 0.14),
+      onSurfaceVariant: _shiftHsl(
+        cs.onSurfaceVariant,
+        lightness: 0.305,
+        maxSat: 0.18,
+      ),
+      surfaceDim: _shiftHsl(cs.surfaceDim, lightness: 0.865, maxSat: 0.22),
+      surfaceBright: const Color(0xFFFFFFFF),
+      surfaceContainerLowest: const Color(0xFFFFFFFF),
+      surfaceContainerLow: _shiftHsl(
+        cs.surfaceContainerLow,
+        lightness: 0.950,
+        maxSat: 0.22,
+      ),
+      surfaceContainer: cardSurface,
+      surfaceContainerHigh: _shiftHsl(
+        cs.surfaceContainerHigh,
+        lightness: 0.880,
+        maxSat: 0.22,
+      ),
+      surfaceContainerHighest: _shiftHsl(
+        cs.surfaceContainerHighest,
+        lightness: 0.842,
+        maxSat: 0.22,
+      ),
+      outline: _shiftHsl(cs.outline, lightness: 0.44, maxSat: 0.18),
+      outlineVariant: _shiftHsl(
+        cs.outlineVariant,
+        lightness: 0.735,
+        maxSat: 0.20,
+      ),
     );
   }
 
@@ -145,43 +517,43 @@ const _interceptorDefaultDark = AppTheme(
   label: 'Default',
   description: 'Canonical Material 3 dark',
   mermaidPrimary: '#D0BCFF',
-  mermaidBackground: '#211F26',
-  mermaidLine: '#E6E1E5',
+  mermaidBackground: '#201D29',
+  mermaidLine: '#F4EFF9',
   colorScheme: ColorScheme(
     brightness: Brightness.dark,
     primary: Color(0xFFD0BCFF),
-    onPrimary: Color(0xFF381E72),
-    primaryContainer: Color(0xFF4F378B),
-    onPrimaryContainer: Color(0xFFEADDFF),
-    secondary: Color(0xFFCCC2DC),
-    onSecondary: Color(0xFF332D41),
-    secondaryContainer: Color(0xFF4A4458),
-    onSecondaryContainer: Color(0xFFE8DEF8),
-    tertiary: Color(0xFFEFB8C8),
-    onTertiary: Color(0xFF492532),
-    tertiaryContainer: Color(0xFF633B48),
-    onTertiaryContainer: Color(0xFFFFD8E4),
-    error: Color(0xFFF2B8B5),
-    onError: Color(0xFF601410),
+    onPrimary: Color(0xFF2A1163),
+    primaryContainer: Color(0xFF563B99),
+    onPrimaryContainer: Color(0xFFF3EBFF),
+    secondary: Color(0xFFD4C8E8),
+    onSecondary: Color(0xFF2C243C),
+    secondaryContainer: Color(0xFF433B57),
+    onSecondaryContainer: Color(0xFFEEE6FC),
+    tertiary: Color(0xFFF6B9CC),
+    onTertiary: Color(0xFF461D2B),
+    tertiaryContainer: Color(0xFF6E3D4F),
+    onTertiaryContainer: Color(0xFFFFE0EA),
+    error: Color(0xFFF4B4B0),
+    onError: Color(0xFF58100C),
     errorContainer: Color(0xFF8C1D18),
-    onErrorContainer: Color(0xFFF9DEDC),
-    surface: Color(0xFF141218),
-    onSurface: Color(0xFFE6E1E5),
-    onSurfaceVariant: Color(0xFFCAC4D0),
-    surfaceDim: Color(0xFF141218),
-    surfaceBright: Color(0xFF3B383E),
-    surfaceContainerLowest: Color(0xFF0F0D13),
-    surfaceContainerLow: Color(0xFF1D1B20),
-    surfaceContainer: Color(0xFF211F26),
-    surfaceContainerHigh: Color(0xFF2B2930),
-    surfaceContainerHighest: Color(0xFF36343B),
-    outline: Color(0xFF938F99),
-    outlineVariant: Color(0xFF49454F),
+    onErrorContainer: Color(0xFFFCE4E2),
+    surface: Color(0xFF0E0C13),
+    onSurface: Color(0xFFF4EFF9),
+    onSurfaceVariant: Color(0xFFC5BDD1),
+    surfaceDim: Color(0xFF0B0A10),
+    surfaceBright: Color(0xFF3E384D),
+    surfaceContainerLowest: Color(0xFF08070B),
+    surfaceContainerLow: Color(0xFF14121B),
+    surfaceContainer: Color(0xFF201D29),
+    surfaceContainerHigh: Color(0xFF2B2737),
+    surfaceContainerHighest: Color(0xFF373245),
+    outline: Color(0xFFA098AE),
+    outlineVariant: Color(0xFF564F65),
     shadow: Colors.black,
     scrim: Colors.black,
-    inverseSurface: Color(0xFFE6E1E5),
-    onInverseSurface: Color(0xFF313033),
-    inversePrimary: Color(0xFF6750A4),
+    inverseSurface: Color(0xFFF4EFF9),
+    onInverseSurface: Color(0xFF2E2C33),
+    inversePrimary: Color(0xFF5D42A1),
   ),
 );
 
@@ -190,42 +562,42 @@ const _interceptorDefaultLight = AppTheme(
   accentId: 'default',
   label: 'Default',
   description: 'Canonical Material 3 light',
-  mermaidPrimary: '#6750A4',
-  mermaidBackground: '#F3EDF7',
-  mermaidLine: '#1D1B20',
+  mermaidPrimary: '#5D42A1',
+  mermaidBackground: '#EAE1F3',
+  mermaidLine: '#17141D',
   colorScheme: ColorScheme(
     brightness: Brightness.light,
-    primary: Color(0xFF6750A4),
+    primary: Color(0xFF5D42A1),
     onPrimary: Color(0xFFFFFFFF),
-    primaryContainer: Color(0xFFEADDFF),
-    onPrimaryContainer: Color(0xFF21005D),
-    secondary: Color(0xFF625B71),
+    primaryContainer: Color(0xFFE6D6FF),
+    onPrimaryContainer: Color(0xFF1D0056),
+    secondary: Color(0xFF5D546E),
     onSecondary: Color(0xFFFFFFFF),
-    secondaryContainer: Color(0xFFE8DEF8),
-    onSecondaryContainer: Color(0xFF1D192B),
-    tertiary: Color(0xFF7D5260),
+    secondaryContainer: Color(0xFFE5DAF6),
+    onSecondaryContainer: Color(0xFF1B1629),
+    tertiary: Color(0xFF7B4B5C),
     onTertiary: Color(0xFFFFFFFF),
-    tertiaryContainer: Color(0xFFFFD8E4),
-    onTertiaryContainer: Color(0xFF31111D),
+    tertiaryContainer: Color(0xFFFFD6E3),
+    onTertiaryContainer: Color(0xFF300D1B),
     error: Color(0xFFB3261E),
     onError: Color(0xFFFFFFFF),
     errorContainer: Color(0xFFF9DEDC),
     onErrorContainer: Color(0xFF410E0B),
-    surface: Color(0xFFFEF7FF),
-    onSurface: Color(0xFF1D1B20),
-    onSurfaceVariant: Color(0xFF49454F),
-    surfaceDim: Color(0xFFDED8E1),
-    surfaceBright: Color(0xFFFEF7FF),
+    surface: Color(0xFFFCF9FF),
+    onSurface: Color(0xFF17141D),
+    onSurfaceVariant: Color(0xFF494354),
+    surfaceDim: Color(0xFFD7CEE6),
+    surfaceBright: Color(0xFFFFFFFF),
     surfaceContainerLowest: Color(0xFFFFFFFF),
-    surfaceContainerLow: Color(0xFFF7F2FA),
-    surfaceContainer: Color(0xFFF3EDF7),
-    surfaceContainerHigh: Color(0xFFECE6F0),
-    surfaceContainerHighest: Color(0xFFE6E0E9),
-    outline: Color(0xFF79747E),
-    outlineVariant: Color(0xFFCAC4D0),
+    surfaceContainerLow: Color(0xFFF3EDF9),
+    surfaceContainer: Color(0xFFEAE1F3),
+    surfaceContainerHigh: Color(0xFFE1D6ED),
+    surfaceContainerHighest: Color(0xFFD7CBE6),
+    outline: Color(0xFF746E80),
+    outlineVariant: Color(0xFFC0B6CE),
     shadow: Colors.black,
     scrim: Colors.black,
-    inverseSurface: Color(0xFF313033),
+    inverseSurface: Color(0xFF2E2C33),
     onInverseSurface: Color(0xFFF4EFF4),
     inversePrimary: Color(0xFFD0BCFF),
   ),
@@ -795,10 +1167,13 @@ class AppLoadingOverlay extends StatelessWidget {
                   color: U.bg.withValues(alpha: 0.85),
                   child: Center(
                     child: Container(
-                      padding: const EdgeInsets.all(24),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 30,
+                        vertical: 24,
+                      ),
                       decoration: BoxDecoration(
                         color: U.surface,
-                        borderRadius: BorderRadius.circular(16),
+                        borderRadius: BorderRadius.circular(22),
                         border: Border.all(color: U.border),
                         boxShadow: [
                           BoxShadow(
@@ -812,7 +1187,7 @@ class AppLoadingOverlay extends StatelessWidget {
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           M3ExpressiveShapeLoader(
-                            size: 44,
+                            size: 64,
                             color: U.primary,
                           ),
                           const SizedBox(height: 16),
@@ -966,6 +1341,13 @@ void main() async {
         await _loadAppToggleSettings();
       } catch (e) {
         debugPrint('Failed to load app toggle settings: $e');
+      }
+    }(),
+    () async {
+      try {
+        await HomeAttendancePrefs.load();
+      } catch (e) {
+        debugPrint('Failed to preload attendance card prefs: $e');
       }
     }(),
   ]);
@@ -1150,6 +1532,15 @@ class U {
     }());
   }
 
+  static AppTheme cycleNextTheme() {
+    final current = appThemeNotifier.value;
+    final palette = themesForBrightness(current.isDark);
+    final idx = palette.indexWhere((t) => t.key == current.key);
+    final next = palette[(idx + 1) % palette.length];
+    applyTheme(next.key);
+    return next;
+  }
+
   static String sanitizeDisplayName(String? name) {
     var clean = (name ?? '').trim();
     if (clean.isEmpty) return 'Student';
@@ -1171,6 +1562,7 @@ class U {
     }
 
     return deduplicated.map((word) {
+      if (RegExp(r'[^\x00-\x7F]').hasMatch(word)) return word;
       if (word.length <= 1) return word.toUpperCase();
       // If it looks like a roll number / alphanumeric ID (e.g. 25B11CE000), keep uppercase
       if (RegExp(r'^\d+[a-zA-Z]+\d+').hasMatch(word)) return word.toUpperCase();
@@ -1272,6 +1664,8 @@ class UtopiaApp extends StatelessWidget {
           debugShowCheckedModeBanner: false,
           navigatorKey: navigatorKey,
           theme: m3Theme,
+          themeAnimationDuration: const Duration(milliseconds: 380),
+          themeAnimationCurve: Curves.easeOutCubic,
           home: const AppLoadingOverlay(child: AuthGate()),
         );
       },

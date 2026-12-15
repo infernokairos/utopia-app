@@ -300,7 +300,7 @@ class _WhatsAppProfileCropScreenState extends State<WhatsAppProfileCropScreen>
               child: _isLoading
                   ? const Center(
                       child: M3ExpressiveShapeLoader(
-                        size: 48,
+                        size: 64,
                         color: Color(0xFF00A884),
                       ),
                     )

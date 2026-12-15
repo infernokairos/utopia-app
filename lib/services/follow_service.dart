@@ -225,6 +225,7 @@ class FollowService {
               'requestDocId': doc.id,
               'uid': followerId,
               ...?userDoc.data(),
+              'requestCreatedAt': doc.data()['createdAt'],
             });
           }
         } catch (_) {}
@@ -421,7 +422,10 @@ class FollowService {
         });
       }
 
-      // 3. Dispatch push notification to the original requester
+      // 3. Clean up link_request notifications & refresh home badge
+      await _cleanupLinkRequestNotifications(requesterId, receiverId);
+
+      // 4. Dispatch push notification to the original requester
       try {
         final currentUser = FirebaseAuth.instance.currentUser;
         final accepterName = UtopiaApp.sanitizeDisplayName(
@@ -502,7 +506,51 @@ class FollowService {
 
   /// Decline / ignore a link request.
   Future<void> declineRequest(String requestDocId) async {
+    String requesterId = '';
+    String receiverId = '';
+    try {
+      final requestDoc = await _db.collection('follows').doc(requestDocId).get();
+      final data = requestDoc.data();
+      if (data != null) {
+        requesterId = (data['followerId'] ?? '').toString();
+        receiverId = (data['followingId'] ?? '').toString();
+      }
+    } catch (_) {}
+
     await _db.collection('follows').doc(requestDocId).delete();
+    await _cleanupLinkRequestNotifications(requesterId, receiverId);
+  }
+
+  /// Removes stale `link_request` / `follow_request` docs in `notifications`
+  /// once the underlying request has been accepted or declined, and refreshes
+  /// the home notification indicator.
+  Future<void> _cleanupLinkRequestNotifications(
+    String requesterId,
+    String receiverId,
+  ) async {
+    try {
+      if (requesterId.isNotEmpty && receiverId.isNotEmpty) {
+        final snap = await _db
+            .collection('notifications')
+            .where('recipientId', isEqualTo: receiverId)
+            .where('senderId', isEqualTo: requesterId)
+            .get();
+        final toDelete = snap.docs.where((d) {
+          final type = (d.data()['type'] ?? '').toString();
+          return type == 'link_request' || type == 'follow_request';
+        }).toList();
+        if (toDelete.isNotEmpty) {
+          final batch = _db.batch();
+          for (final doc in toDelete) {
+            batch.delete(doc.reference);
+          }
+          await batch.commit();
+        }
+      }
+    } catch (e) {
+      debugPrint('Error cleaning up link request notifications: $e');
+    }
+    unawaited(NotificationService.refreshInAppNotificationCount());
   }
 
   /// Remove link with [uid] (alias to unlink).

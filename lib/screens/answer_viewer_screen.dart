@@ -243,15 +243,15 @@ class _AnswerViewerScreenState extends State<AnswerViewerScreen> with SingleTick
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
             Container(
-              width: 56,
-              height: 56,
-              padding: const EdgeInsets.all(12),
+              width: 72,
+              height: 72,
+              padding: const EdgeInsets.all(14),
               decoration: BoxDecoration(
                 color: U.primary.withValues(alpha: 0.05),
                 shape: BoxShape.circle,
               ),
               child: M3ExpressiveShapeLoader(
-                size: 20,
+                size: 44,
                 showContainer: false,
                 color: U.primary,
               ),

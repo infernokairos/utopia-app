@@ -383,7 +383,7 @@ class _RequestsSkeleton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return const Center(
-      child: M3ExpressiveShapeLoader(size: 48),
+      child: M3ExpressiveShapeLoader(size: 64),
     );
   }
 }

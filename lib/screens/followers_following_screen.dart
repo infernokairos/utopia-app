@@ -145,7 +145,7 @@ class _UserList extends StatelessWidget {
         }
 
         if (snap.connectionState == ConnectionState.waiting) {
-          return const Center(child: M3ExpressiveShapeLoader(size: 48));
+          return const Center(child: M3ExpressiveShapeLoader(size: 64));
         }
 
         final uids = snap.data ?? [];
@@ -339,7 +339,7 @@ class _UserRowState extends State<_UserRow> {
           return const SizedBox(
             height: 68,
             child: Center(
-              child: M3ExpressiveShapeLoader(size: 20, showContainer: false),
+              child: M3ExpressiveShapeLoader(size: 30, showContainer: false),
             ),
           );
         }

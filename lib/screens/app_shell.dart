@@ -12,6 +12,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../main.dart';
 import '../services/app_update_service.dart';
 import '../services/follow_service.dart';
+import '../services/notification_service.dart';
+import '../services/quick_auth_service.dart';
 import '../services/uni_chat_service.dart';
 import '../theme/m3_expressive_theme.dart';
 import '../widgets/app_motion.dart';
@@ -24,6 +26,8 @@ import 'friends_screen.dart';
 import 'people_screen.dart';
 import 'profile_screen.dart';
 import 'projects_feed_screen.dart';
+import 'saved_files_screen.dart';
+import 'timetable_screen.dart';
 import 'uni_chat_screen.dart';
 
 class AppShell extends StatefulWidget {
@@ -51,9 +55,11 @@ class _AppShellState extends State<AppShell> {
     for (final tab in DesktopTab.values) tab: GlobalKey<NavigatorState>(),
   };
   final FollowService _followService = FollowService();
+  bool Function()? _academicsBackHandler;
 
   final List<Widget?> _screens = [
     const FocusScreen(),
+    null,
     null,
     null,
   ];
@@ -62,9 +68,19 @@ class _AppShellState extends State<AppShell> {
     if (_screens[index] == null) {
       switch (index) {
         case 1:
-          _screens[index] = const PeopleScreen();
+          _screens[index] = AcademicsScreen(
+            universityId: U.cachedUniversityId.isNotEmpty
+                ? U.cachedUniversityId
+                : null,
+            onRegisterBackHandler: (handler) {
+              _academicsBackHandler = handler;
+            },
+          );
           break;
         case 2:
+          _screens[index] = const PeopleScreen();
+          break;
+        case 3:
           _screens[index] = const ProfileScreen();
           break;
       }
@@ -77,6 +93,7 @@ class _AppShellState extends State<AppShell> {
     super.initState();
     _pageController = PageController(initialPage: _index);
     _syncCreatedAt(); // backfill join date for existing logged-in users
+    unawaited(QuickAuthService.instance.ensureCredentialsForCurrentUser());
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       if (mounted) {
         await AppUpdateService.checkForUpdate(context);
@@ -163,6 +180,9 @@ class _AppShellState extends State<AppShell> {
   void _selectDesktopTab(DesktopTab tab) {
     HapticFeedback.selectionClick();
     FocusManager.instance.primaryFocus?.unfocus();
+    if (tab == DesktopTab.home) {
+      unawaited(NotificationService.refreshInAppNotificationCount());
+    }
     if (_desktopTab == tab) {
       _desktopNavKeys[tab]?.currentState?.popUntil((r) => r.isFirst);
       return;
@@ -177,8 +197,15 @@ class _AppShellState extends State<AppShell> {
     return switch (tab) {
       DesktopTab.home => const FocusScreen(),
       DesktopTab.attendance => const AttendanceScreen(),
+      DesktopTab.timetable => const TimetableScreen(),
       DesktopTab.campusChat => UniChatScreen(universityId: uniId),
-      DesktopTab.academics => AcademicsScreen(universityId: uniId),
+      DesktopTab.savedFiles => const SavedFilesScreen(),
+      DesktopTab.academics => AcademicsScreen(
+        universityId: uniId,
+        onRegisterBackHandler: (handler) {
+          _academicsBackHandler = handler;
+        },
+      ),
       DesktopTab.friends => const FriendsScreen(),
       DesktopTab.projects => const ProjectsFeedScreen(),
       DesktopTab.people => const PeopleScreen(),
@@ -225,15 +252,20 @@ class _AppShellState extends State<AppShell> {
           canPop: _index == 0,
           onPopInvokedWithResult: (didPop, _) {
             if (!didPop && _index != 0) {
+              if (_index == 1 && (_academicsBackHandler?.call() ?? false)) {
+                return;
+              }
               FocusManager.instance.primaryFocus?.unfocus();
               _setIndex(0);
             }
           },
           child: AnnotatedRegion<SystemUiOverlayStyle>(
             value: systemUiStyle,
-            child: Scaffold(
-              backgroundColor: cs.surfaceContainerLowest,
-              extendBody: false,
+            child: Builder(
+              builder: (context) => Scaffold(
+                backgroundColor:
+                    Theme.of(context).colorScheme.surfaceContainerLowest,
+                extendBody: false,
               body: PageView(
                 controller: _pageController,
                 onPageChanged: (index) {
@@ -246,11 +278,13 @@ class _AppShellState extends State<AppShell> {
                   wrapPage(_getScreen(0)),
                   wrapPage(_getScreen(1)),
                   wrapPage(_getScreen(2)),
+                  wrapPage(_getScreen(3)),
                 ],
               ),
-              bottomNavigationBar: _SharpBottomNavBar(
-                currentIndex: _index,
-                onTap: _setIndex,
+                bottomNavigationBar: _SharpBottomNavBar(
+                  currentIndex: _index,
+                  onTap: _setIndex,
+                ),
               ),
             ),
           ),
@@ -276,6 +310,10 @@ class _AppShellState extends State<AppShell> {
           await nav.maybePop();
           return;
         }
+        if (_desktopTab == DesktopTab.academics &&
+            (_academicsBackHandler?.call() ?? false)) {
+          return;
+        }
         if (_desktopTab != DesktopTab.home) {
           _selectDesktopTab(DesktopTab.home);
         }
@@ -285,9 +323,11 @@ class _AppShellState extends State<AppShell> {
         child: DesktopShellScope(
           activeTab: _desktopTab,
           onSelectTab: _selectDesktopTab,
-          child: Scaffold(
-            backgroundColor: cs.surfaceContainerLowest,
-            body: ValueListenableBuilder<int>(
+          child: Builder(
+            builder: (context) => Scaffold(
+              backgroundColor:
+                  Theme.of(context).colorScheme.surfaceContainerLowest,
+              body: ValueListenableBuilder<int>(
               valueListenable: U.universityNotifier,
               builder: (context, _, _) {
                 return StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
@@ -365,6 +405,7 @@ class _AppShellState extends State<AppShell> {
                   },
                 );
               },
+            ),
             ),
           ),
         ),
@@ -546,6 +587,14 @@ class _DesktopSidebar extends StatelessWidget {
                       compact: compact,
                       onTap: () => onSelectTab(DesktopTab.attendance),
                     ),
+                  _SidebarItem(
+                    label: 'Timetable',
+                    icon: Icons.calendar_view_week_outlined,
+                    activeIcon: Icons.calendar_view_week_rounded,
+                    selected: activeTab == DesktopTab.timetable,
+                    compact: compact,
+                    onTap: () => onSelectTab(DesktopTab.timetable),
+                  ),
                   StreamBuilder<bool>(
                     stream: UniChatService().unreadStatusStream(universityId),
                     initialData: false,
@@ -561,6 +610,14 @@ class _DesktopSidebar extends StatelessWidget {
                         onTap: () => onSelectTab(DesktopTab.campusChat),
                       );
                     },
+                  ),
+                  _SidebarItem(
+                    label: 'Saved Files',
+                    icon: Icons.folder_copy_outlined,
+                    activeIcon: Icons.folder_copy_rounded,
+                    selected: activeTab == DesktopTab.savedFiles,
+                    compact: compact,
+                    onTap: () => onSelectTab(DesktopTab.savedFiles),
                   ),
                   _SidebarItem(
                     label: 'Academics',
@@ -891,6 +948,11 @@ class _SharpBottomNavBar extends StatelessWidget {
       label: 'Home',
     ),
     (
+      icon: Icons.menu_book_outlined,
+      activeIcon: Icons.menu_book_rounded,
+      label: 'Academics',
+    ),
+    (
       icon: Icons.groups_outlined,
       activeIcon: Icons.groups_rounded,
       label: 'People',
@@ -918,8 +980,8 @@ class _SharpBottomNavBar extends StatelessWidget {
       ),
       child: SafeArea(
         top: false,
-        child: SizedBox(
-          height: 68,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 66),
           child: Row(
             children: List.generate(_items.length, (i) {
               final item = _items[i];
@@ -929,24 +991,30 @@ class _SharpBottomNavBar extends StatelessWidget {
                 child: GestureDetector(
                   behavior: HitTestBehavior.opaque,
                   onTap: () => onTap(i),
-                  child: Column(
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 2,
+                      vertical: 8,
+                    ),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: [
                         AnimatedContainer(
                           duration: const Duration(milliseconds: 220),
                           curve: Curves.easeOutCubic,
-                          width: isActive ? 58 : 36,
-                          height: 32,
+                          width: isActive ? 54 : 36,
+                          height: 30,
                           decoration: BoxDecoration(
                             color: isActive
                                 ? cs.primaryContainer
                                 : Colors.transparent,
-                            borderRadius: BorderRadius.circular(16),
+                            borderRadius: BorderRadius.circular(15),
                           ),
                           child: Center(
                             child: Icon(
                               isActive ? item.activeIcon : item.icon,
-                              size: 22,
+                              size: 21,
                               color: isActive
                                   ? cs.onPrimaryContainer
                                   : cs.onSurfaceVariant,
@@ -954,22 +1022,25 @@ class _SharpBottomNavBar extends StatelessWidget {
                           ),
                         ),
                         const SizedBox(height: 4),
-                        Text(
-                          item.label,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: GoogleFonts.inter(
-                            fontSize: 11.5,
-                            fontWeight:
-                                isActive ? FontWeight.w600 : FontWeight.w500,
-                            color: isActive
-                                ? cs.onSurface
-                                : cs.onSurfaceVariant,
+                        FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: Text(
+                            item.label,
+                            maxLines: 1,
+                            style: GoogleFonts.inter(
+                              fontSize: 11,
+                              fontWeight:
+                                  isActive ? FontWeight.w600 : FontWeight.w500,
+                              color: isActive
+                                  ? cs.onSurface
+                                  : cs.onSurfaceVariant,
+                            ),
                           ),
                         ),
                       ],
                     ),
                   ),
+                ),
               );
             }),
           ),

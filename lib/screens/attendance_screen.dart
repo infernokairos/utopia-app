@@ -16,13 +16,39 @@ import '../services/secure_storage_service.dart';
 import '../widgets/utopia_snackbar.dart';
 import '../widgets/m3_expressive_shape_loader.dart';
 import '../models/user_timetable.dart';
+import '../services/google_icon_service.dart';
 import '../services/user_timetable_service.dart';
 import '../theme/m3_expressive_theme.dart';
+import '../widgets/app_motion.dart';
+import '../widgets/connect_attendance_view.dart';
 import '../widgets/desktop_shell_scope.dart';
+import '../widgets/timetable_widgets.dart';
 import 'total_attendance_screen.dart';
 import 'attendance_what_if_tab.dart';
+import 'timetable_screen.dart';
 
 enum _AttendanceViewState { initial, loading, loaded, error }
+
+IconData _resolveAttendanceSubjectIcon(
+  String subject,
+  UserTimetable? timetable,
+) {
+  final custom = timetable?.iconForAttendanceSubject(subject);
+  if (custom != null) return custom;
+
+  final key = subject.toLowerCase();
+  if (key.contains('devc') || key.contains('ppsuc')) {
+    return Icons.code_rounded;
+  }
+  if (key.contains('beee') || key.contains('e.')) {
+    return Icons.electrical_services_rounded;
+  }
+  if (key.contains('iot')) return Icons.memory_rounded;
+  if (key.contains('dtai')) return Icons.auto_awesome_rounded;
+  if (key.contains('env')) return Icons.eco_rounded;
+  if (key.contains('emp')) return Icons.psychology_alt_rounded;
+  return Icons.book_rounded;
+}
 
 enum AttendanceUiStyle { classic, minimal }
 
@@ -52,7 +78,6 @@ class _AttendanceScreenState extends State<AttendanceScreen>
 
   late final AnimationController _glowController;
   _AttendanceViewState _state = _AttendanceViewState.loading;
-  bool _obscurePassword = true;
   String? _errorMessage;
   Map<String, dynamic>? _attendanceData;
   Map<String, String>? _savedCredentials;
@@ -65,10 +90,58 @@ class _AttendanceScreenState extends State<AttendanceScreen>
 
   // ── Live sync & portal status ──
   bool _isSyncingLive = false;
+  bool _isFetchingInitial = false;
+  bool _isSyncingMarks = false;
+  int _fetchUiRequestId = 0;
   bool _portalDown = false;
   String? _portalErrorMessage;
   DateTime? _lastSyncTime;
   final Set<int> _expandedSemesters = {};
+  final Map<String, Future<Map<String, dynamic>>> _calendarFutures = {};
+  Future<List<DailyAttendancePoint>>? _todayPointsFuture;
+  String? _todayPointsRoll;
+  Future<AttendanceComparison>? _comparisonFuture;
+  String? _comparisonKey;
+  bool _showAllTrendSubjects = false;
+
+  void _ensureTodayPointsLoaded(String roll, {bool force = false}) {
+    final normalized = roll.trim().toUpperCase();
+    if (normalized.isEmpty) return;
+    if (force || _todayPointsFuture == null || _todayPointsRoll != normalized) {
+      _todayPointsRoll = normalized;
+      _todayPointsFuture = AttendanceHistoryService.getTodayDailyPoints(
+        normalized,
+      );
+    }
+  }
+
+  void _ensureComparisonLoaded(
+    String roll,
+    Map<String, dynamic> data, {
+    bool force = false,
+  }) {
+    final normalized = roll.trim().toUpperCase();
+    if (normalized.isEmpty) return;
+    final subjectsLen = (data['subjects'] as List?)?.length ?? 0;
+    final key =
+        '$normalized|${data['overallPercentage']}|${data['totalAttended']}|${data['totalClasses']}|$subjectsLen';
+    if (force || _comparisonFuture == null || _comparisonKey != key) {
+      _comparisonKey = key;
+      _comparisonFuture = AttendanceHistoryService.getComparison(
+        normalized,
+        data,
+      );
+    }
+  }
+
+  void _refreshTodayPoints(String roll) {
+    if (!mounted) return;
+    setState(() {
+      _ensureTodayPointsLoaded(roll, force: true);
+      _comparisonFuture = null;
+      _comparisonKey = null;
+    });
+  }
 
   // ── Attendance target threshold (65% or 75%, default 75%) ──
   double _attendanceTarget = 0.75;
@@ -76,6 +149,10 @@ class _AttendanceScreenState extends State<AttendanceScreen>
 
   // ── Coloured Attendance mode (<65% Red, 65-75% Yellow, >75% Normal) ──
   bool _isColoredMode = true;
+
+  // ── Show Today floating button (hidden by default; toggled via 3-dot menu) ──
+  static const String _showTodayBtnPrefKey = 'attendance_show_today_button';
+  bool _showTodayButton = false;
 
   // ── Attendance UI style (Classic vs Minimal) ──
   static const String _uiStylePrefKey = 'attendance_ui_style';
@@ -146,7 +223,6 @@ class _AttendanceScreenState extends State<AttendanceScreen>
   }
 
   Future<void> _showUiStylePickerSheet({bool isFirstTimePrompt = false}) async {
-    AttendanceUiStyle selected = _uiStyle;
     bool didExplicitlyApply = false;
 
     await showModalBottomSheet<void>(
@@ -154,22 +230,20 @@ class _AttendanceScreenState extends State<AttendanceScreen>
       backgroundColor: Colors.transparent,
       isScrollControlled: true,
       builder: (ctx) {
-        return StatefulBuilder(
-          builder: (sheetCtx, setSheetState) {
-            return _AttendanceUiStyleSheet(
-              selectedStyle: selected,
-              isFirstTimePrompt: isFirstTimePrompt,
-              onSelect: (style) {
-                HapticFeedback.selectionClick();
-                setSheetState(() => selected = style);
-                unawaited(_setUiStyle(style));
-              },
-              onConfirm: () {
-                didExplicitlyApply = true;
-                unawaited(_setUiStyle(selected, showFeedback: !isFirstTimePrompt));
-                Navigator.pop(ctx);
-              },
+        return _AttendanceUiStyleSheet(
+          selectedStyle: _uiStyle,
+          isFirstTimePrompt: isFirstTimePrompt,
+          onSelect: (style) {
+            didExplicitlyApply = true;
+            HapticFeedback.selectionClick();
+            final changed = style != _uiStyle;
+            unawaited(
+              _setUiStyle(
+                style,
+                showFeedback: !isFirstTimePrompt && changed,
+              ),
             );
+            Navigator.pop(ctx);
           },
         );
       },
@@ -203,6 +277,28 @@ class _AttendanceScreenState extends State<AttendanceScreen>
           _isColoredMode = savedColored ?? true;
         });
       }
+    } catch (_) {}
+  }
+
+  Future<void> _loadShowTodayPreference() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final saved = prefs.getBool(_showTodayBtnPrefKey);
+      if (mounted) {
+        setState(() {
+          _showTodayButton = saved ?? false;
+        });
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _toggleShowTodayButton(bool value) async {
+    setState(() {
+      _showTodayButton = value;
+    });
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(_showTodayBtnPrefKey, value);
     } catch (_) {}
   }
 
@@ -242,12 +338,19 @@ class _AttendanceScreenState extends State<AttendanceScreen>
 
   // ── Today's attendance for inline card ──
   Future<Map<String, dynamic>>? _todayAttendanceFuture;
+  String? _todayAttendanceDateKey;
 
   void _ensureTodayAttendanceLoaded({bool force = false}) {
-    if ((_todayAttendanceFuture != null && !force) || _savedCredentials == null) return;
+    if (_savedCredentials == null) return;
     final now = DateTime.now();
     final portalDate = _formatPortalDateForPortal(now);
+    if (!force &&
+        _todayAttendanceFuture != null &&
+        _todayAttendanceDateKey == portalDate) {
+      return;
+    }
     final creds = _savedCredentials!;
+    _todayAttendanceDateKey = portalDate;
     _todayAttendanceFuture = AttendanceService.fetchAttendance(
       creds['rollNumber'] ?? '',
       creds['password'] ?? '',
@@ -268,11 +371,28 @@ class _AttendanceScreenState extends State<AttendanceScreen>
     unawaited(_loadUiStylePreference());
     unawaited(_loadTargetPreference());
     unawaited(_loadColoredPreference());
+    unawaited(_loadShowTodayPreference());
     unawaited(_loadSavedCredentials());
+    unawaited(GoogleIconService.instance.ensureInitialized());
+    UserTimetableService.timetableRevision.addListener(_onTimetableUpdated);
+  }
+
+  void _onTimetableUpdated() {
+    unawaited(_reloadTimetableOnly());
+  }
+
+  Future<void> _reloadTimetableOnly() async {
+    final timetable = await UserTimetableService.getTimetable();
+    if (mounted) {
+      setState(() {
+        _userTimetable = timetable;
+      });
+    }
   }
 
   @override
   void dispose() {
+    UserTimetableService.timetableRevision.removeListener(_onTimetableUpdated);
     _glowController.dispose();
     _rollController.dispose();
     _passwordController.dispose();
@@ -359,6 +479,11 @@ class _AttendanceScreenState extends State<AttendanceScreen>
     if (trimmedRoll.isEmpty || password.isEmpty) {
       return;
     }
+    if (_isSyncingLive || _isFetchingInitial) {
+      return;
+    }
+
+    final reqId = ++_fetchUiRequestId;
 
     if (mounted) {
       setState(() {
@@ -384,17 +509,21 @@ class _AttendanceScreenState extends State<AttendanceScreen>
         forceLive: true,
       );
 
+      if (!mounted || reqId != _fetchUiRequestId) {
+        return;
+      }
+
       _savedCredentials = {
         'rollNumber': trimmedRoll,
         'password': password,
         'college': college,
       };
 
-      unawaited(AttendanceHistoryService.recordSnapshot(trimmedRoll, result));
-
-      if (!mounted) {
-        return;
-      }
+      unawaited(
+        AttendanceHistoryService.recordSnapshot(trimmedRoll, result).then((_) {
+          _refreshTodayPoints(trimmedRoll);
+        }),
+      );
 
       // SUCCESS: Immediately update values on the screen!
       setState(() {
@@ -409,7 +538,7 @@ class _AttendanceScreenState extends State<AttendanceScreen>
       });
     } catch (e) {
       debugPrint('[AttendanceScreen] live fetch failed: $e');
-      if (!mounted) {
+      if (!mounted || reqId != _fetchUiRequestId) {
         return;
       }
 
@@ -418,7 +547,7 @@ class _AttendanceScreenState extends State<AttendanceScreen>
         // Keep previous cached attendance on screen and mark portal as down!
         // Also check if academic insights were saved in cache during the attempt!
         final cached = await AttendanceCacheService.load(trimmedRoll);
-        if (!mounted) return;
+        if (!mounted || reqId != _fetchUiRequestId) return;
         setState(() {
           _isSyncingLive = false;
           _portalDown = true;
@@ -431,6 +560,7 @@ class _AttendanceScreenState extends State<AttendanceScreen>
       } else {
         // No previous data exists: try loading cache
         final cached = await AttendanceCacheService.load(trimmedRoll);
+        if (!mounted || reqId != _fetchUiRequestId) return;
         if (cached != null) {
           setState(() {
             _attendanceData = cached.data;
@@ -472,18 +602,12 @@ class _AttendanceScreenState extends State<AttendanceScreen>
       return;
     }
 
-    if (saveCredentials) {
-      await SecureStorageService.saveCredentials(
-        trimmedRoll,
-        password,
-        college,
-      );
-      _savedCredentials = {
-        'rollNumber': trimmedRoll,
-        'password': password,
-        'college': college,
-      };
+    if (_isFetchingInitial || _isSyncingLive) {
+      return;
     }
+
+    final reqId = ++_fetchUiRequestId;
+    _isFetchingInitial = true;
 
     setState(() {
       _errorMessage = null;
@@ -491,6 +615,18 @@ class _AttendanceScreenState extends State<AttendanceScreen>
     });
 
     try {
+      if (saveCredentials) {
+        final prevRoll = (_savedCredentials?['rollNumber'] ?? '').trim().toUpperCase();
+        final prevCollege = (_savedCredentials?['college'] ?? '').trim().toLowerCase();
+        if (prevRoll != trimmedRoll.toUpperCase() ||
+            prevCollege != college.toLowerCase()) {
+          await AttendanceService.clearSessionCache();
+          if (!mounted || reqId != _fetchUiRequestId) {
+            return;
+          }
+        }
+      }
+
       final isAcet = college == 'acet' || college == 'aec';
       final serviceMode = isAcet
           ? (mode == _AttendanceRangeMode.tillNow
@@ -506,13 +642,29 @@ class _AttendanceScreenState extends State<AttendanceScreen>
         forceLive: true,
       );
 
+      if (!mounted || reqId != _fetchUiRequestId) {
+        return;
+      }
+
+      if (saveCredentials) {
+        await SecureStorageService.saveCredentials(
+          trimmedRoll,
+          password,
+          college,
+        );
+      }
+
       _savedCredentials = {
         'rollNumber': trimmedRoll,
         'password': password,
         'college': college,
       };
-      unawaited(AttendanceHistoryService.recordSnapshot(trimmedRoll, result));
-      if (!mounted) {
+      unawaited(
+        AttendanceHistoryService.recordSnapshot(trimmedRoll, result).then((_) {
+          _refreshTodayPoints(trimmedRoll);
+        }),
+      );
+      if (!mounted || reqId != _fetchUiRequestId) {
         return;
       }
       // If newly fetched attendance has empty subjects, preserve existing records!
@@ -538,6 +690,11 @@ class _AttendanceScreenState extends State<AttendanceScreen>
         }
       }
 
+      if (!mounted || reqId != _fetchUiRequestId) {
+        return;
+      }
+
+      _isFetchingInitial = false;
       setState(() {
         _attendanceData = finalData;
         _isFromCache = isPreservedFromCache;
@@ -549,13 +706,17 @@ class _AttendanceScreenState extends State<AttendanceScreen>
         _state = _AttendanceViewState.loaded;
       });
     } catch (e) {
-      final message = _friendlyErrorMessage(e);
-      if (!mounted) {
+      if (!mounted || reqId != _fetchUiRequestId) {
         return;
       }
+      _isFetchingInitial = false;
+      final message = _friendlyErrorMessage(e);
 
       // Check if cache exists for this student!
       final cached = await AttendanceCacheService.load(trimmedRoll);
+      if (!mounted || reqId != _fetchUiRequestId) {
+        return;
+      }
       if (cached != null) {
         setState(() {
           _attendanceData = cached.data;
@@ -595,9 +756,32 @@ class _AttendanceScreenState extends State<AttendanceScreen>
     }
   }
 
+  Future<void> _cancelCurrentConnect() async {
+    _fetchUiRequestId += 1;
+    _isFetchingInitial = false;
+    _isSyncingLive = false;
+    final activeRoll =
+        (_savedCredentials?['rollNumber'] ?? _rollController.text).trim();
+    unawaited(
+      AttendanceService.clearSessionCache(
+        rollNumber: activeRoll.isEmpty ? null : activeRoll,
+      ),
+    );
+    if (!mounted) return;
+    setState(() {
+      _errorMessage = null;
+      _state = _attendanceData != null
+          ? _AttendanceViewState.loaded
+          : _AttendanceViewState.initial;
+    });
+  }
+
   Future<void> _refresh() async {
     final credentials = _savedCredentials;
     if (credentials == null) {
+      return;
+    }
+    if (_isSyncingLive || _isFetchingInitial) {
       return;
     }
     final timetable = await UserTimetableService.getTimetable();
@@ -605,6 +789,8 @@ class _AttendanceScreenState extends State<AttendanceScreen>
       setState(() {
         _userTimetable = timetable;
         _todayAttendanceFuture = null;
+        _todayAttendanceDateKey = null;
+        _calendarFutures.clear();
       });
     }
 
@@ -703,70 +889,101 @@ class _AttendanceScreenState extends State<AttendanceScreen>
     return '${months[time.month - 1]} ${time.day}';
   }
 
+  String _liveSyncText(
+    AttendanceFetchStatus? status, {
+    required String fallback,
+  }) {
+    if (status == null || status.stage == AttendanceFetchStage.idle) {
+      return fallback;
+    }
+    final activeRoll =
+        (_savedCredentials?['rollNumber'] ?? _rollController.text)
+            .trim()
+            .toUpperCase();
+    final statusRoll = (status.rollNumber ?? '').trim().toUpperCase();
+    if (activeRoll.isNotEmpty &&
+        statusRoll.isNotEmpty &&
+        statusRoll != activeRoll) {
+      return fallback;
+    }
+    return status.message;
+  }
+
   Widget _buildTopSyncBar() {
     final cs = Theme.of(context).colorScheme;
-    final String label;
-    final Color color;
+    return ValueListenableBuilder<AttendanceFetchStatus?>(
+      valueListenable: AttendanceService.liveStatusNotifier,
+      builder: (context, liveStatus, _) {
+        final String label;
+        final Color color;
 
-    if (_isSyncingLive) {
-      label = 'Syncing';
-      color = cs.primary;
-    } else if (_portalDown) {
-      label = 'Sync failed';
-      color = cs.error;
-    } else if (!_isFromCache &&
-        _lastSyncTime != null &&
-        DateTime.now().difference(_lastSyncTime!).inMinutes < 2) {
-      label = 'Synced just now';
-      color = cs.onSurfaceVariant;
-    } else {
-      label = 'Sync';
-      color = cs.onSurfaceVariant;
-    }
+        if (_isSyncingLive) {
+          label = _liveSyncText(liveStatus, fallback: 'Syncing');
+          color = (liveStatus?.isSuccessMilestone ?? false)
+              ? const Color(0xFF10B981)
+              : cs.primary;
+        } else if (_portalDown) {
+          label = 'Sync failed';
+          color = cs.error;
+        } else if (!_isFromCache &&
+            _lastSyncTime != null &&
+            DateTime.now().difference(_lastSyncTime!).inMinutes < 2) {
+          label = 'Synced just now';
+          color = cs.onSurfaceVariant;
+        } else {
+          label = 'Sync';
+          color = cs.onSurfaceVariant;
+        }
 
-    final indicator = GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTap: _isSyncingLive ? null : _refresh,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.center,
-          children: [
-            if (_isSyncingLive) ...[
-              M3ExpressiveShapeLoader(
-                size: 16,
-                showContainer: false,
-                color: color,
-              ),
-              const SizedBox(width: 8),
-            ],
-            Text(
-              label,
-              style: GoogleFonts.inter(
-                color: color,
-                fontSize: 12.5,
-                fontWeight: FontWeight.w500,
-              ),
+        final indicator = GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: _isSyncingLive ? null : _refresh,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                if (_isSyncingLive) ...[
+                  M3ExpressiveShapeLoader(
+                    size: 16,
+                    showContainer: false,
+                    color: color,
+                  ),
+                  const SizedBox(width: 8),
+                ],
+                AnimatedSwitcher(
+                  duration: const Duration(milliseconds: 180),
+                  child: Text(
+                    label,
+                    key: ValueKey<String>(label),
+                    style: GoogleFonts.inter(
+                      color: color,
+                      fontSize: 12.5,
+                      fontWeight: _isSyncingLive ? FontWeight.w600 : FontWeight.w500,
+                    ),
+                  ),
+                ),
+              ],
             ),
-          ],
-        ),
-      ),
-    );
+          ),
+        );
 
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(20, 2, 20, 4),
-      child: Align(
-        alignment: Alignment.centerRight,
-        child: _portalDown &&
-                _portalErrorMessage != null &&
-                _portalErrorMessage!.isNotEmpty
-            ? Tooltip(
-                message: _portalErrorMessage!,
-                child: indicator,
-              )
-            : indicator,
-      ),
+        return Padding(
+          padding: const EdgeInsets.fromLTRB(20, 2, 20, 4),
+          child: Align(
+            alignment: Alignment.centerRight,
+            child: _portalDown &&
+                    _portalErrorMessage != null &&
+                    _portalErrorMessage!.isNotEmpty
+                ? Tooltip(
+                    message: _portalErrorMessage!,
+                    child: indicator,
+                  )
+                : indicator,
+          ),
+        );
+      },
     );
   }
 
@@ -807,9 +1024,13 @@ class _AttendanceScreenState extends State<AttendanceScreen>
       return;
     }
 
+    _fetchUiRequestId += 1;
     _isSyncingLive = false;
-    await SecureStorageService.clearCredentials();
+    _isFetchingInitial = false;
+    _isSyncingMarks = false;
     final roll = _savedCredentials?['rollNumber'] ?? '';
+    await AttendanceService.clearSessionCache(rollNumber: roll);
+    await SecureStorageService.clearCredentials();
     if (roll.isNotEmpty) {
       unawaited(AttendanceCacheService.clear(roll));
       unawaited(AttendanceHistoryService.clearHistory(roll));
@@ -828,192 +1049,224 @@ class _AttendanceScreenState extends State<AttendanceScreen>
       _selectedCollege = 'aus';
       _state = _AttendanceViewState.initial;
       _todayAttendanceFuture = null;
+      _todayAttendanceDateKey = null;
+      _todayPointsFuture = null;
+      _todayPointsRoll = null;
+      _comparisonFuture = null;
+      _comparisonKey = null;
+      _showAllTrendSubjects = false;
+      _calendarFutures.clear();
     });
   }
 
   Widget _buildThreeDotsMenu() {
-    return PopupMenuButton<String>(
-      icon: Icon(Icons.more_vert_rounded, color: U.text),
-      color: U.surfaceContainerHigh,
-      elevation: 6,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(18),
-        side: BorderSide(color: U.border),
+    final cs = Theme.of(context).colorScheme;
+    return IconButton(
+      tooltip: 'More options',
+      icon: Icon(
+        Icons.more_vert_rounded,
+        color: _isClassicUi ? U.text : cs.onSurface,
       ),
-      onSelected: (value) async {
-        switch (value) {
-          case 'refresh_all':
-            _refresh();
-            break;
-          case 'refresh_marks':
-            _refreshMarksOnly();
-            break;
-          case 'today_sheet':
-            _showTodaySheet();
-            break;
-          case 'total_summary':
-            if (_attendanceData != null && _savedCredentials != null) {
-              Navigator.push(
-                context,
-                MaterialPageRoute(
-                  builder: (_) => TotalAttendanceScreen(
-                    attendanceData: _attendanceData!,
-                    credentials: _savedCredentials!,
-                  ),
-                ),
-              );
-            } else {
-              showUtopiaSnackBar(
-                context,
-                message: 'Connect to portal to view total summary',
-                tone: UtopiaSnackBarTone.info,
-              );
-            }
-            break;
-          case 'change_target':
-            _showTargetSelectionDialog();
-            break;
-          case 'toggle_coloured':
-            _toggleColoredMode(!_isColoredMode);
-            break;
-          case 'ui_style':
-            _showUiStylePickerSheet();
-            break;
-          case 'account_info':
-            _showAccountInfoDialog();
-            break;
-          case 'disconnect':
-            _disconnect();
-            break;
-        }
-      },
-      itemBuilder: (context) {
-        final hasData = _attendanceData != null;
-        final hasSavedCreds = _savedCredentials != null;
-        return [
-          if (hasData) ...[
-            _buildPopupItem(
-              value: 'refresh_all',
-              icon: Icons.sync_rounded,
-              title: 'Sync All Data',
-              subtitle: 'Live portal refresh',
-            ),
-            if (_selectedCollege == 'aus' || _selectedCollege == 'acet' || _selectedCollege == 'aec')
-              _buildPopupItem(
-                value: 'refresh_marks',
-                icon: Icons.school_rounded,
-                title: 'Sync Marks Only',
-                subtitle: 'Fetch latest marks & SGPA',
-              ),
-            _buildPopupItem(
-              value: 'today_sheet',
-              icon: Icons.today_rounded,
-              title: "Today's Attendance",
-              subtitle: 'Periods held today',
-            ),
-            _buildPopupItem(
-              value: 'total_summary',
-              icon: Icons.summarize_rounded,
-              title: 'Total Attendance',
-              subtitle: 'Held vs Attended metrics',
-            ),
-            const PopupMenuDivider(),
-          ],
-          _buildPopupItem(
-            value: 'change_target',
-            icon: Icons.track_changes_rounded,
-            title: 'Attendance Target',
-            subtitle: 'Currently $_targetPercentage% (65% or 75%)',
-          ),
-          _buildPopupItem(
-            value: 'toggle_coloured',
-            icon: Icons.palette_rounded,
-            title: 'Coloured Mode',
-            subtitle: _isColoredMode
-                ? 'ON (<65% Red, 65-75% Yellow, >75% Normal)'
-                : 'OFF (Standard Theme)',
-          ),
-          _buildPopupItem(
-            value: 'ui_style',
-            icon: Icons.dashboard_customize_rounded,
-            title: 'Attendance UI',
-            subtitle: _isClassicUi
-                ? 'Classic (Gradient & Glass)'
-                : 'Minimal (Clean M3)',
-          ),
-          if (hasSavedCreds)
-            _buildPopupItem(
-              value: 'account_info',
-              icon: Icons.badge_rounded,
-              title: 'Connected Account',
-              subtitle: _savedCredentials?['rollNumber'] ?? 'Info',
-            ),
-          _buildPopupItem(
-            value: 'disconnect',
-            icon: Icons.logout_rounded,
-            title: 'Log out',
-            subtitle: 'Clear credentials & reset',
-            isDestructive: true,
-          ),
-        ];
+      onPressed: () {
+        HapticFeedback.selectionClick();
+        _showMoreOptionsSheet();
       },
     );
   }
 
-  PopupMenuItem<String> _buildPopupItem({
-    required String value,
-    required IconData icon,
-    required String title,
-    required String subtitle,
-    bool isDestructive = false,
-  }) {
-    final textColor = isDestructive ? U.red : U.text;
-    final iconColor = isDestructive ? U.red : U.primary;
+  Future<void> _showMoreOptionsSheet() async {
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: Colors.transparent,
+      isScrollControlled: true,
+      builder: (ctx) {
+        final cs = Theme.of(ctx).colorScheme;
+        final hasData = _attendanceData != null;
+        final hasSavedCreds = _savedCredentials != null;
+        final supportsMarks = _selectedCollege == 'aus' ||
+            _selectedCollege == 'acet' ||
+            _selectedCollege == 'aec';
 
-    return PopupMenuItem<String>(
-      value: value,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 2),
-        child: Row(
-          children: [
-            Container(
-              padding: const EdgeInsets.all(7),
+        return StatefulBuilder(
+          builder: (sheetCtx, setSheetState) {
+            return Container(
               decoration: BoxDecoration(
-                color: iconColor.withValues(alpha: 0.12),
-                borderRadius: BorderRadius.circular(10),
+                color: cs.surfaceContainer,
+                borderRadius: const BorderRadius.vertical(
+                  top: Radius.circular(28),
+                ),
               ),
-              child: Icon(icon, color: iconColor, size: 17),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    title,
-                    style: GoogleFonts.outfit(
-                      color: textColor,
-                      fontSize: 13.5,
-                      fontWeight: FontWeight.w700,
-                    ),
+              child: SafeArea(
+                top: false,
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 20),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Center(
+                        child: Container(
+                          width: 36,
+                          height: 4,
+                          decoration: BoxDecoration(
+                            color: cs.onSurfaceVariant.withValues(alpha: 0.35),
+                            borderRadius: BorderRadius.circular(2),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 14),
+                      if (hasData) ...[
+                        _SheetOptionRow(
+                          icon: Icons.sync_rounded,
+                          title: _isSyncingLive ? 'Sync in progress' : 'Sync All Data',
+                          onTap: () {
+                            Navigator.pop(ctx);
+                            if (!_isSyncingLive && !_isFetchingInitial) {
+                              _refresh();
+                            }
+                          },
+                        ),
+                        if (supportsMarks)
+                          _SheetOptionRow(
+                            icon: Icons.school_outlined,
+                            title: 'Sync Marks Only',
+                            onTap: () {
+                              Navigator.pop(ctx);
+                              _refreshMarksOnly();
+                            },
+                          ),
+                        _SheetOptionRow(
+                          icon: Icons.today_rounded,
+                          title: "Today's Attendance",
+                          onTap: () {
+                            Navigator.pop(ctx);
+                            _showTodaySheet();
+                          },
+                        ),
+                        _SheetOptionRow(
+                          icon: Icons.summarize_outlined,
+                          title: 'Total Attendance',
+                          onTap: () {
+                            Navigator.pop(ctx);
+                            if (_attendanceData != null &&
+                                _savedCredentials != null) {
+                              Navigator.push(
+                                context,
+                                MaterialPageRoute(
+                                  builder: (_) => TotalAttendanceScreen(
+                                    attendanceData: _attendanceData!,
+                                    credentials: _savedCredentials!,
+                                  ),
+                                ),
+                              );
+                            } else {
+                              showUtopiaSnackBar(
+                                context,
+                                message:
+                                    'Connect to portal to view total summary',
+                                tone: UtopiaSnackBarTone.info,
+                              );
+                            }
+                          },
+                        ),
+                        Divider(
+                          height: 16,
+                          indent: 12,
+                          endIndent: 12,
+                          color: cs.outlineVariant.withValues(alpha: 0.25),
+                        ),
+                      ],
+                      _SheetOptionRow(
+                        icon: Icons.today_outlined,
+                        title: 'Show Today Button',
+                        trailing: Switch.adaptive(
+                          materialTapTargetSize:
+                              MaterialTapTargetSize.shrinkWrap,
+                          value: _showTodayButton,
+                          onChanged: (val) {
+                            HapticFeedback.selectionClick();
+                            setSheetState(() {});
+                            unawaited(_toggleShowTodayButton(val));
+                          },
+                        ),
+                        onTap: () {
+                          HapticFeedback.selectionClick();
+                          final next = !_showTodayButton;
+                          setSheetState(() {});
+                          unawaited(_toggleShowTodayButton(next));
+                        },
+                      ),
+                      _SheetOptionRow(
+                        icon: Icons.track_changes_outlined,
+                        title: 'Attendance Target',
+                        trailingText: '$_targetPercentage%',
+                        onTap: () {
+                          Navigator.pop(ctx);
+                          _showTargetSelectionDialog();
+                        },
+                      ),
+                      _SheetOptionRow(
+                        icon: Icons.palette_outlined,
+                        title: 'Coloured Mode',
+                        trailing: Switch.adaptive(
+                          materialTapTargetSize:
+                              MaterialTapTargetSize.shrinkWrap,
+                          value: _isColoredMode,
+                          onChanged: (val) {
+                            HapticFeedback.selectionClick();
+                            setSheetState(() {});
+                            unawaited(_toggleColoredMode(val));
+                          },
+                        ),
+                        onTap: () {
+                          HapticFeedback.selectionClick();
+                          final next = !_isColoredMode;
+                          setSheetState(() {});
+                          unawaited(_toggleColoredMode(next));
+                        },
+                      ),
+                      _SheetOptionRow(
+                        icon: Icons.dashboard_customize_outlined,
+                        title: 'Attendance UI',
+                        trailingText: _isClassicUi ? 'Classic' : 'Minimal',
+                        onTap: () {
+                          Navigator.pop(ctx);
+                          _showUiStylePickerSheet();
+                        },
+                      ),
+                      if (hasSavedCreds)
+                        _SheetOptionRow(
+                          icon: Icons.badge_outlined,
+                          title: 'Connected Account',
+                          trailingText: _savedCredentials?['rollNumber'] ?? '',
+                          onTap: () {
+                            Navigator.pop(ctx);
+                            _showAccountInfoDialog();
+                          },
+                        ),
+                      Divider(
+                        height: 16,
+                        indent: 12,
+                        endIndent: 12,
+                        color: cs.outlineVariant.withValues(alpha: 0.25),
+                      ),
+                      _SheetOptionRow(
+                        icon: Icons.logout_rounded,
+                        title: 'Log out',
+                        isDestructive: true,
+                        onTap: () {
+                          Navigator.pop(ctx);
+                          _disconnect();
+                        },
+                      ),
+                    ],
                   ),
-                  Text(
-                    subtitle,
-                    style: GoogleFonts.robotoFlex(
-                      color: U.sub,
-                      fontSize: 11,
-                      fontWeight: FontWeight.w500,
-                    ),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ],
+                ),
               ),
-            ),
-          ],
-        ),
-      ),
+            );
+          },
+        );
+      },
     );
   }
 
@@ -1350,6 +1603,7 @@ class _AttendanceScreenState extends State<AttendanceScreen>
   }
 
   Future<void> _refreshMarksOnly() async {
+    if (_isSyncingMarks || _isSyncingLive || _isFetchingInitial) return;
     final credentials = _savedCredentials;
     if (credentials == null) return;
     final roll = credentials['rollNumber'] ?? '';
@@ -1358,6 +1612,7 @@ class _AttendanceScreenState extends State<AttendanceScreen>
 
     if (roll.isEmpty || pwd.isEmpty) return;
 
+    _isSyncingMarks = true;
     showUtopiaSnackBar(
       context,
       message: 'Syncing academic marks from ${college.toUpperCase()} portal...',
@@ -1377,19 +1632,23 @@ class _AttendanceScreenState extends State<AttendanceScreen>
           message: 'Academic marks updated successfully',
           tone: UtopiaSnackBarTone.success,
         );
-      } else {
-        _fetchAttendanceLive(
+      } else if (!_isSyncingLive && !_isFetchingInitial) {
+        unawaited(_fetchAttendanceLive(
           rollNumber: roll,
           password: pwd,
           college: college,
-        );
+        ));
       }
     } catch (_) {
-      _fetchAttendanceLive(
-        rollNumber: roll,
-        password: pwd,
-        college: college,
-      );
+      if (!_isSyncingLive && !_isFetchingInitial) {
+        unawaited(_fetchAttendanceLive(
+          rollNumber: roll,
+          password: pwd,
+          college: college,
+        ));
+      }
+    } finally {
+      _isSyncingMarks = false;
     }
   }
 
@@ -2173,20 +2432,8 @@ class _AttendanceScreenState extends State<AttendanceScreen>
     return U.primary;
   }
 
-  IconData _subjectIcon(String subject) {
-    final key = subject.toLowerCase();
-    if (key.contains('devc') || key.contains('ppsuc')) {
-      return Icons.code_rounded;
-    }
-    if (key.contains('beee') || key.contains('e.')) {
-      return Icons.electrical_services_rounded;
-    }
-    if (key.contains('iot')) return Icons.memory_rounded;
-    if (key.contains('dtai')) return Icons.auto_awesome_rounded;
-    if (key.contains('env')) return Icons.eco_rounded;
-    if (key.contains('emp')) return Icons.psychology_alt_rounded;
-    return Icons.book_rounded;
-  }
+  IconData _subjectIcon(String subject) =>
+      _resolveAttendanceSubjectIcon(subject, _userTimetable);
 
   String _headlineFor(double overall) {
     if (overall <= 0) {
@@ -2313,10 +2560,15 @@ class _AttendanceScreenState extends State<AttendanceScreen>
     final showLoadedActions = _state == _AttendanceViewState.loaded;
     final canPop = Navigator.canPop(context);
     final isDesktop = isDesktopLayout(context);
+    final isInitial = _state == _AttendanceViewState.initial;
     return Scaffold(
-      backgroundColor: _isClassicUi ? U.bg : cs.surfaceContainerLowest,
+      backgroundColor: (_isClassicUi && !isInitial)
+          ? U.bg
+          : cs.surfaceContainerLowest,
       appBar: AppBar(
-        backgroundColor: _isClassicUi ? U.bg : cs.surfaceContainerLowest,
+        backgroundColor: (_isClassicUi && !isInitial)
+            ? U.bg
+            : cs.surfaceContainerLowest,
         elevation: 0,
         scrolledUnderElevation: 0,
         automaticallyImplyLeading: false,
@@ -2329,53 +2581,50 @@ class _AttendanceScreenState extends State<AttendanceScreen>
                 onPressed: () => Navigator.pop(context),
               )
             : null,
-        title: _isClassicUi
-            ? Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'Attendance',
-                    style: GoogleFonts.outfit(
-                      color: U.text,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                  Text(
-                    _isSyncingLive
-                        ? 'Syncing live data...'
-                        : (_portalDown
+        title: isInitial
+            ? null
+            : (_isClassicUi
+                ? Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Attendance',
+                        style: GoogleFonts.outfit(
+                          color: U.text,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      Text(
+                        _portalDown
                             ? 'Portal offline • Showing cached'
                             : (_currentTabIndex == 2
                                 ? 'Insights'
                                 : (_currentTabIndex == 1
                                     ? 'What-If Simulator'
-                                    : 'Overview'))),
-                    style: GoogleFonts.outfit(
-                      color: _portalDown
-                          ? U.red
-                          : (_isSyncingLive ? U.primary : U.sub),
-                      fontSize: 12,
-                      fontWeight: (_portalDown || _isSyncingLive)
-                          ? FontWeight.w600
-                          : FontWeight.normal,
+                                    : 'Overview')),
+                        style: GoogleFonts.outfit(
+                          color: _portalDown ? U.red : U.sub,
+                          fontSize: 12,
+                          fontWeight:
+                              _portalDown ? FontWeight.w600 : FontWeight.normal,
+                        ),
+                      ),
+                    ],
+                  )
+                : Text(
+                    'Attendance',
+                    style: GoogleFonts.inter(
+                      color: cs.onSurface,
+                      fontSize: 22,
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: -0.4,
                     ),
-                  ),
-                ],
-              )
-            : Text(
-                'Attendance',
-                style: GoogleFonts.inter(
-                  color: cs.onSurface,
-                  fontSize: 22,
-                  fontWeight: FontWeight.w700,
-                  letterSpacing: -0.4,
-                ),
-              ),
+                  )),
         actions: [
           if (_isClassicUi && showLoadedActions)
             IconButton(
               onPressed: _isSyncingLive ? null : _refresh,
-              tooltip: _isSyncingLive ? 'Syncing...' : 'Sync Portal Data',
+              tooltip: _isSyncingLive ? 'Syncing' : 'Sync Portal Data',
               icon: Icon(
                 Icons.sync_rounded,
                 color: _isSyncingLive ? U.sub.withValues(alpha: 0.4) : U.text,
@@ -2389,7 +2638,9 @@ class _AttendanceScreenState extends State<AttendanceScreen>
       body: SafeArea(
         top: false,
         child: AnimatedSwitcher(
-          duration: const Duration(milliseconds: 240),
+          duration: const Duration(milliseconds: 280),
+          switchInCurve: M3Motion.emphasizedDecelerate,
+          switchOutCurve: M3Motion.emphasizedAccelerate,
           child: switch (_state) {
             _AttendanceViewState.initial => _buildInitialState(),
             _AttendanceViewState.loading => _buildLoadingState(),
@@ -2402,268 +2653,156 @@ class _AttendanceScreenState extends State<AttendanceScreen>
   }
 
   Widget _buildInitialState() {
-    final isDesktop = isDesktopLayout(context);
-    return LayoutBuilder(
+    return ConnectAttendanceView(
       key: const ValueKey('attendance_initial'),
-      builder: (context, constraints) {
-        return SingleChildScrollView(
-          padding: EdgeInsets.symmetric(
-            horizontal: isDesktop ? 32 : 24,
-            vertical: isDesktop ? 36 : 24,
-          ),
-          child: ConstrainedBox(
-            constraints: BoxConstraints(
-              minHeight: (constraints.maxHeight - (isDesktop ? 72 : 48))
-                  .clamp(0.0, double.infinity),
-            ),
-            child: Center(
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 460),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Container(
-                          width: 56,
-                          height: 56,
-                          decoration: BoxDecoration(
-                            color: U.primary.withValues(alpha: 0.12),
-                            borderRadius: BorderRadius.circular(20),
-                          ),
-                          child: Icon(
-                            Icons.fact_check_rounded,
-                            color: U.primary,
-                            size: 28,
-                          ),
-                        )
-                        .animate()
-                        .fadeIn(duration: 500.ms)
-                        .scale(
-                          begin: const Offset(0.8, 0.8),
-                          end: const Offset(1, 1),
-                          duration: 500.ms,
-                          curve: Curves.easeOutBack,
-                        ),
-                    const SizedBox(height: 12),
-                    Text(
-                          'Connect Attendance',
-                          style: GoogleFonts.outfit(
-                            color: U.text,
-                            fontSize: 22,
-                            fontWeight: FontWeight.w700,
-                          ),
-                        )
-                        .animate()
-                        .fadeIn(delay: 100.ms, duration: 500.ms)
-                        .slideY(
-                          begin: 0.1,
-                          end: 0,
-                          delay: 100.ms,
-                          duration: 500.ms,
-                        ),
-                    const SizedBox(height: 6),
-                    Text(
-                      'Your data stays on this device only',
-                      style: GoogleFonts.outfit(color: U.sub, fontSize: 13),
-                    ).animate().fadeIn(delay: 200.ms, duration: 500.ms),
-                    const SizedBox(height: 22),
-                    Card(
-                      color: U.card,
-                      elevation: 0,
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(24),
-                        side: BorderSide(color: U.border),
-                      ),
-                      child: Padding(
-                        padding: EdgeInsets.all(isDesktop ? 24 : 20),
-                        child: Column(
-                          children: [
-                            ClipRRect(
-                              borderRadius: BorderRadius.circular(14),
-                              child: Row(
-                                children: [
-                                  Expanded(
-                                    child: InkWell(
-                                      onTap: () =>
-                                          setState(() => _selectedCollege = 'aus'),
-                                      child: Container(
-                                        height: 44,
-                                        color: _selectedCollege == 'aus'
-                                            ? U.primary
-                                            : U.surface,
-                                        child: Center(
-                                          child: Text(
-                                            'AUS',
-                                            style: GoogleFonts.outfit(
-                                              color: _selectedCollege == 'aus'
-                                                  ? U.bg
-                                                  : U.sub,
-                                              fontSize: 14,
-                                              fontWeight: _selectedCollege == 'aus'
-                                                  ? FontWeight.w700
-                                                  : FontWeight.w500,
-                                            ),
-                                          ),
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                                  Expanded(
-                                    child: InkWell(
-                                      onTap: () =>
-                                          setState(() => _selectedCollege = 'acet'),
-                                      child: Container(
-                                        height: 44,
-                                        color: (_selectedCollege == 'acet' ||
-                                                _selectedCollege == 'aec')
-                                            ? U.primary
-                                            : U.surface,
-                                        child: Center(
-                                          child: Text(
-                                            'ACET',
-                                            style: GoogleFonts.outfit(
-                                              color: (_selectedCollege == 'acet' ||
-                                                      _selectedCollege == 'aec')
-                                                  ? U.bg
-                                                  : U.sub,
-                                              fontSize: 14,
-                                              fontWeight: (_selectedCollege == 'acet' ||
-                                                      _selectedCollege == 'aec')
-                                                  ? FontWeight.w700
-                                                  : FontWeight.w500,
-                                            ),
-                                          ),
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                            const SizedBox(height: 16),
-                            _buildField(
-                              controller: _rollController,
-                              hintText: _selectedCollege == 'aus'
-                                  ? 'e.g. 25B11XX000'
-                                  : 'e.g. 24P31A0500',
-                              labelText: 'Roll Number',
-                              textInputAction: TextInputAction.next,
-                            ),
-                            const SizedBox(height: 12),
-                            _buildField(
-                              controller: _passwordController,
-                              hintText: 'Your portal password',
-                              labelText: 'Password',
-                              obscureText: _obscurePassword,
-                              textInputAction: TextInputAction.done,
-                              onSubmitted: (_) {
-                                if (_state != _AttendanceViewState.loading) {
-                                  _fetchAttendance(
-                                    rollNumber: _rollController.text,
-                                    password: _passwordController.text,
-                                    college: _selectedCollege,
-                                    saveCredentials: true,
-                                    keepFormOnFailure: false,
-                                  );
-                                }
-                              },
-                              suffixIcon: IconButton(
-                                onPressed: () {
-                                  setState(
-                                      () => _obscurePassword = !_obscurePassword);
-                                },
-                                icon: Icon(
-                                  _obscurePassword
-                                      ? Icons.visibility_outlined
-                                      : Icons.visibility_off_outlined,
-                                ),
-                                color: U.sub,
-                              ),
-                            ),
-                            const SizedBox(height: 20),
-                            SizedBox(
-                              width: double.infinity,
-                              child: FilledButton.icon(
-                                onPressed: _state == _AttendanceViewState.loading
-                                    ? null
-                                    : () => _fetchAttendance(
-                                        rollNumber: _rollController.text,
-                                        password: _passwordController.text,
-                                        college: _selectedCollege,
-                                        saveCredentials: true,
-                                        keepFormOnFailure: false,
-                                      ),
-                                icon: const Icon(Icons.sync_lock_rounded, size: 18),
-                                label: Text(
-                                  'Connect',
-                                  style: GoogleFonts.outfit(
-                                    fontSize: 15,
-                                    fontWeight: FontWeight.w600,
-                                  ),
-                                ),
-                                style: FilledButton.styleFrom(
-                                  backgroundColor: U.primary,
-                                  foregroundColor: U.bg,
-                                  padding: const EdgeInsets.symmetric(vertical: 16),
-                                  shape: RoundedRectangleBorder(
-                                    borderRadius: BorderRadius.circular(18),
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ),
-        );
+      rollController: _rollController,
+      passwordController: _passwordController,
+      selectedCollege: _selectedCollege,
+      isLoading: _state == _AttendanceViewState.loading,
+      isClassicUi: _isClassicUi,
+      onCollegeChanged: (college) {
+        setState(() => _selectedCollege = college);
       },
+      onSubmit: () => _fetchAttendance(
+        rollNumber: _rollController.text,
+        password: _passwordController.text,
+        college: _selectedCollege,
+        saveCredentials: true,
+        keepFormOnFailure: false,
+      ),
     );
   }
 
   Widget _buildLoadingState() {
+    final cs = Theme.of(context).colorScheme;
+    final campusLabel = _selectedCollege == 'aus' ? 'AUS' : 'ACET';
     return Center(
       key: const ValueKey('attendance_loading'),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          M3ExpressiveShapeLoader(
-            size: 52,
-            color: U.primary,
-          ),
-          const SizedBox(height: 18),
-          Text(
-            'Connecting to college portal...',
-            style: GoogleFonts.outfit(
-              color: U.sub,
-              fontSize: 13.5,
-              fontWeight: FontWeight.w500,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            M3ExpressiveShapeLoader(
+              size: 72,
+              color: cs.primary,
             ),
-          ),
-          const SizedBox(height: 20),
-          TextButton.icon(
-            onPressed: _disconnect,
-            icon: Icon(Icons.logout_rounded, size: 16, color: U.red),
-            label: Text(
-              'Log out / Cancel',
-              style: GoogleFonts.outfit(
-                color: U.red,
-                fontSize: 13,
+            const SizedBox(height: 20),
+            Text(
+              'Connecting to $campusLabel portal',
+              style: GoogleFonts.inter(
+                color: cs.onSurface,
+                fontSize: 15,
                 fontWeight: FontWeight.w600,
+                letterSpacing: -0.2,
               ),
             ),
-            style: TextButton.styleFrom(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-              backgroundColor: U.red.withValues(alpha: 0.1),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(12),
+            const SizedBox(height: 10),
+            ValueListenableBuilder<AttendanceFetchStatus?>(
+              valueListenable: AttendanceService.liveStatusNotifier,
+              builder: (context, status, _) {
+                final liveText = _liveSyncText(
+                  status,
+                  fallback: 'Syncing attendance and academic records',
+                );
+                final isSuccess = status?.isSuccessMilestone ?? false;
+                final isRecovering =
+                    status?.stage == AttendanceFetchStage.recovering;
+                final isCaptcha =
+                    status?.stage == AttendanceFetchStage.solvingCaptcha;
+
+                final Color badgeColor;
+                final IconData badgeIcon;
+                if (isSuccess) {
+                  badgeColor = const Color(0xFF10B981);
+                  badgeIcon = Icons.check_circle_rounded;
+                } else if (isRecovering) {
+                  badgeColor = const Color(0xFFF59E0B);
+                  badgeIcon = Icons.autorenew_rounded;
+                } else if (isCaptcha) {
+                  badgeColor = cs.primary;
+                  badgeIcon = Icons.verified_user_outlined;
+                } else {
+                  badgeColor = cs.primary;
+                  badgeIcon = Icons.sync_rounded;
+                }
+
+                return AnimatedSwitcher(
+                  duration: const Duration(milliseconds: 200),
+                  transitionBuilder: (child, anim) => FadeTransition(
+                    opacity: anim,
+                    child: SlideTransition(
+                      position: Tween<Offset>(
+                        begin: const Offset(0, 0.15),
+                        end: Offset.zero,
+                      ).animate(anim),
+                      child: child,
+                    ),
+                  ),
+                  child: Container(
+                    key: ValueKey<String>('${status?.stage.name}_$liveText'),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 7,
+                    ),
+                    decoration: BoxDecoration(
+                      color: badgeColor.withValues(alpha: 0.10),
+                      borderRadius: BorderRadius.circular(999),
+                      border: Border.all(
+                        color: badgeColor.withValues(alpha: 0.25),
+                        width: 0.8,
+                      ),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(badgeIcon, size: 15, color: badgeColor),
+                        const SizedBox(width: 7),
+                        Flexible(
+                          child: Text(
+                            liveText,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: GoogleFonts.inter(
+                              color: isSuccess
+                                  ? badgeColor
+                                  : cs.onSurfaceVariant,
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                );
+              },
+            ),
+            const SizedBox(height: 22),
+            FilledButton.tonalIcon(
+              onPressed: _cancelCurrentConnect,
+              icon: Icon(Icons.close_rounded, size: 17, color: cs.error),
+              label: Text(
+                'Cancel',
+                style: GoogleFonts.inter(
+                  color: cs.error,
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              style: FilledButton.styleFrom(
+                backgroundColor: cs.errorContainer.withValues(alpha: 0.45),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 18,
+                  vertical: 10,
+                ),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(14),
+                ),
               ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -3090,147 +3229,131 @@ class _AttendanceScreenState extends State<AttendanceScreen>
   Widget _buildFilterDropdown() {
     final cs = Theme.of(context).colorScheme;
     final isFiltered = _selectedSortFilter != AttendanceFilterSort.defaultOrder;
-    return Theme(
-      data: Theme.of(context).copyWith(
-        popupMenuTheme: PopupMenuThemeData(
-          color: _isClassicUi ? U.surfaceContainerHigh : cs.surfaceContainerHigh,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(_isClassicUi ? 20 : 18),
-            side: _isClassicUi
-                ? BorderSide(
-                    color: U.outlineVariant.withValues(alpha: 0.4),
-                    width: 0.8,
-                  )
-                : BorderSide.none,
+    final bgColor = _isClassicUi
+        ? (isFiltered
+            ? U.primary.withValues(alpha: 0.14)
+            : U.surfaceContainerHigh)
+        : (isFiltered ? cs.primaryContainer : cs.surfaceContainer);
+    final fgColor = _isClassicUi
+        ? (isFiltered ? U.primary : U.text)
+        : (isFiltered ? cs.onPrimaryContainer : cs.onSurface);
+
+    return Material(
+      color: bgColor,
+      shape: StadiumBorder(
+        side: _isClassicUi
+            ? BorderSide(
+                color: isFiltered
+                    ? U.primary.withValues(alpha: 0.45)
+                    : U.outlineVariant.withValues(alpha: 0.35),
+                width: 0.8,
+              )
+            : BorderSide.none,
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: () {
+          HapticFeedback.selectionClick();
+          _showSortFilterSheet();
+        },
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                _getSortFilterIcon(_selectedSortFilter),
+                size: 16,
+                color: isFiltered ? fgColor : cs.onSurfaceVariant,
+              ),
+              const SizedBox(width: 6),
+              Text(
+                _getSortFilterShortLabel(_selectedSortFilter),
+                style: GoogleFonts.inter(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w600,
+                  color: fgColor,
+                ),
+              ),
+              const SizedBox(width: 2),
+              Icon(
+                Icons.keyboard_arrow_down_rounded,
+                size: 17,
+                color: isFiltered ? fgColor : cs.onSurfaceVariant,
+              ),
+            ],
           ),
-          elevation: _isClassicUi ? 8 : 4,
         ),
       ),
-      child: ClipRRect(
-        borderRadius: M3Shapes.fullRadius,
-        child: PopupMenuButton<AttendanceFilterSort>(
-          initialValue: _selectedSortFilter,
-          borderRadius: M3Shapes.fullRadius,
-          clipBehavior: Clip.antiAlias,
-          tooltip: 'Filter subjects',
-          onSelected: (sort) {
-            setState(() {
-              _selectedSortFilter = sort;
-            });
-          },
-          offset: Offset(0, _isClassicUi ? 44 : 42),
-          itemBuilder: (context) {
-            return AttendanceFilterSort.values.map((sort) {
-              final isSelected = sort == _selectedSortFilter;
-              return PopupMenuItem<AttendanceFilterSort>(
-                value: sort,
-                child: Row(
-                  children: [
-                    Icon(
-                      _getSortFilterIcon(sort),
-                      size: 18,
-                      color: _isClassicUi
-                          ? (isSelected ? U.primary : U.sub)
-                          : (isSelected ? cs.primary : cs.onSurfaceVariant),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Text(
-                        _getSortFilterLabel(sort),
-                        style: _isClassicUi
-                            ? GoogleFonts.robotoFlex(
-                                fontSize: 13,
-                                fontWeight: isSelected
-                                    ? FontWeight.w800
-                                    : FontWeight.w500,
-                                color: isSelected ? U.primary : U.text,
-                              )
-                            : GoogleFonts.inter(
-                                fontSize: 13,
-                                fontWeight: isSelected
-                                    ? FontWeight.w600
-                                    : FontWeight.w400,
-                                color: isSelected ? cs.primary : cs.onSurface,
-                              ),
+    );
+  }
+
+  Future<void> _showSortFilterSheet() async {
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: Colors.transparent,
+      isScrollControlled: true,
+      builder: (ctx) {
+        final cs = Theme.of(ctx).colorScheme;
+        return Container(
+          decoration: BoxDecoration(
+            color: cs.surfaceContainer,
+            borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
+          ),
+          child: SafeArea(
+            top: false,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 20),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Center(
+                    child: Container(
+                      width: 36,
+                      height: 4,
+                      decoration: BoxDecoration(
+                        color: cs.onSurfaceVariant.withValues(alpha: 0.35),
+                        borderRadius: BorderRadius.circular(2),
                       ),
                     ),
-                    if (isSelected)
-                      Icon(
-                        Icons.check_rounded,
-                        size: 18,
-                        color: _isClassicUi ? U.primary : cs.primary,
+                  ),
+                  const SizedBox(height: 16),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                    child: Text(
+                      'Sort subjects',
+                      style: GoogleFonts.inter(
+                        color: cs.onSurface,
+                        fontSize: 18,
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: -0.3,
                       ),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  for (final sort in AttendanceFilterSort.values) ...[
+                    _SheetSortOptionRow(
+                      icon: _getSortFilterIcon(sort),
+                      label: _getSortFilterLabel(sort),
+                      isSelected: sort == _selectedSortFilter,
+                      onTap: () {
+                        HapticFeedback.selectionClick();
+                        setState(() {
+                          _selectedSortFilter = sort;
+                        });
+                        Navigator.pop(ctx);
+                      },
+                    ),
+                    if (sort != AttendanceFilterSort.values.last)
+                      const SizedBox(height: 4),
                   ],
-                ),
-              );
-            }).toList();
-          },
-          child: Container(
-            height: _isClassicUi ? 38 : 36,
-            padding: EdgeInsets.symmetric(
-              horizontal: 14,
-              vertical: _isClassicUi ? 6 : 0,
-            ),
-            decoration: BoxDecoration(
-              color: _isClassicUi
-                  ? (isFiltered
-                      ? U.primary.withValues(alpha: 0.14)
-                      : U.surfaceContainerHigh)
-                  : (isFiltered ? cs.primaryContainer : cs.surfaceContainer),
-              borderRadius: M3Shapes.fullRadius,
-              border: _isClassicUi
-                  ? Border.all(
-                      color: isFiltered
-                          ? U.primary.withValues(alpha: 0.5)
-                          : U.outlineVariant.withValues(alpha: 0.4),
-                      width: 0.8,
-                    )
-                  : null,
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(
-                  _getSortFilterIcon(_selectedSortFilter),
-                  size: _isClassicUi ? 16 : 15,
-                  color: _isClassicUi
-                      ? (isFiltered ? U.primary : U.text)
-                      : (isFiltered
-                          ? cs.onPrimaryContainer
-                          : cs.onSurfaceVariant),
-                ),
-                const SizedBox(width: 6),
-                Text(
-                  _getSortFilterShortLabel(_selectedSortFilter),
-                  style: _isClassicUi
-                      ? GoogleFonts.robotoFlex(
-                          fontSize: 12.5,
-                          fontWeight: FontWeight.w700,
-                          color: isFiltered ? U.primary : U.text,
-                        )
-                      : GoogleFonts.inter(
-                          fontSize: 12.5,
-                          fontWeight: FontWeight.w600,
-                          color: isFiltered
-                              ? cs.onPrimaryContainer
-                              : cs.onSurface,
-                        ),
-                ),
-                const SizedBox(width: 4),
-                Icon(
-                  Icons.keyboard_arrow_down_rounded,
-                  size: _isClassicUi ? 18 : 16,
-                  color: _isClassicUi
-                      ? (isFiltered ? U.primary : U.sub)
-                      : (isFiltered
-                          ? cs.onPrimaryContainer
-                          : cs.onSurfaceVariant),
-                ),
-              ],
+                ],
+              ),
             ),
           ),
-        ),
-      ),
+        );
+      },
     );
   }
 
@@ -3400,7 +3523,9 @@ class _AttendanceScreenState extends State<AttendanceScreen>
                     20,
                     0,
                     20,
-                    _isClassicUi ? 160 : 84,
+                    _isClassicUi
+                        ? (_showTodayButton ? 160 : 108)
+                        : (_showTodayButton ? 84 : 28),
                   ),
                   sliver: SliverList(
                     delegate: SliverChildBuilderDelegate(
@@ -3417,18 +3542,18 @@ class _AttendanceScreenState extends State<AttendanceScreen>
             ],
           ),
         ),
-        // Today button
-        Positioned(
-          right: _isClassicUi ? 24 : 20,
-          bottom: _isClassicUi
-              ? MediaQuery.paddingOf(context).bottom + 94
-              : 16,
-          child: _TodayPulseButton(
-            animation: _glowController,
-            onTap: _showTodaySheet,
-            isClassicUi: _isClassicUi,
+        if (_showTodayButton)
+          Positioned(
+            right: _isClassicUi ? 24 : 20,
+            bottom: _isClassicUi
+                ? MediaQuery.paddingOf(context).bottom + 94
+                : 16,
+            child: _TodayPulseButton(
+              animation: _glowController,
+              onTap: _showTodaySheet,
+              isClassicUi: _isClassicUi,
+            ),
           ),
-        ),
       ],
     );
   }
@@ -3450,14 +3575,18 @@ class _AttendanceScreenState extends State<AttendanceScreen>
         ? AttendanceRangeMode.period
         : AttendanceRangeMode.period;
 
-    final Future<Map<String, dynamic>> calendarFuture = AttendanceService.fetchAttendance(
-      credentials['rollNumber'] ?? '',
-      credentials['password'] ?? '',
-      college: credentials['college'] ?? 'aus',
-      fromDate: portalDate,
-      toDate: portalDate,
-      mode: serviceMode,
-    );
+    final Future<Map<String, dynamic>> calendarFuture = _calendarFutures
+        .putIfAbsent(
+          portalDate,
+          () => AttendanceService.fetchAttendance(
+            credentials['rollNumber'] ?? '',
+            credentials['password'] ?? '',
+            college: credentials['college'] ?? 'aus',
+            fromDate: portalDate,
+            toDate: portalDate,
+            mode: serviceMode,
+          ),
+        );
 
     return Column(
       children: [
@@ -3548,7 +3677,7 @@ class _AttendanceScreenState extends State<AttendanceScreen>
             future: calendarFuture,
             builder: (context, snapshot) {
               if (snapshot.connectionState == ConnectionState.waiting) {
-                return const Center(child: M3ExpressiveShapeLoader(size: 48));
+                return const Center(child: M3ExpressiveShapeLoader(size: 64));
               }
 
               if (snapshot.hasError) {
@@ -3725,32 +3854,11 @@ class _AttendanceScreenState extends State<AttendanceScreen>
   }
 
   bool _isSubjectMatch(String portalSubject, String timetableSlot) {
-    final p = portalSubject.trim().toLowerCase();
-    final t = timetableSlot.trim().toLowerCase();
-    if (p.isEmpty || t.isEmpty) return false;
-
-    // 1. Direct match
-    if (p == t) return true;
-
-    // 2. Timetable slot is an acronym of the portal subject
-    // e.g. "Discrete Mathematics" -> DM, "Digital Electronics" -> DE
-    final words = p.split(RegExp(r'[\s\-]+'));
-    if (words.length > 1) {
-      final acronym = words.map((w) => w.isNotEmpty ? w[0] : '').join();
-      if (acronym == t) return true;
+    final timetable = _userTimetable;
+    if (timetable != null) {
+      return timetable.matchesAttendanceSubject(portalSubject, timetableSlot);
     }
-
-    // 3. Portal subject is an acronym of the timetable slot
-    final tWords = t.split(RegExp(r'[\s\-]+'));
-    if (tWords.length > 1) {
-      final tAcronym = tWords.map((w) => w.isNotEmpty ? w[0] : '').join();
-      if (tAcronym == p) return true;
-    }
-
-    // 4. Substring matching
-    if (p.contains(t) || t.contains(p)) return true;
-
-    return false;
+    return UserTimetable.basicSubjectMatch(portalSubject, timetableSlot);
   }
 
   Widget _buildTomorrowPredictor() {
@@ -3800,12 +3908,30 @@ class _AttendanceScreenState extends State<AttendanceScreen>
             ),
             const SizedBox(height: 6),
             Text(
-              "Set up your timetable in the Timetable tab to see if you can safely miss tomorrow's classes!",
+              "Set up your timetable in Explore → Timetable to see if you can safely miss tomorrow's classes!",
               textAlign: TextAlign.center,
               style: GoogleFonts.outfit(
                 color: U.sub,
                 fontSize: 12,
                 height: 1.4,
+              ),
+            ),
+            const SizedBox(height: 14),
+            FilledButton.tonalIcon(
+              onPressed: () async {
+                await Navigator.push(
+                  context,
+                  MaterialPageRoute(builder: (_) => const TimetableScreen()),
+                );
+                await _reloadTimetableOnly();
+              },
+              icon: const Icon(Icons.calendar_view_week_rounded, size: 17),
+              label: Text(
+                'Open Timetable',
+                style: GoogleFonts.inter(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                ),
               ),
             ),
           ],
@@ -3999,6 +4125,28 @@ class _AttendanceScreenState extends State<AttendanceScreen>
                     fontSize: 10.5,
                     fontWeight: FontWeight.w700,
                     letterSpacing: 1.1,
+                  ),
+                ),
+                const Spacer(),
+                InkWell(
+                  onTap: () async {
+                    await Navigator.push(
+                      context,
+                      MaterialPageRoute(builder: (_) => const TimetableScreen()),
+                    );
+                    await _reloadTimetableOnly();
+                  },
+                  borderRadius: BorderRadius.circular(999),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                    child: Text(
+                      'Timetable',
+                      style: GoogleFonts.inter(
+                        color: U.primary,
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
                   ),
                 ),
               ],
@@ -4259,13 +4407,21 @@ class _AttendanceScreenState extends State<AttendanceScreen>
                           showContainer: false,
                         ),
                         const SizedBox(width: 12),
-                        Text(
-                          'Checking today\'s classes...',
-                          style: GoogleFonts.outfit(
-                            color: U.sub,
-                            fontSize: 12.5,
-                            fontWeight: FontWeight.w500,
-                          ),
+                        ValueListenableBuilder<AttendanceFetchStatus?>(
+                          valueListenable: AttendanceService.liveStatusNotifier,
+                          builder: (context, status, _) {
+                            final text = (status != null && !status.isTerminal)
+                                ? status.message
+                                : 'Checking today\'s classes';
+                            return Text(
+                              text,
+                              style: GoogleFonts.outfit(
+                                color: U.sub,
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w500,
+                              ),
+                            );
+                          },
                         ),
                       ],
                     ),
@@ -4732,11 +4888,58 @@ class _AttendanceScreenState extends State<AttendanceScreen>
     final roll = _savedCredentials?['rollNumber'] ?? '';
     if (roll.isEmpty) return const SizedBox.shrink();
 
+    _ensureTodayPointsLoaded(roll);
+    final cs = Theme.of(context).colorScheme;
+    final isDark = appThemeNotifier.value.isDark;
+
+    Future<void> saveCheckpointNow() async {
+      final data = _attendanceData;
+      if (data == null) return;
+      HapticFeedback.lightImpact();
+      await AttendanceHistoryService.recordDailyPoint(
+        roll,
+        data,
+        force: true,
+      );
+      if (!mounted) return;
+      _refreshTodayPoints(roll);
+      showUtopiaSnackBar(
+        context,
+        message: 'Today checkpoint saved',
+        tone: UtopiaSnackBarTone.success,
+      );
+    }
+
     return FutureBuilder<List<DailyAttendancePoint>>(
-      future: AttendanceHistoryService.getTodayDailyPoints(roll),
+      future: _todayPointsFuture,
       builder: (context, snapshot) {
-        final points = snapshot.data ?? [];
-        final isDark = appThemeNotifier.value.isDark;
+        final points = snapshot.data ?? const <DailyAttendancePoint>[];
+        final cardBg = _isClassicUi
+            ? (isDark ? U.surfaceContainerHigh : U.surfaceContainer)
+            : cs.surfaceContainer;
+        final cardBorder = _isClassicUi
+            ? Border.all(
+                color: U.outlineVariant.withValues(alpha: 0.3),
+                width: 0.8,
+              )
+            : null;
+        final accent = _isClassicUi ? U.primary : cs.primary;
+        final textPrimary = _isClassicUi ? U.text : cs.onSurface;
+        final textSub = _isClassicUi ? U.sub : cs.onSurfaceVariant;
+
+        TextStyle headerStyle() => _isClassicUi
+            ? GoogleFonts.outfit(
+                color: U.dim,
+                fontSize: 10.5,
+                fontWeight: FontWeight.w700,
+                letterSpacing: 1.1,
+              )
+            : GoogleFonts.inter(
+                color: cs.onSurfaceVariant,
+                fontSize: 12,
+                fontWeight: FontWeight.w700,
+                letterSpacing: 0.4,
+              );
 
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -4744,86 +4947,97 @@ class _AttendanceScreenState extends State<AttendanceScreen>
             // ── Section Header ──
             Row(
               children: [
-                Icon(Icons.bubble_chart_rounded, color: U.primary, size: 16),
+                Icon(Icons.timeline_rounded, color: accent, size: 17),
                 const SizedBox(width: 8),
                 Text(
-                  "TODAY'S ATTENDANCE BUBBLES",
-                  style: GoogleFonts.outfit(
-                    color: U.dim,
-                    fontSize: 10.5,
-                    fontWeight: FontWeight.w700,
-                    letterSpacing: 1.1,
-                  ),
+                  _isClassicUi
+                      ? "TODAY'S CHECKPOINTS"
+                      : "Today's Checkpoints",
+                  style: headerStyle(),
                 ),
                 if (points.isNotEmpty) ...[
-                  const SizedBox(width: 6),
+                  const SizedBox(width: 7),
                   Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 7,
+                      vertical: 2,
+                    ),
                     decoration: BoxDecoration(
-                      color: U.primary.withValues(alpha: 0.12),
-                      borderRadius: BorderRadius.circular(6),
+                      color: accent.withValues(alpha: 0.14),
+                      borderRadius: BorderRadius.circular(999),
                     ),
                     child: Text(
                       '${points.length}',
-                      style: GoogleFonts.outfit(
-                        color: U.primary,
-                        fontSize: 10,
-                        fontWeight: FontWeight.w800,
+                      style: GoogleFonts.inter(
+                        color: accent,
+                        fontSize: 10.5,
+                        fontWeight: FontWeight.w700,
                       ),
                     ),
                   ),
                 ],
                 const Spacer(),
-                GestureDetector(
-                  onTap: () async {
-                    if (_attendanceData != null) {
-                      await AttendanceHistoryService.recordDailyPoint(roll, _attendanceData!);
-                      if (mounted) setState(() {});
-                    }
-                  },
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(Icons.add_circle_outline_rounded, size: 14, color: U.primary),
-                      const SizedBox(width: 4),
-                      Text(
-                        'Drop Point',
-                        style: GoogleFonts.outfit(
-                          color: U.primary,
-                          fontSize: 11.5,
-                          fontWeight: FontWeight.w700,
+                if (_attendanceData != null)
+                  Material(
+                    color: accent.withValues(alpha: 0.12),
+                    borderRadius: BorderRadius.circular(999),
+                    clipBehavior: Clip.antiAlias,
+                    child: InkWell(
+                      onTap: saveCheckpointNow,
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 5,
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              Icons.bookmark_add_outlined,
+                              size: 13.5,
+                              color: accent,
+                            ),
+                            const SizedBox(width: 5),
+                            Text(
+                              'Save now',
+                              style: GoogleFonts.inter(
+                                color: accent,
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ],
                         ),
                       ),
-                    ],
+                    ),
                   ),
-                ),
               ],
             ),
             const SizedBox(height: 10),
 
-            // ── Bubble Stream ──
             if (points.isEmpty)
               Container(
                 width: double.infinity,
                 padding: const EdgeInsets.all(16),
                 decoration: BoxDecoration(
-                  color: isDark ? U.surfaceContainerHigh : U.surfaceContainer,
-                  borderRadius: BorderRadius.circular(16),
-                  border: Border.all(
-                    color: U.outlineVariant.withValues(alpha: 0.3),
-                    width: 0.8,
-                  ),
+                  color: cardBg,
+                  borderRadius: BorderRadius.circular(20),
+                  border: cardBorder,
                 ),
                 child: Row(
                   children: [
                     Container(
-                      width: 36,
-                      height: 36,
+                      width: 40,
+                      height: 40,
                       decoration: BoxDecoration(
-                        color: U.primary.withValues(alpha: 0.1),
-                        shape: BoxShape.circle,
+                        color: accent.withValues(alpha: 0.12),
+                        borderRadius: BorderRadius.circular(12),
                       ),
-                      child: Icon(Icons.bubble_chart_outlined, color: U.primary, size: 18),
+                      child: Icon(
+                        Icons.schedule_rounded,
+                        color: accent,
+                        size: 20,
+                      ),
                     ),
                     const SizedBox(width: 12),
                     Expanded(
@@ -4831,20 +5045,20 @@ class _AttendanceScreenState extends State<AttendanceScreen>
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            "Today's points storage empty",
-                            style: GoogleFonts.outfit(
-                              color: U.text,
-                              fontSize: 13,
+                            'Track today\'s class updates',
+                            style: GoogleFonts.inter(
+                              color: textPrimary,
+                              fontSize: 13.5,
                               fontWeight: FontWeight.w700,
                             ),
                           ),
-                          const SizedBox(height: 2),
+                          const SizedBox(height: 3),
                           Text(
-                            "Syncs today will automatically save timed snapshot bubbles.",
-                            style: GoogleFonts.outfit(
-                              color: U.sub,
-                              fontSize: 11.5,
-                              fontWeight: FontWeight.w400,
+                            'Each sync today captures new classes marked, % impact, and which subjects changed.',
+                            style: GoogleFonts.inter(
+                              color: textSub,
+                              fontSize: 12,
+                              height: 1.35,
                             ),
                           ),
                         ],
@@ -4854,95 +5068,15 @@ class _AttendanceScreenState extends State<AttendanceScreen>
                 ),
               )
             else
-              SizedBox(
-                height: 52,
-                child: ListView.separated(
-                  scrollDirection: Axis.horizontal,
-                  itemCount: points.length,
-                  separatorBuilder: (context, index) => const SizedBox(width: 10),
-                  itemBuilder: (context, index) {
-                    final point = points[index];
-                    final isPositive = point.deltaOverall > 0.001;
-                    final isNegative = point.deltaOverall < -0.001;
-                    final badgeColor = isPositive
-                        ? U.green
-                        : (isNegative ? U.red : U.primary);
-
-                    return GestureDetector(
-                      onTap: () => _showDailyPointDetailModal(context, point),
-                      behavior: HitTestBehavior.opaque,
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                        decoration: BoxDecoration(
-                          color: isDark ? U.surfaceContainerHigh : U.surfaceContainer,
-                          borderRadius: BorderRadius.circular(24),
-                          border: Border.all(
-                            color: badgeColor.withValues(alpha: 0.35),
-                            width: 1.0,
-                          ),
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Container(
-                              width: 8,
-                              height: 8,
-                              decoration: BoxDecoration(
-                                color: badgeColor,
-                                shape: BoxShape.circle,
-                              ),
-                            ),
-                            const SizedBox(width: 8),
-                            Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              mainAxisAlignment: MainAxisAlignment.center,
-                              children: [
-                                Text(
-                                  point.timeFormatted,
-                                  style: GoogleFonts.outfit(
-                                    color: U.sub,
-                                    fontSize: 10,
-                                    fontWeight: FontWeight.w600,
-                                    height: 1.1,
-                                  ),
-                                ),
-                                Text(
-                                  '${point.overallPercentage.toStringAsFixed(1)}%',
-                                  style: GoogleFonts.outfit(
-                                    color: U.text,
-                                    fontSize: 13,
-                                    fontWeight: FontWeight.w800,
-                                    height: 1.1,
-                                  ),
-                                ),
-                              ],
-                            ),
-                            if (point.deltaOverall != 0) ...[
-                              const SizedBox(width: 8),
-                              Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
-                                decoration: BoxDecoration(
-                                  color: badgeColor.withValues(alpha: 0.12),
-                                  borderRadius: BorderRadius.circular(6),
-                                ),
-                                child: Text(
-                                  point.deltaOverall > 0
-                                      ? '+${point.deltaOverall.toStringAsFixed(1)}%'
-                                      : '${point.deltaOverall.toStringAsFixed(1)}%',
-                                  style: GoogleFonts.outfit(
-                                    color: badgeColor,
-                                    fontSize: 9.5,
-                                    fontWeight: FontWeight.w800,
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ],
-                        ),
-                      ),
-                    );
-                  },
-                ),
+              _buildTodayCheckpointsCard(
+                context: context,
+                roll: roll,
+                points: points,
+                cardBg: cardBg,
+                cardBorder: cardBorder,
+                accent: accent,
+                textPrimary: textPrimary,
+                textSub: textSub,
               ),
           ],
         );
@@ -4950,226 +5084,860 @@ class _AttendanceScreenState extends State<AttendanceScreen>
     );
   }
 
-  void _showDailyPointDetailModal(BuildContext context, DailyAttendancePoint point) {
-    showModalBottomSheet(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: Colors.transparent,
-      builder: (context) {
-        final isDark = appThemeNotifier.value.isDark;
-        return Container(
-          height: MediaQuery.of(context).size.height * 0.75,
-          decoration: BoxDecoration(
-            color: isDark ? U.surfaceContainerHigh : U.surface,
-            borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
-            border: Border.all(
-              color: U.outlineVariant.withValues(alpha: 0.3),
-              width: 0.8,
-            ),
-          ),
-          padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
+  Widget _buildTodayCheckpointsCard({
+    required BuildContext context,
+    required String roll,
+    required List<DailyAttendancePoint> points,
+    required Color cardBg,
+    required BoxBorder? cardBorder,
+    required Color accent,
+    required Color textPrimary,
+    required Color textSub,
+  }) {
+    final cs = Theme.of(context).colorScheme;
+    final baseline = points.first;
+    final latest = points.last;
+    final netHeld = latest.totalClasses - baseline.totalClasses;
+    final netAttended = latest.totalAttended - baseline.totalAttended;
+    final netMissed = math.max(0, netHeld - netAttended);
+    final netPctDelta = latest.overallPercentage - baseline.overallPercentage;
+    final todaySubjectDiffs = points.length >= 2
+        ? AttendanceHistoryService.diffCheckpointSubjects(latest, baseline)
+        : const <SubjectDelta>[];
+
+    final Color netColor;
+    if (netHeld > 0) {
+      if (netMissed == 0) {
+        netColor = U.green;
+      } else if (netAttended == 0) {
+        netColor = U.red;
+      } else {
+        netColor = const Color(0xFFF59E0B);
+      }
+    } else if (netPctDelta > 0.05) {
+      netColor = U.green;
+    } else if (netPctDelta < -0.05) {
+      netColor = U.red;
+    } else {
+      netColor = accent;
+    }
+
+    final String summaryHeadline;
+    final String summarySub;
+    if (netHeld > 0) {
+      if (netMissed == 0) {
+        summaryHeadline =
+            '$netAttended class${netAttended == 1 ? '' : 'es'} attended today';
+      } else if (netAttended == 0) {
+        summaryHeadline =
+            '$netMissed class${netMissed == 1 ? '' : 'es'} missed today';
+      } else {
+        summaryHeadline = '$netAttended attended, $netMissed missed today';
+      }
+      summarySub = '${baseline.timeFormatted} to ${latest.timeFormatted}';
+    } else if (netHeld < 0) {
+      summaryHeadline = 'Attendance corrected ($netHeld held)';
+      summarySub = '${baseline.timeFormatted} to ${latest.timeFormatted}';
+    } else if (points.length == 1) {
+      summaryHeadline = 'Baseline saved at ${baseline.timeFormatted}';
+      summarySub =
+          '${baseline.totalAttended}/${baseline.totalClasses} classes • Updates today show class diffs';
+    } else {
+      summaryHeadline = 'No new classes since ${baseline.timeFormatted}';
+      summarySub = 'Last checked at ${latest.timeFormatted}';
+    }
+
+    final hasPctDelta = points.length >= 2 && netPctDelta.abs() >= 0.05;
+    final deltaLabel =
+        '${netPctDelta >= 0 ? '+' : ''}${netPctDelta.toStringAsFixed(1)}%';
+
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: cardBg,
+        borderRadius: BorderRadius.circular(20),
+        border: cardBorder,
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          // ── Today's Net Impact Summary ──
+          Row(
             children: [
-              // Grab handle
-              Center(
-                child: Container(
-                  width: 36,
-                  height: 4,
-                  decoration: BoxDecoration(
-                    color: U.dim.withValues(alpha: 0.4),
-                    borderRadius: BorderRadius.circular(2),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 16),
-
-              // Title Header
-              Row(
-                children: [
-                  Container(
-                    width: 38,
-                    height: 38,
-                    decoration: BoxDecoration(
-                      color: U.primary.withValues(alpha: 0.12),
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    child: Icon(Icons.bubble_chart_rounded, color: U.primary, size: 20),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          'Today\'s Timed Snapshot',
-                          style: GoogleFonts.outfit(
-                            color: U.text,
-                            fontSize: 16,
-                            fontWeight: FontWeight.w800,
-                          ),
-                        ),
-                        Text(
-                          'Recorded at ${point.timeFormatted} (${point.dateKey})',
-                          style: GoogleFonts.outfit(
-                            color: U.sub,
-                            fontSize: 12,
-                            fontWeight: FontWeight.w500,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 16),
-
-              // Overall Stat Card
               Container(
-                padding: const EdgeInsets.all(16),
+                width: 36,
+                height: 36,
                 decoration: BoxDecoration(
-                  color: U.primary.withValues(alpha: 0.06),
-                  borderRadius: BorderRadius.circular(16),
-                  border: Border.all(
-                    color: U.primary.withValues(alpha: 0.2),
-                    width: 0.8,
-                  ),
+                  color: netColor.withValues(alpha: 0.14),
+                  borderRadius: BorderRadius.circular(11),
                 ),
-                child: Row(
+                child: Icon(
+                  netHeld > 0
+                      ? (netMissed == 0
+                          ? Icons.check_circle_rounded
+                          : (netAttended == 0
+                              ? Icons.cancel_rounded
+                              : Icons.swap_vert_rounded))
+                      : Icons.flag_outlined,
+                  color: netColor,
+                  size: 19,
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          'OVERALL ATTENDANCE',
-                          style: GoogleFonts.outfit(
-                            color: U.sub,
-                            fontSize: 10,
-                            fontWeight: FontWeight.w700,
-                            letterSpacing: 0.8,
-                          ),
-                        ),
-                        Text(
-                          '${point.overallPercentage.toStringAsFixed(1)}%',
-                          style: GoogleFonts.outfit(
-                            color: U.text,
-                            fontSize: 28,
-                            fontWeight: FontWeight.w800,
-                          ),
-                        ),
-                      ],
+                    Text(
+                      summaryHeadline,
+                      style: GoogleFonts.inter(
+                        color: textPrimary,
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: -0.1,
+                      ),
                     ),
-                    const Spacer(),
-                    Column(
-                      crossAxisAlignment: CrossAxisAlignment.end,
-                      children: [
-                        Text(
-                          'HELD / ATTENDED',
-                          style: GoogleFonts.outfit(
-                            color: U.sub,
-                            fontSize: 10,
-                            fontWeight: FontWeight.w700,
-                            letterSpacing: 0.8,
-                          ),
-                        ),
-                        Text(
-                          '${point.totalAttended} / ${point.totalClasses}',
-                          style: GoogleFonts.outfit(
-                            color: U.text,
-                            fontSize: 18,
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                      ],
+                    const SizedBox(height: 2),
+                    Text(
+                      summarySub,
+                      style: GoogleFonts.inter(
+                        color: textSub,
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w500,
+                      ),
                     ),
                   ],
                 ),
               ),
-
-              const SizedBox(height: 16),
-              Text(
-                'BULK SUBJECT DATA AT THIS TIME',
-                style: GoogleFonts.outfit(
-                  color: U.dim,
-                  fontSize: 10.5,
-                  fontWeight: FontWeight.w700,
-                  letterSpacing: 1.1,
+              if (hasPctDelta)
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 9,
+                    vertical: 5,
+                  ),
+                  decoration: BoxDecoration(
+                    color: netColor.withValues(alpha: 0.14),
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                  child: Text(
+                    deltaLabel,
+                    style: GoogleFonts.inter(
+                      color: netColor,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
                 ),
-              ),
-              const SizedBox(height: 8),
+            ],
+          ),
 
-              // Subject List
-              Expanded(
-                child: point.subjects.isEmpty
-                    ? Center(
-                        child: Text(
-                          'No subject details captured',
-                          style: GoogleFonts.outfit(color: U.sub, fontSize: 13),
-                        ),
-                      )
-                    : ListView.separated(
-                        shrinkWrap: true,
-                        itemCount: point.subjects.length,
-                        separatorBuilder: (context, index) => Divider(
-                          height: 1,
-                          thickness: 0.4,
-                          color: U.border.withValues(alpha: 0.3),
-                        ),
-                        itemBuilder: (context, index) {
-                          final sub = point.subjects[index];
-                          final sName = (sub['subject'] ?? 'Subject').toString();
-                          final sPct = (sub['percentage'] as num?)?.toDouble() ?? 0.0;
-                          final sHeld = (sub['totalClasses'] as num?)?.toInt() ?? 0;
-                          final sAtt = (sub['attendedClasses'] as num?)?.toInt() ?? 0;
+          // ── Subjects Changed Today Strip ──
+          if (todaySubjectDiffs.isNotEmpty) ...[
+            const SizedBox(height: 12),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: todaySubjectDiffs.map((diff) {
+                final missed = math.max(0, diff.heldDelta - diff.attendedDelta);
+                final Color chipColor;
+                final String badge;
+                if (diff.heldDelta > 0) {
+                  if (missed == 0) {
+                    chipColor = U.green;
+                    badge = '+${diff.attendedDelta}/${diff.heldDelta}';
+                  } else if (diff.attendedDelta == 0) {
+                    chipColor = U.red;
+                    badge = '0/${diff.heldDelta}';
+                  } else {
+                    chipColor = const Color(0xFFF59E0B);
+                    badge = '+${diff.attendedDelta}/${diff.heldDelta}';
+                  }
+                } else {
+                  chipColor = diff.deltaPercentage >= 0 ? U.green : U.red;
+                  badge =
+                      '${diff.deltaPercentage >= 0 ? '+' : ''}${diff.deltaPercentage.toStringAsFixed(1)}%';
+                }
 
-                          return Padding(
-                            padding: const EdgeInsets.symmetric(vertical: 10),
-                            child: Row(
-                              children: [
-                                Expanded(
-                                  child: Column(
-                                    crossAxisAlignment: CrossAxisAlignment.start,
-                                    children: [
-                                      Text(
-                                        sName,
-                                        style: GoogleFonts.outfit(
-                                          color: U.text,
-                                          fontSize: 13.5,
-                                          fontWeight: FontWeight.w600,
-                                        ),
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                      ),
-                                      const SizedBox(height: 2),
-                                      Text(
-                                        '$sAtt / $sHeld classes attended',
-                                        style: GoogleFonts.outfit(
-                                          color: U.sub,
-                                          fontSize: 11.5,
-                                        ),
-                                      ),
-                                    ],
+                return InkWell(
+                  onTap: () => _showDailyPointDetailModal(
+                    context,
+                    roll: roll,
+                    point: latest,
+                    previousPoint: points.length >= 2
+                        ? points[points.length - 2]
+                        : null,
+                    index: points.length - 1,
+                    totalCount: points.length,
+                  ),
+                  borderRadius: BorderRadius.circular(10),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 9,
+                      vertical: 5,
+                    ),
+                    decoration: BoxDecoration(
+                      color: chipColor.withValues(alpha: 0.10),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(
+                        color: chipColor.withValues(alpha: 0.25),
+                        width: 0.7,
+                      ),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 165),
+                          child: Text(
+                            diff.subjectName,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: GoogleFonts.inter(
+                              color: textPrimary,
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        Text(
+                          badge,
+                          style: GoogleFonts.inter(
+                            color: chipColor,
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                );
+              }).toList(),
+            ),
+          ],
+
+          const SizedBox(height: 14),
+          Divider(
+            height: 1,
+            thickness: 0.6,
+            color: (_isClassicUi ? U.outlineVariant : cs.outlineVariant)
+                .withValues(alpha: 0.25),
+          ),
+          const SizedBox(height: 14),
+
+          // ── Horizontal Interactive Checkpoint Timeline ──
+          SizedBox(
+            height: 82,
+            child: ListView.builder(
+              scrollDirection: Axis.horizontal,
+              itemCount: points.length,
+              itemBuilder: (context, index) {
+                final point = points[index];
+                final prevPoint = index > 0 ? points[index - 1] : null;
+                final isFirst = index == 0;
+                final isLast = index == points.length - 1;
+                final hasClassDiff = point.deltaHeld != 0;
+                final missed =
+                    math.max(0, point.deltaHeld - point.deltaAttended);
+
+                final Color nodeColor;
+                if (point.deltaHeld > 0) {
+                  if (missed == 0) {
+                    nodeColor = U.green;
+                  } else if (point.deltaAttended == 0) {
+                    nodeColor = U.red;
+                  } else {
+                    nodeColor = const Color(0xFFF59E0B);
+                  }
+                } else if (point.deltaOverall > 0.05) {
+                  nodeColor = U.green;
+                } else if (point.deltaOverall < -0.05) {
+                  nodeColor = U.red;
+                } else {
+                  nodeColor = accent;
+                }
+
+                final String tag = isFirst
+                    ? 'Baseline'
+                    : (isLast ? 'Latest' : '#${index + 1}');
+
+                final String eventLine;
+                if (isFirst) {
+                  eventLine = '${point.totalAttended}/${point.totalClasses}';
+                } else if (hasClassDiff) {
+                  final pctTxt =
+                      '${point.deltaOverall >= 0 ? '+' : ''}${point.deltaOverall.toStringAsFixed(1)}%';
+                  eventLine =
+                      '+${point.deltaAttended}/${point.deltaHeld} • $pctTxt';
+                } else if (point.deltaOverall.abs() >= 0.05) {
+                  eventLine =
+                      '${point.deltaOverall >= 0 ? '+' : ''}${point.deltaOverall.toStringAsFixed(1)}%';
+                } else {
+                  eventLine = 'Synced';
+                }
+
+                return Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Material(
+                      color: isLast
+                          ? nodeColor.withValues(alpha: 0.11)
+                          : cs.surfaceContainerHighest.withValues(alpha: 0.45),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(16),
+                        side: BorderSide(
+                          color: isLast
+                              ? nodeColor.withValues(alpha: 0.45)
+                              : (_isClassicUi
+                                      ? U.outlineVariant
+                                      : cs.outlineVariant)
+                                  .withValues(alpha: 0.3),
+                          width: isLast ? 1.1 : 0.7,
+                        ),
+                      ),
+                      clipBehavior: Clip.antiAlias,
+                      child: InkWell(
+                        onTap: () => _showDailyPointDetailModal(
+                          context,
+                          roll: roll,
+                          point: point,
+                          previousPoint: prevPoint,
+                          index: index,
+                          totalCount: points.length,
+                        ),
+                        child: Container(
+                          constraints: const BoxConstraints(minWidth: 112),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 9,
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Container(
+                                    width: 7,
+                                    height: 7,
+                                    decoration: BoxDecoration(
+                                      color: nodeColor,
+                                      shape: BoxShape.circle,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 5),
+                                  Text(
+                                    tag,
+                                    style: GoogleFonts.inter(
+                                      color: nodeColor,
+                                      fontSize: 10,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 6),
+                                  Text(
+                                    point.timeFormatted,
+                                    style: GoogleFonts.inter(
+                                      color: textSub,
+                                      fontSize: 10,
+                                      fontWeight: FontWeight.w500,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              Text(
+                                '${point.overallPercentage.toStringAsFixed(1)}%',
+                                style: GoogleFonts.inter(
+                                  color: textPrimary,
+                                  fontSize: 17,
+                                  fontWeight: FontWeight.w800,
+                                  letterSpacing: -0.3,
+                                  height: 1.05,
+                                ),
+                              ),
+                              Text(
+                                eventLine,
+                                style: GoogleFonts.inter(
+                                  color: hasClassDiff ? nodeColor : textSub,
+                                  fontSize: 10.5,
+                                  fontWeight: hasClassDiff
+                                      ? FontWeight.w700
+                                      : FontWeight.w500,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                    if (!isLast)
+                      Container(
+                        width: 14,
+                        height: 2,
+                        margin: const EdgeInsets.symmetric(horizontal: 2),
+                        decoration: BoxDecoration(
+                          color: accent.withValues(alpha: 0.25),
+                          borderRadius: BorderRadius.circular(1),
+                        ),
+                      ),
+                  ],
+                );
+              },
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _showDailyPointDetailModal(
+    BuildContext context, {
+    required String roll,
+    required DailyAttendancePoint point,
+    required DailyAttendancePoint? previousPoint,
+    required int index,
+    required int totalCount,
+  }) {
+    final subjectDiffs =
+        AttendanceHistoryService.diffCheckpointSubjects(point, previousPoint);
+    final isFirst = index == 0;
+    final isLast = index == totalCount - 1;
+    final tag = isFirst
+        ? 'Baseline'
+        : (isLast ? 'Latest' : 'Checkpoint #${index + 1}');
+
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (sheetCtx) {
+        final cs = Theme.of(sheetCtx).colorScheme;
+        final isDark = appThemeNotifier.value.isDark;
+        final accent = _isClassicUi ? U.primary : cs.primary;
+        final sheetBg = _isClassicUi
+            ? (isDark ? U.surfaceContainerHigh : U.surface)
+            : cs.surfaceContainer;
+        final textPrimary = _isClassicUi ? U.text : cs.onSurface;
+        final textSub = _isClassicUi ? U.sub : cs.onSurfaceVariant;
+        final missed = math.max(0, point.deltaHeld - point.deltaAttended);
+
+        return Container(
+          height: MediaQuery.of(sheetCtx).size.height * 0.78,
+          decoration: BoxDecoration(
+            color: sheetBg,
+            borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
+            border: Border.all(
+              color: cs.outlineVariant.withValues(alpha: 0.25),
+              width: 0.8,
+            ),
+          ),
+          padding: const EdgeInsets.fromLTRB(20, 14, 20, 20),
+          child: SafeArea(
+            top: false,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Center(
+                  child: Container(
+                    width: 36,
+                    height: 4,
+                    decoration: BoxDecoration(
+                      color: textSub.withValues(alpha: 0.35),
+                      borderRadius: BorderRadius.circular(2),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 16),
+
+                // Header
+                Row(
+                  children: [
+                    Container(
+                      width: 40,
+                      height: 40,
+                      decoration: BoxDecoration(
+                        color: accent.withValues(alpha: 0.12),
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: Icon(
+                        Icons.timeline_rounded,
+                        color: accent,
+                        size: 20,
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Text(
+                                point.timeFormatted,
+                                style: GoogleFonts.inter(
+                                  color: textPrimary,
+                                  fontSize: 17,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                  vertical: 2.5,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: accent.withValues(alpha: 0.14),
+                                  borderRadius: BorderRadius.circular(999),
+                                ),
+                                child: Text(
+                                  tag,
+                                  style: GoogleFonts.inter(
+                                    color: accent,
+                                    fontSize: 10.5,
+                                    fontWeight: FontWeight.w700,
                                   ),
                                 ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            previousPoint != null
+                                ? 'Compared against ${previousPoint.timeFormatted}'
+                                : 'First checkpoint recorded on ${point.dateKey}',
+                            style: GoogleFonts.inter(
+                              color: textSub,
+                              fontSize: 12,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    IconButton(
+                      tooltip: 'Delete checkpoint',
+                      icon: Icon(
+                        Icons.delete_outline_rounded,
+                        color: cs.error.withValues(alpha: 0.8),
+                        size: 20,
+                      ),
+                      onPressed: () async {
+                        await AttendanceHistoryService.deleteDailyPoint(
+                          roll,
+                          point.id,
+                        );
+                        if (sheetCtx.mounted) {
+                          Navigator.pop(sheetCtx);
+                        }
+                        _refreshTodayPoints(roll);
+                      },
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 16),
+
+                // Overall Stat Card
+                Container(
+                  padding: const EdgeInsets.all(16),
+                  decoration: BoxDecoration(
+                    color: accent.withValues(alpha: 0.08),
+                    borderRadius: BorderRadius.circular(18),
+                    border: Border.all(
+                      color: accent.withValues(alpha: 0.2),
+                      width: 0.8,
+                    ),
+                  ),
+                  child: Row(
+                    children: [
+                      Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'OVERALL',
+                            style: GoogleFonts.inter(
+                              color: textSub,
+                              fontSize: 10,
+                              fontWeight: FontWeight.w700,
+                              letterSpacing: 0.8,
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          Row(
+                            crossAxisAlignment: CrossAxisAlignment.baseline,
+                            textBaseline: TextBaseline.alphabetic,
+                            children: [
+                              Text(
+                                '${point.overallPercentage.toStringAsFixed(1)}%',
+                                style: GoogleFonts.inter(
+                                  color: textPrimary,
+                                  fontSize: 28,
+                                  fontWeight: FontWeight.w800,
+                                  letterSpacing: -0.8,
+                                ),
+                              ),
+                              if (previousPoint != null &&
+                                  point.deltaOverall.abs() >= 0.05) ...[
+                                const SizedBox(width: 8),
                                 Text(
-                                  '${sPct.toStringAsFixed(1)}%',
-                                  style: GoogleFonts.outfit(
-                                    color: U.text,
-                                    fontSize: 14,
-                                    fontWeight: FontWeight.w800,
+                                  '${point.deltaOverall >= 0 ? '+' : ''}${point.deltaOverall.toStringAsFixed(1)}%',
+                                  style: GoogleFonts.inter(
+                                    color: point.deltaOverall >= 0
+                                        ? U.green
+                                        : U.red,
+                                    fontSize: 13.5,
+                                    fontWeight: FontWeight.w700,
                                   ),
                                 ),
                               ],
-                            ),
-                          );
-                        },
+                            ],
+                          ),
+                        ],
                       ),
-              ),
-            ],
+                      const Spacer(),
+                      Column(
+                        crossAxisAlignment: CrossAxisAlignment.end,
+                        children: [
+                          Text(
+                            'ATTENDED / HELD',
+                            style: GoogleFonts.inter(
+                              color: textSub,
+                              fontSize: 10,
+                              fontWeight: FontWeight.w700,
+                              letterSpacing: 0.8,
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            '${point.totalAttended} / ${point.totalClasses}',
+                            style: GoogleFonts.inter(
+                              color: textPrimary,
+                              fontSize: 18,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          if (point.deltaHeld > 0)
+                            Text(
+                              '+${point.deltaAttended} attended${missed > 0 ? ', $missed missed' : ''}',
+                              style: GoogleFonts.inter(
+                                color: missed == 0 ? U.green : U.red,
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+
+                const SizedBox(height: 16),
+
+                Expanded(
+                  child: ListView(
+                    children: [
+                      if (subjectDiffs.isNotEmpty) ...[
+                        Text(
+                          'CHANGED AT THIS CHECKPOINT',
+                          style: GoogleFonts.inter(
+                            color: textSub,
+                            fontSize: 11,
+                            fontWeight: FontWeight.w700,
+                            letterSpacing: 0.7,
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        for (final diff in subjectDiffs) ...[
+                          _buildCheckpointDiffRow(
+                            diff,
+                            textPrimary: textPrimary,
+                            textSub: textSub,
+                            cs: cs,
+                          ),
+                          const SizedBox(height: 8),
+                        ],
+                        const SizedBox(height: 12),
+                      ],
+                      Text(
+                        'ALL SUBJECTS AT ${point.timeFormatted.toUpperCase()}',
+                        style: GoogleFonts.inter(
+                          color: textSub,
+                          fontSize: 11,
+                          fontWeight: FontWeight.w700,
+                          letterSpacing: 0.7,
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      if (point.subjects.isEmpty)
+                        Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 20),
+                          child: Center(
+                            child: Text(
+                              'No subject breakdown captured',
+                              style: GoogleFonts.inter(
+                                color: textSub,
+                                fontSize: 13,
+                              ),
+                            ),
+                          ),
+                        )
+                      else
+                        for (int i = 0; i < point.subjects.length; i++) ...[
+                          () {
+                            final sub = point.subjects[i];
+                            final sName =
+                                (sub['subject'] ?? 'Subject').toString();
+                            final sPct =
+                                (sub['percentage'] as num?)?.toDouble() ?? 0.0;
+                            final sHeld =
+                                (sub['totalClasses'] as num?)?.toInt() ?? 0;
+                            final sAtt =
+                                (sub['attendedClasses'] as num?)?.toInt() ?? 0;
+                            final pctColor = _percentageColor(sPct);
+                            return Padding(
+                              padding: const EdgeInsets.symmetric(vertical: 10),
+                              child: Row(
+                                children: [
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          sName,
+                                          style: GoogleFonts.inter(
+                                            color: textPrimary,
+                                            fontSize: 13.5,
+                                            fontWeight: FontWeight.w600,
+                                          ),
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                        ),
+                                        const SizedBox(height: 2),
+                                        Text(
+                                          '$sAtt / $sHeld classes attended',
+                                          style: GoogleFonts.inter(
+                                            color: textSub,
+                                            fontSize: 11.5,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                  Text(
+                                    '${sPct.toStringAsFixed(1)}%',
+                                    style: GoogleFonts.inter(
+                                      color: pctColor,
+                                      fontSize: 14,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            );
+                          }(),
+                          if (i < point.subjects.length - 1)
+                            Divider(
+                              height: 1,
+                              thickness: 0.4,
+                              color: cs.outlineVariant.withValues(alpha: 0.25),
+                            ),
+                        ],
+                    ],
+                  ),
+                ),
+              ],
+            ),
           ),
         );
       },
+    );
+  }
+
+  Widget _buildCheckpointDiffRow(
+    SubjectDelta diff, {
+    required Color textPrimary,
+    required Color textSub,
+    required ColorScheme cs,
+  }) {
+    final missed = math.max(0, diff.heldDelta - diff.attendedDelta);
+    final Color statusColor;
+    final String statusLabel;
+
+    if (diff.heldDelta > 0) {
+      if (missed == 0) {
+        statusColor = U.green;
+        statusLabel = 'Present (+${diff.attendedDelta}/${diff.heldDelta})';
+      } else if (diff.attendedDelta == 0) {
+        statusColor = U.red;
+        statusLabel = 'Absent (0/${diff.heldDelta})';
+      } else {
+        statusColor = const Color(0xFFF59E0B);
+        statusLabel = '+${diff.attendedDelta}/${diff.heldDelta} attended';
+      }
+    } else {
+      statusColor = diff.deltaPercentage >= 0 ? U.green : U.red;
+      statusLabel =
+          '${diff.deltaPercentage >= 0 ? '+' : ''}${diff.deltaPercentage.toStringAsFixed(1)}%';
+    }
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        color: statusColor.withValues(alpha: 0.08),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(
+          color: statusColor.withValues(alpha: 0.25),
+          width: 0.7,
+        ),
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  diff.subjectName,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: GoogleFonts.inter(
+                    color: textPrimary,
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  '${diff.previousPercentage.toStringAsFixed(1)}% → ${diff.currentPercentage.toStringAsFixed(1)}%',
+                  style: GoogleFonts.inter(
+                    color: textSub,
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 8),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+            decoration: BoxDecoration(
+              color: statusColor.withValues(alpha: 0.14),
+              borderRadius: BorderRadius.circular(999),
+            ),
+            child: Text(
+              statusLabel,
+              style: GoogleFonts.inter(
+                color: statusColor,
+                fontSize: 11.5,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ),
+        ],
+      ),
     );
   }
 
@@ -5177,17 +5945,42 @@ class _AttendanceScreenState extends State<AttendanceScreen>
     final roll = _savedCredentials?['rollNumber'] ?? '';
     if (roll.isEmpty) return const SizedBox.shrink();
 
+    _ensureComparisonLoaded(roll, data);
+
     return FutureBuilder<AttendanceComparison>(
-      future: AttendanceHistoryService.getComparison(roll, data),
+      future: _comparisonFuture,
       builder: (context, snapshot) {
         if (!snapshot.hasData) return const SizedBox.shrink();
         final comp = snapshot.data!;
+        final cs = Theme.of(context).colorScheme;
+        final isDark = appThemeNotifier.value.isDark;
 
+        final accent = _isClassicUi ? U.primary : cs.primary;
+        final textPrimary = _isClassicUi ? U.text : cs.onSurface;
+        final textSub = _isClassicUi ? U.sub : cs.onSurfaceVariant;
+        final dividerColor = _isClassicUi
+            ? U.outlineVariant.withValues(alpha: 0.25)
+            : cs.outlineVariant.withValues(alpha: 0.35);
+        final cardBg = _isClassicUi
+            ? (isDark ? U.surfaceContainerHigh : U.surfaceContainer)
+            : cs.surfaceContainer;
+        final cardBorder = _isClassicUi
+            ? Border.all(
+                color: U.outlineVariant.withValues(alpha: 0.3),
+                width: 0.8,
+              )
+            : null;
+
+        final bool hasDelta = comp.hasPrevious && comp.overallDelta.abs() > 0.005;
         final Color badgeColor;
         final IconData trendIcon;
         final String deltaText;
 
-        if (comp.overallDelta > 0.005) {
+        if (!comp.hasPrevious) {
+          badgeColor = accent;
+          trendIcon = Icons.flag_outlined;
+          deltaText = 'Baseline';
+        } else if (comp.overallDelta > 0.005) {
           badgeColor = U.green;
           trendIcon = Icons.trending_up_rounded;
           deltaText = '+${comp.overallDelta.toStringAsFixed(1)}%';
@@ -5196,263 +5989,242 @@ class _AttendanceScreenState extends State<AttendanceScreen>
           trendIcon = Icons.trending_down_rounded;
           deltaText = '${comp.overallDelta.toStringAsFixed(1)}%';
         } else {
-          badgeColor = U.primary;
+          badgeColor = textSub;
           trendIcon = Icons.trending_flat_rounded;
           deltaText = '0.0%';
         }
 
         final prevDateLabel = comp.hasPrevious && comp.previousTimestamp != null
             ? _formatShortTime(comp.previousTimestamp)
-            : 'Baseline';
+            : null;
 
-        final isDark = appThemeNotifier.value.isDark;
+        final changedSubjects = comp.subjectDeltas
+            .where((sub) => sub.hasChanged)
+            .toList();
+        final unchangedCount =
+            comp.subjectDeltas.length - changedSubjects.length;
+        final visibleSubjects = _showAllTrendSubjects
+            ? comp.subjectDeltas
+            : changedSubjects;
+
+        String classDeltaText(int delta) {
+          if (delta == 0) return 'No change';
+          final sign = delta > 0 ? '+' : '';
+          final abs = delta.abs();
+          return '$sign$delta ${abs == 1 ? 'class' : 'classes'}';
+        }
 
         return Container(
+          padding: const EdgeInsets.all(16),
           decoration: BoxDecoration(
-            color: isDark ? U.surfaceContainerHigh : U.surfaceContainer,
+            color: cardBg,
             borderRadius: BorderRadius.circular(20),
-            border: Border.all(
-              color: U.outlineVariant.withValues(alpha: 0.3),
-              width: 0.8,
-            ),
+            border: cardBorder,
           ),
-          child: Padding(
-            padding: const EdgeInsets.all(16),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                // ── Header Row ──
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Container(
+                    width: 34,
+                    height: 34,
+                    decoration: BoxDecoration(
+                      color: (hasDelta ? badgeColor : accent)
+                          .withValues(alpha: 0.12),
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Icon(
+                      trendIcon,
+                      color: hasDelta ? badgeColor : accent,
+                      size: 18,
+                    ),
+                  ),
+                  const SizedBox(width: 11),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          _isClassicUi
+                              ? 'ATTENDANCE TREND'
+                              : 'Attendance Trend',
+                          style: _isClassicUi
+                              ? GoogleFonts.outfit(
+                                  color: U.dim,
+                                  fontSize: 10.5,
+                                  fontWeight: FontWeight.w700,
+                                  letterSpacing: 1.1,
+                                )
+                              : GoogleFonts.inter(
+                                  color: textPrimary,
+                                  fontSize: 14.5,
+                                  fontWeight: FontWeight.w700,
+                                  letterSpacing: -0.25,
+                                ),
+                        ),
+                        const SizedBox(height: 1),
+                        Text(
+                          prevDateLabel != null
+                              ? 'vs $prevDateLabel'
+                              : 'Baseline recorded',
+                          style: GoogleFonts.inter(
+                            color: textSub,
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 5,
+                    ),
+                    decoration: BoxDecoration(
+                      color: badgeColor.withValues(alpha: 0.12),
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(trendIcon, color: badgeColor, size: 13),
+                        const SizedBox(width: 4),
+                        Text(
+                          deltaText,
+                          style: GoogleFonts.inter(
+                            color: badgeColor,
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+              if (comp.hasPrevious) ...[
+                const SizedBox(height: 14),
+                Divider(height: 1, thickness: 0.6, color: dividerColor),
+                const SizedBox(height: 12),
                 Row(
                   children: [
-                    Container(
-                      width: 36,
-                      height: 36,
-                      decoration: BoxDecoration(
-                        color: badgeColor.withValues(alpha: 0.12),
-                        borderRadius: BorderRadius.circular(10),
-                      ),
-                      child: Icon(trendIcon, color: badgeColor, size: 18),
-                    ),
-                    const SizedBox(width: 12),
                     Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            'ATTENDANCE TREND',
-                            style: GoogleFonts.outfit(
-                              color: U.dim,
-                              fontSize: 10.5,
-                              fontWeight: FontWeight.w700,
-                              letterSpacing: 1.1,
-                            ),
-                          ),
-                          const SizedBox(height: 2),
-                          Text(
-                            comp.hasPrevious
-                                ? 'Compared with $prevDateLabel'
-                                : 'Baseline recorded',
-                            style: GoogleFonts.outfit(
-                              color: U.sub,
-                              fontSize: 12,
-                            ),
-                          ),
-                        ],
+                      child: _buildTrendStatCol(
+                        label: 'Overall',
+                        value: '${comp.currentOverall.toStringAsFixed(1)}%',
+                        deltaText: comp.overallDelta.abs() <= 0.005
+                            ? 'No change'
+                            : '${comp.overallDelta > 0 ? '+' : ''}${comp.overallDelta.toStringAsFixed(1)}%',
+                        deltaColor: comp.overallDelta.abs() <= 0.005
+                            ? textSub
+                            : (comp.overallDelta > 0 ? U.green : U.red),
+                        textPrimary: textPrimary,
+                        textSub: textSub,
                       ),
                     ),
-                    if (comp.hasPrevious)
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 10,
-                          vertical: 5,
-                        ),
-                        decoration: BoxDecoration(
-                          color: badgeColor.withValues(alpha: 0.12),
-                          borderRadius: BorderRadius.circular(20),
-                          border: Border.all(
-                            color: badgeColor.withValues(alpha: 0.3),
-                            width: 0.8,
-                          ),
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(trendIcon, color: badgeColor, size: 13),
-                            const SizedBox(width: 4),
-                            Text(
-                              deltaText,
-                              style: GoogleFonts.outfit(
-                                color: badgeColor,
-                                fontSize: 12,
-                                fontWeight: FontWeight.w700,
-                              ),
-                            ),
-                          ],
-                        ),
+                    Container(width: 1, height: 32, color: dividerColor),
+                    Expanded(
+                      child: _buildTrendStatCol(
+                        label: 'Held',
+                        value: '${comp.currentHeld}',
+                        deltaText: classDeltaText(comp.heldDelta),
+                        deltaColor:
+                            comp.heldDelta == 0 ? textSub : textPrimary,
+                        textPrimary: textPrimary,
+                        textSub: textSub,
                       ),
+                    ),
+                    Container(width: 1, height: 32, color: dividerColor),
+                    Expanded(
+                      child: _buildTrendStatCol(
+                        label: 'Attended',
+                        value: '${comp.currentAttended}',
+                        deltaText: classDeltaText(comp.attendedDelta),
+                        deltaColor: comp.attendedDelta == 0
+                            ? textSub
+                            : (comp.attendedDelta > 0 ? U.green : U.red),
+                        textPrimary: textPrimary,
+                        textSub: textSub,
+                      ),
+                    ),
                   ],
                 ),
-
-                if (comp.hasPrevious) ...[
-                  const SizedBox(height: 16),
-
-                  // ── Clean 3-Card Metrics Row ──
-                  Row(
-                    children: [
-                      Expanded(
-                        child: _buildDeltaCard(
-                          label: 'Overall %',
-                          currVal: '${comp.currentOverall.toStringAsFixed(1)}%',
-                          prevVal: '${comp.previousOverall.toStringAsFixed(1)}%',
-                          deltaVal: comp.overallDelta,
-                          isPercentage: true,
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: _buildDeltaCard(
-                          label: 'Classes Held',
-                          currVal: '${comp.currentHeld}',
-                          prevVal: '${comp.previousHeld}',
-                          deltaVal: comp.heldDelta.toDouble(),
-                          unit: 'held',
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: _buildDeltaCard(
-                          label: 'Attended',
-                          currVal: '${comp.currentAttended}',
-                          prevVal: '${comp.previousAttended}',
-                          deltaVal: comp.attendedDelta.toDouble(),
-                          unit: 'attended',
-                        ),
-                      ),
-                    ],
-                  ),
-
-                  // ── Every Subject Positive / Negative Breakdown ──
-                  const SizedBox(height: 18),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Text(
-                        'PER-SUBJECT BREAKDOWN',
-                        style: GoogleFonts.outfit(
-                          color: U.sub,
-                          fontSize: 11,
-                          fontWeight: FontWeight.w700,
-                          letterSpacing: 0.6,
-                        ),
-                      ),
-                      Text(
-                        '${comp.subjectDeltas.length} subjects',
-                        style: GoogleFonts.outfit(
-                          color: U.sub,
-                          fontSize: 11,
-                          fontWeight: FontWeight.w500,
-                        ),
-                      ),
-                    ],
-                  ),
+                if (comp.subjectDeltas.isNotEmpty) ...[
+                  const SizedBox(height: 14),
+                  Divider(height: 1, thickness: 0.6, color: dividerColor),
                   const SizedBox(height: 10),
-                  Column(
-                    children: comp.subjectDeltas
-                        .map((sub) => _buildSubjectDeltaItem(sub))
-                        .toList(),
-                  ),
-                ] else ...[
-                  const SizedBox(height: 12),
-                  Text(
-                    'First snapshot recorded! Future refreshes will compare against this data to show your attendance progress over time.',
-                    style: GoogleFonts.outfit(
-                      color: U.sub,
-                      fontSize: 13,
-                      height: 1.4,
-                    ),
-                  ),
-                  if (data['subjects'] != null && (data['subjects'] as List).isNotEmpty) ...[
-                    const SizedBox(height: 16),
-                    Text(
-                      'SUBJECT STATUS',
-                      style: GoogleFonts.outfit(
-                        color: U.sub,
-                        fontSize: 11,
-                        fontWeight: FontWeight.w700,
-                        letterSpacing: 0.6,
+                  Row(
+                    children: [
+                      Text(
+                        changedSubjects.isNotEmpty
+                            ? (_showAllTrendSubjects
+                                ? 'All subjects (${comp.subjectDeltas.length})'
+                                : 'Changed (${changedSubjects.length})')
+                            : 'No subject changes',
+                        style: GoogleFonts.inter(
+                          color: textSub,
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w600,
+                        ),
                       ),
-                    ),
-                    const SizedBox(height: 10),
-                    Column(
-                      children: (data['subjects'] as List).map((s) {
-                        final map = s as Map<String, dynamic>;
-                        final name = (map['subject'] ?? '').toString();
-                        final pct = (map['percentage'] as num?)?.toDouble() ?? 0;
-                        final attended = (map['attendedClasses'] as num?)?.toInt() ?? 0;
-                        final total = (map['totalClasses'] as num?)?.toInt() ?? 0;
-                        final isOk = pct >= _targetPercentage;
-                        final color = isOk ? U.green : U.red;
-                        return Container(
-                          margin: const EdgeInsets.only(bottom: 8),
-                          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                          decoration: BoxDecoration(
-                            color: U.surface,
-                            borderRadius: BorderRadius.circular(14),
-                            border: Border.all(color: U.border.withValues(alpha: 0.6)),
-                          ),
-                          child: Row(
-                            children: [
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text(
-                                      name,
-                                      style: GoogleFonts.outfit(
-                                        color: U.text,
-                                        fontSize: 13,
-                                        fontWeight: FontWeight.w700,
-                                      ),
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                    ),
-                                    const SizedBox(height: 2),
-                                    Text(
-                                      '$attended/$total classes attended • ${pct.toStringAsFixed(1)}%',
-                                      style: GoogleFonts.outfit(color: U.sub, fontSize: 11),
-                                    ),
-                                  ],
-                                ),
+                      const Spacer(),
+                      if (unchangedCount > 0)
+                        GestureDetector(
+                          behavior: HitTestBehavior.opaque,
+                          onTap: () {
+                            HapticFeedback.selectionClick();
+                            setState(() {
+                              _showAllTrendSubjects = !_showAllTrendSubjects;
+                            });
+                          },
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 4,
+                              vertical: 2,
+                            ),
+                            child: Text(
+                              _showAllTrendSubjects
+                                  ? (changedSubjects.isEmpty
+                                      ? 'Collapse'
+                                      : 'Changed only')
+                                  : 'Show all ${comp.subjectDeltas.length}',
+                              style: GoogleFonts.inter(
+                                color: accent,
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w600,
                               ),
-                              const SizedBox(width: 10),
-                              Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                                decoration: BoxDecoration(
-                                  color: color.withValues(alpha: 0.12),
-                                  borderRadius: BorderRadius.circular(8),
-                                  border: Border.all(color: color.withValues(alpha: 0.25), width: 0.8),
-                                ),
-                                child: Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    Icon(isOk ? Icons.trending_up_rounded : Icons.trending_down_rounded, color: color, size: 12),
-                                    const SizedBox(width: 4),
-                                    Text(
-                                      isOk ? 'On Track' : 'Needs Attention',
-                                      style: GoogleFonts.outfit(color: color, fontSize: 11, fontWeight: FontWeight.w700),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            ],
+                            ),
                           ),
-                        );
-                      }).toList(),
-                    ),
+                        ),
+                    ],
+                  ),
+                  if (visibleSubjects.isNotEmpty) ...[
+                    const SizedBox(height: 6),
+                    for (var i = 0; i < visibleSubjects.length; i++) ...[
+                      _buildMinimalSubjectDeltaRow(
+                        visibleSubjects[i],
+                        textPrimary: textPrimary,
+                        textSub: textSub,
+                      ),
+                      if (i < visibleSubjects.length - 1)
+                        Divider(height: 1, thickness: 0.5, color: dividerColor),
+                    ],
                   ],
                 ],
+              ] else ...[
+                const SizedBox(height: 10),
+                Text(
+                  '${(data['subjects'] as List?)?.length ?? 0} subjects tracked. Future syncs compare against this snapshot.',
+                  style: GoogleFonts.inter(
+                    color: textSub,
+                    fontSize: 12,
+                    height: 1.35,
+                  ),
+                ),
               ],
-            ),
+            ],
           ),
         );
       },
@@ -5479,119 +6251,78 @@ class _AttendanceScreenState extends State<AttendanceScreen>
     }
 
     final day = dt.day.toString().padLeft(2, '0');
-    final monthNames = [
+    const monthNames = [
       'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
-      'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'
+      'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
     ];
     final month = monthNames[dt.month - 1];
     return '$day $month, $timeStr';
   }
 
-  Widget _buildDeltaCard({
+  Widget _buildTrendStatCol({
     required String label,
-    required String currVal,
-    required String prevVal,
-    required double deltaVal,
-    bool isPercentage = false,
-    String unit = '',
+    required String value,
+    required String deltaText,
+    required Color deltaColor,
+    required Color textPrimary,
+    required Color textSub,
   }) {
-    final bool hasChanged = deltaVal.abs() > 0.001;
-    final bool isPositive = deltaVal > 0;
-    final Color color = !hasChanged
-        ? U.sub
-        : (isPositive ? U.green : U.red);
-
-    String changeSubtitle;
-    if (!hasChanged) {
-      changeSubtitle = 'No change';
-    } else if (isPercentage) {
-      final sign = isPositive ? '+' : '';
-      changeSubtitle = '$sign${deltaVal.toStringAsFixed(1)}%';
-    } else {
-      final intDelta = deltaVal.toInt();
-      final sign = isPositive ? '+' : '';
-      changeSubtitle = '$sign$intDelta $unit';
-    }
-
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 12),
-      decoration: BoxDecoration(
-        color: U.surface,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(
-          color: U.border.withValues(alpha: 0.6),
-          width: 0.8,
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(
+          label,
+          style: GoogleFonts.inter(
+            color: textSub,
+            fontSize: 11,
+            fontWeight: FontWeight.w500,
+          ),
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
         ),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            label,
-            style: GoogleFonts.outfit(
-              color: U.sub,
-              fontSize: 11,
-              fontWeight: FontWeight.w600,
-            ),
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
+        const SizedBox(height: 3),
+        Text(
+          value,
+          style: GoogleFonts.inter(
+            color: textPrimary,
+            fontSize: 17,
+            fontWeight: FontWeight.w800,
+            letterSpacing: -0.4,
           ),
-          const SizedBox(height: 6),
-          Text(
-            currVal,
-            style: GoogleFonts.outfit(
-              color: U.text,
-              fontSize: 17,
-              fontWeight: FontWeight.w800,
-            ),
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+        ),
+        const SizedBox(height: 2),
+        Text(
+          deltaText,
+          style: GoogleFonts.inter(
+            color: deltaColor,
+            fontSize: 10.5,
+            fontWeight: FontWeight.w600,
           ),
-          const SizedBox(height: 4),
-          Row(
-            children: [
-              if (hasChanged) ...[
-                Icon(
-                  isPositive ? Icons.arrow_upward_rounded : Icons.arrow_downward_rounded,
-                  size: 11,
-                  color: color,
-                ),
-                const SizedBox(width: 2),
-              ],
-              Expanded(
-                child: Text(
-                  changeSubtitle,
-                  style: GoogleFonts.outfit(
-                    color: hasChanged ? color : U.sub.withValues(alpha: 0.65),
-                    fontSize: 10,
-                    fontWeight: hasChanged ? FontWeight.w700 : FontWeight.w500,
-                  ),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ),
-            ],
-          ),
-        ],
-      ),
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+        ),
+      ],
     );
   }
 
-  Widget _buildSubjectDeltaItem(SubjectDelta sub) {
-    final double delta = sub.deltaPercentage;
-    final bool isPositive = delta > 0.005;
-    final bool isNegative = delta < -0.005;
+  Widget _buildMinimalSubjectDeltaRow(
+    SubjectDelta sub, {
+    required Color textPrimary,
+    required Color textSub,
+  }) {
+    final delta = sub.deltaPercentage;
+    final isPositive = delta > 0.005;
+    final isNegative = delta < -0.005;
 
-    final Color color = isPositive
+    final color = isPositive
         ? U.green
         : isNegative
             ? U.red
-            : U.sub;
-    final IconData icon = isPositive
-        ? Icons.trending_up_rounded
-        : isNegative
-            ? Icons.trending_down_rounded
-            : Icons.trending_flat_rounded;
+            : textSub;
 
-    String badgeLabel;
+    final String badgeLabel;
     if (isPositive) {
       badgeLabel = '+${delta.toStringAsFixed(1)}%';
     } else if (isNegative) {
@@ -5600,14 +6331,12 @@ class _AttendanceScreenState extends State<AttendanceScreen>
       badgeLabel = '0.0%';
     }
 
-    return Container(
-      margin: const EdgeInsets.only(bottom: 8),
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-      decoration: BoxDecoration(
-        color: U.surface,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: U.border.withValues(alpha: 0.6)),
-      ),
+    final classDiff = (sub.attendedDelta != 0 || sub.heldDelta != 0)
+        ? ' • ${sub.attendedDelta >= 0 ? '+' : ''}${sub.attendedDelta}/${sub.heldDelta >= 0 ? '+' : ''}${sub.heldDelta}'
+        : '';
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 8),
       child: Row(
         children: [
           Expanded(
@@ -5616,47 +6345,42 @@ class _AttendanceScreenState extends State<AttendanceScreen>
               children: [
                 Text(
                   sub.subjectName,
-                  style: GoogleFonts.outfit(
-                    color: U.text,
+                  style: GoogleFonts.inter(
+                    color: textPrimary,
                     fontSize: 13,
-                    fontWeight: FontWeight.w700,
+                    fontWeight: FontWeight.w600,
                   ),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                 ),
                 const SizedBox(height: 2),
                 Text(
-                  '${sub.currentAttended}/${sub.currentHeld} classes attended • ${sub.currentPercentage.toStringAsFixed(1)}%',
-                  style: GoogleFonts.outfit(color: U.sub, fontSize: 11),
+                  '${sub.currentAttended}/${sub.currentHeld} • ${sub.currentPercentage.toStringAsFixed(1)}%$classDiff',
+                  style: GoogleFonts.inter(
+                    color: textSub,
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w500,
+                  ),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                 ),
               ],
             ),
           ),
           const SizedBox(width: 10),
           Container(
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+            padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
             decoration: BoxDecoration(
-              color: color.withValues(alpha: 0.12),
-              borderRadius: BorderRadius.circular(8),
-              border: Border.all(
-                color: color.withValues(alpha: 0.25),
-                width: 0.8,
-              ),
+              color: color.withValues(alpha: 0.1),
+              borderRadius: BorderRadius.circular(999),
             ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(icon, color: color, size: 12),
-                const SizedBox(width: 4),
-                Text(
-                  badgeLabel,
-                  style: GoogleFonts.outfit(
-                    color: color,
-                    fontSize: 11,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-              ],
+            child: Text(
+              badgeLabel,
+              style: GoogleFonts.inter(
+                color: color,
+                fontSize: 11,
+                fontWeight: FontWeight.w700,
+              ),
             ),
           ),
         ],
@@ -5838,7 +6562,15 @@ class _AttendanceScreenState extends State<AttendanceScreen>
                       color: color.withValues(alpha: 0.14),
                       borderRadius: BorderRadius.circular(14),
                     ),
-                    child: Icon(_subjectIcon(name), color: color, size: 22),
+                    child: Center(
+                      child: TimetableSubjectIconWidget(
+                        googleIconId:
+                            _userTimetable?.googleIconIdForAttendanceSubject(name),
+                        fallbackIcon: _subjectIcon(name),
+                        color: color,
+                        size: 22,
+                      ),
+                    ),
                   ),
                   const SizedBox(width: 14),
                   Expanded(
@@ -5953,7 +6685,15 @@ class _AttendanceScreenState extends State<AttendanceScreen>
                     color: color.withValues(alpha: 0.14),
                     borderRadius: BorderRadius.circular(12),
                   ),
-                  child: Icon(_subjectIcon(name), color: color, size: 20),
+                  child: Center(
+                    child: TimetableSubjectIconWidget(
+                      googleIconId:
+                          _userTimetable?.googleIconIdForAttendanceSubject(name),
+                      fallbackIcon: _subjectIcon(name),
+                      color: color,
+                      size: 20,
+                    ),
+                  ),
                 ),
                 const SizedBox(width: 14),
                 Expanded(
@@ -6083,7 +6823,7 @@ class _AttendanceScreenState extends State<AttendanceScreen>
                   icon: const Icon(Icons.refresh_rounded, size: 18),
                   label: Text(
                     'Retry Connection',
-                    style: GoogleFonts.outfit(fontWeight: FontWeight.w600),
+                    style: GoogleFonts.inter(fontWeight: FontWeight.w600),
                   ),
                 ),
                 OutlinedButton.icon(
@@ -6091,55 +6831,29 @@ class _AttendanceScreenState extends State<AttendanceScreen>
                   icon: const Icon(Icons.history_rounded, size: 18),
                   label: Text(
                     'View Saved Attendance',
-                    style: GoogleFonts.outfit(fontWeight: FontWeight.w600),
+                    style: GoogleFonts.inter(fontWeight: FontWeight.w600),
                   ),
                 ),
               ],
             ),
+            const SizedBox(height: 10),
+            TextButton.icon(
+              onPressed: () => setState(
+                () => _state = _AttendanceViewState.initial,
+              ),
+              icon: Icon(Icons.edit_rounded, size: 16, color: cs.primary),
+              label: Text(
+                'Edit portal details',
+                style: GoogleFonts.inter(
+                  color: cs.primary,
+                  fontWeight: FontWeight.w600,
+                  fontSize: 13,
+                ),
+              ),
+            ),
           ],
         ),
       ),
-      ),
-    );
-  }
-
-  Widget _buildField({
-    required TextEditingController controller,
-    required String hintText,
-    required String labelText,
-    bool obscureText = false,
-    Widget? suffixIcon,
-    TextInputAction? textInputAction,
-    ValueChanged<String>? onSubmitted,
-  }) {
-    return TextField(
-      controller: controller,
-      obscureText: obscureText,
-      textInputAction: textInputAction,
-      onSubmitted: onSubmitted,
-      enableInteractiveSelection: true,
-      enableSuggestions: !obscureText,
-      autocorrect: false,
-      style: GoogleFonts.outfit(color: U.text, fontSize: 14),
-      decoration: InputDecoration(
-        labelText: labelText,
-        hintText: hintText,
-        hintStyle: GoogleFonts.outfit(
-          color: U.sub.withValues(alpha: 0.8),
-          fontSize: 14,
-        ),
-        labelStyle: GoogleFonts.outfit(color: U.sub, fontSize: 14),
-        filled: true,
-        fillColor: U.surface,
-        suffixIcon: suffixIcon,
-        enabledBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(18),
-          borderSide: BorderSide(color: U.border),
-        ),
-        focusedBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(18),
-          borderSide: BorderSide(color: U.primary),
-        ),
       ),
     );
   }
@@ -6518,6 +7232,7 @@ class _TodaySubjectRow extends StatelessWidget {
     required this.attendedClasses,
     required this.percentage,
     required this.icon,
+    this.googleIconId,
     required this.color,
   });
 
@@ -6526,6 +7241,7 @@ class _TodaySubjectRow extends StatelessWidget {
   final int attendedClasses;
   final double percentage;
   final IconData icon;
+  final String? googleIconId;
   final Color color;
 
   @override
@@ -6548,7 +7264,14 @@ class _TodaySubjectRow extends StatelessWidget {
               color: color.withValues(alpha: 0.14),
               borderRadius: BorderRadius.circular(12),
             ),
-            child: Icon(icon, color: color, size: 18),
+            child: Center(
+              child: TimetableSubjectIconWidget(
+                googleIconId: googleIconId,
+                fallbackIcon: icon,
+                color: color,
+                size: 18,
+              ),
+            ),
           ),
           const SizedBox(width: 12),
           Expanded(
@@ -6612,6 +7335,8 @@ class _AttendanceDateSheet extends StatefulWidget {
 class _AttendanceDateSheetState extends State<_AttendanceDateSheet> {
   late Future<Map<String, dynamic>> _future;
   bool _isColoredMode = true;
+  bool _isLoading = false;
+  UserTimetable? _cachedTimetable;
 
   String _formatPortalDate(DateTime dt) {
     final day = dt.day.toString().padLeft(2, '0');
@@ -6625,6 +7350,11 @@ class _AttendanceDateSheetState extends State<_AttendanceDateSheet> {
     debugPrint('[DEBUG][Sheet] initState called for: ${widget.title}');
     _loadPreference();
     _loadData();
+    UserTimetableService.getCachedTimetable().then((tt) {
+      if (mounted && tt != null) {
+        setState(() => _cachedTimetable = tt);
+      }
+    });
   }
 
   Future<void> _loadPreference() async {
@@ -6640,6 +7370,8 @@ class _AttendanceDateSheetState extends State<_AttendanceDateSheet> {
   }
 
   void _loadData() {
+    if (_isLoading) return;
+    _isLoading = true;
     final portalDate = widget.portalDateLabel ?? _formatPortalDate(widget.date);
     debugPrint(
       '[DEBUG][Sheet] _loadData: title=${widget.title}, portalDate=$portalDate, mode=${widget.mode}',
@@ -6656,9 +7388,10 @@ class _AttendanceDateSheetState extends State<_AttendanceDateSheet> {
       '[DEBUG][Sheet] serviceMode=$serviceMode, college=${widget.credentials['college']}',
     );
 
+    final Future<Map<String, dynamic>> fetchFuture;
     if (serviceMode == AttendanceRangeMode.tillNow) {
       debugPrint('[DEBUG][Sheet] Calling fetchAttendance (tillNow mode)');
-      _future = AttendanceService.fetchAttendance(
+      fetchFuture = AttendanceService.fetchAttendance(
         widget.credentials['rollNumber'] ?? '',
         widget.credentials['password'] ?? '',
         college: widget.credentials['college'] ?? 'aus',
@@ -6668,7 +7401,7 @@ class _AttendanceDateSheetState extends State<_AttendanceDateSheet> {
       debugPrint(
         '[DEBUG][Sheet] Calling fetchAttendance (period mode): fromDate=$portalDate, toDate=$portalDate',
       );
-      _future = AttendanceService.fetchAttendance(
+      fetchFuture = AttendanceService.fetchAttendance(
         widget.credentials['rollNumber'] ?? '',
         widget.credentials['password'] ?? '',
         college: widget.credentials['college'] ?? 'aus',
@@ -6677,6 +7410,9 @@ class _AttendanceDateSheetState extends State<_AttendanceDateSheet> {
         mode: serviceMode,
       );
     }
+    _future = fetchFuture.whenComplete(() {
+      _isLoading = false;
+    });
   }
 
   Color _percentageColor(double value) {
@@ -6693,20 +7429,8 @@ class _AttendanceDateSheetState extends State<_AttendanceDateSheet> {
     return U.primary;
   }
 
-  IconData _subjectIcon(String subject) {
-    final key = subject.toLowerCase();
-    if (key.contains('devc') || key.contains('ppsuc')) {
-      return Icons.code_rounded;
-    }
-    if (key.contains('beee') || key.contains('e.')) {
-      return Icons.electrical_services_rounded;
-    }
-    if (key.contains('iot')) return Icons.memory_rounded;
-    if (key.contains('dtai')) return Icons.auto_awesome_rounded;
-    if (key.contains('env')) return Icons.eco_rounded;
-    if (key.contains('emp')) return Icons.psychology_alt_rounded;
-    return Icons.book_rounded;
-  }
+  IconData _subjectIcon(String subject) =>
+      _resolveAttendanceSubjectIcon(subject, _cachedTimetable);
 
   String _friendlyErrorMessage(Object error) {
     final message = error.toString().replaceFirst('Exception: ', '').trim();
@@ -6768,10 +7492,34 @@ class _AttendanceDateSheetState extends State<_AttendanceDateSheet> {
 
                       if (snapshot.connectionState == ConnectionState.waiting) {
                         debugPrint('[DEBUG][Sheet] Loading... showing spinner');
-                        return const Padding(
-                          padding: EdgeInsets.symmetric(vertical: 28),
+                        return Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 28),
                           child: Center(
-                            child: M3ExpressiveShapeLoader(size: 40),
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                const M3ExpressiveShapeLoader(size: 56),
+                                const SizedBox(height: 12),
+                                ValueListenableBuilder<AttendanceFetchStatus?>(
+                                  valueListenable:
+                                      AttendanceService.liveStatusNotifier,
+                                  builder: (context, status, _) {
+                                    final text = (status != null &&
+                                            !status.isTerminal)
+                                        ? status.message
+                                        : 'Fetching attendance';
+                                    return Text(
+                                      text,
+                                      style: GoogleFonts.outfit(
+                                        color: U.sub,
+                                        fontSize: 12.5,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    );
+                                  },
+                                ),
+                              ],
+                            ),
                           ),
                         );
                       }
@@ -6882,6 +7630,10 @@ class _AttendanceDateSheetState extends State<_AttendanceDateSheet> {
                                           ?.toDouble() ??
                                       0,
                                   icon: _subjectIcon(
+                                    subject['subject'].toString(),
+                                  ),
+                                  googleIconId: _cachedTimetable
+                                      ?.googleIconIdForAttendanceSubject(
                                     subject['subject'].toString(),
                                   ),
                                   color: _percentageColor(
@@ -7135,23 +7887,147 @@ class _AcademicGrowthChartPainter extends CustomPainter {
   }
 }
 
+class _SheetOptionRow extends StatelessWidget {
+  const _SheetOptionRow({
+    required this.icon,
+    required this.title,
+    required this.onTap,
+    this.trailing,
+    this.trailingText,
+    this.isDestructive = false,
+  });
+
+  final IconData icon;
+  final String title;
+  final VoidCallback onTap;
+  final Widget? trailing;
+  final String? trailingText;
+  final bool isDestructive;
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final fg = isDestructive ? cs.error : cs.onSurface;
+    final iconColor = isDestructive ? cs.error : cs.onSurfaceVariant;
+
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(14),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+        child: Row(
+          children: [
+            Icon(icon, size: 20, color: iconColor),
+            const SizedBox(width: 14),
+            Expanded(
+              child: Text(
+                title,
+                style: GoogleFonts.inter(
+                  color: fg,
+                  fontSize: 15,
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
+            ),
+            if (trailing != null)
+              trailing!
+            else if (trailingText != null && trailingText!.isNotEmpty) ...[
+              Text(
+                trailingText!,
+                style: GoogleFonts.inter(
+                  color: cs.onSurfaceVariant,
+                  fontSize: 13,
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
+              const SizedBox(width: 2),
+              Icon(
+                Icons.chevron_right_rounded,
+                size: 18,
+                color: cs.onSurfaceVariant.withValues(alpha: 0.6),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _SheetSortOptionRow extends StatelessWidget {
+  const _SheetSortOptionRow({
+    required this.icon,
+    required this.label,
+    required this.isSelected,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final String label;
+  final bool isSelected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+
+    return Material(
+      color: isSelected
+          ? cs.primaryContainer.withValues(alpha: 0.4)
+          : Colors.transparent,
+      borderRadius: BorderRadius.circular(14),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(14),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
+          child: Row(
+            children: [
+              Icon(
+                icon,
+                size: 20,
+                color: isSelected ? cs.primary : cs.onSurfaceVariant,
+              ),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Text(
+                  label,
+                  style: GoogleFonts.inter(
+                    color: isSelected ? cs.primary : cs.onSurface,
+                    fontSize: 14.5,
+                    fontWeight: isSelected ? FontWeight.w600 : FontWeight.w500,
+                  ),
+                ),
+              ),
+              if (isSelected)
+                Icon(
+                  Icons.check_rounded,
+                  size: 20,
+                  color: cs.primary,
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class _AttendanceUiStyleSheet extends StatelessWidget {
   const _AttendanceUiStyleSheet({
     required this.selectedStyle,
     required this.isFirstTimePrompt,
     required this.onSelect,
-    required this.onConfirm,
   });
 
   final AttendanceUiStyle selectedStyle;
   final bool isFirstTimePrompt;
   final ValueChanged<AttendanceUiStyle> onSelect;
-  final VoidCallback onConfirm;
 
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
-    final isClassicSelected = selectedStyle == AttendanceUiStyle.classic;
 
     return Container(
       decoration: BoxDecoration(
@@ -7160,7 +8036,7 @@ class _AttendanceUiStyleSheet extends StatelessWidget {
       ),
       child: SafeArea(
         top: false,
-        child: SingleChildScrollView(
+        child: Padding(
           padding: const EdgeInsets.fromLTRB(20, 12, 20, 24),
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -7176,114 +8052,39 @@ class _AttendanceUiStyleSheet extends StatelessWidget {
                   ),
                 ),
               ),
+              const SizedBox(height: 18),
+              Text(
+                isFirstTimePrompt ? 'Choose Attendance UI' : 'Attendance UI',
+                style: GoogleFonts.inter(
+                  color: cs.onSurface,
+                  fontSize: 18,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: -0.3,
+                ),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                'Pick your preferred layout',
+                style: GoogleFonts.inter(
+                  color: cs.onSurfaceVariant,
+                  fontSize: 13,
+                ),
+              ),
               const SizedBox(height: 16),
-              Row(
-                children: [
-                  Container(
-                    width: 40,
-                    height: 40,
-                    decoration: BoxDecoration(
-                      color: cs.primaryContainer,
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    child: Icon(
-                      Icons.dashboard_customize_rounded,
-                      color: cs.onPrimaryContainer,
-                      size: 20,
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          isFirstTimePrompt
-                              ? 'Choose Attendance UI'
-                              : 'Attendance UI Style',
-                          style: GoogleFonts.inter(
-                            color: cs.onSurface,
-                            fontSize: 18,
-                            fontWeight: FontWeight.w700,
-                            letterSpacing: -0.3,
-                          ),
-                        ),
-                        const SizedBox(height: 2),
-                        Text(
-                          'All features stay identical — only the look changes.',
-                          style: GoogleFonts.inter(
-                            color: cs.onSurfaceVariant,
-                            fontSize: 12.5,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  IconButton(
-                    icon: Icon(
-                      Icons.close_rounded,
-                      color: cs.onSurfaceVariant,
-                      size: 20,
-                    ),
-                    onPressed: () => Navigator.pop(context),
-                  ),
-                ],
+              _UiStyleOptionTile(
+                title: 'Minimal',
+                subtitle: 'Clean, flat M3 layout',
+                icon: Icons.view_agenda_outlined,
+                isSelected: selectedStyle == AttendanceUiStyle.minimal,
+                onTap: () => onSelect(AttendanceUiStyle.minimal),
               ),
-              const SizedBox(height: 18),
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Expanded(
-                    child: _UiStylePreviewCard(
-                      style: AttendanceUiStyle.classic,
-                      title: 'Classic',
-                      badge: 'Original',
-                      subtitle: 'Gradient hero, bordered cards & glass nav',
-                      isSelected: isClassicSelected,
-                      onTap: () => onSelect(AttendanceUiStyle.classic),
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: _UiStylePreviewCard(
-                      style: AttendanceUiStyle.minimal,
-                      title: 'Minimal',
-                      badge: 'New',
-                      subtitle: 'Flat M3 surfaces, clean type & docked nav',
-                      isSelected: !isClassicSelected,
-                      onTap: () => onSelect(AttendanceUiStyle.minimal),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 18),
-              FilledButton(
-                onPressed: onConfirm,
-                style: FilledButton.styleFrom(
-                  backgroundColor: cs.primary,
-                  foregroundColor: cs.onPrimary,
-                  padding: const EdgeInsets.symmetric(vertical: 14),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(16),
-                  ),
-                ),
-                child: Text(
-                  isClassicSelected ? 'Use Classic UI' : 'Use Minimal UI',
-                  style: GoogleFonts.inter(
-                    fontSize: 14.5,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-              ),
-              const SizedBox(height: 8),
-              Center(
-                child: Text(
-                  'You can switch anytime from the 3-dot settings menu.',
-                  style: GoogleFonts.inter(
-                    color: cs.onSurfaceVariant,
-                    fontSize: 11.5,
-                  ),
-                ),
+              const SizedBox(height: 10),
+              _UiStyleOptionTile(
+                title: 'Classic',
+                subtitle: 'Gradient cards & glass nav',
+                icon: Icons.layers_outlined,
+                isSelected: selectedStyle == AttendanceUiStyle.classic,
+                onTap: () => onSelect(AttendanceUiStyle.classic),
               ),
             ],
           ),
@@ -7293,576 +8094,88 @@ class _AttendanceUiStyleSheet extends StatelessWidget {
   }
 }
 
-class _UiStylePreviewCard extends StatelessWidget {
-  const _UiStylePreviewCard({
-    required this.style,
+class _UiStyleOptionTile extends StatelessWidget {
+  const _UiStyleOptionTile({
     required this.title,
-    required this.badge,
     required this.subtitle,
+    required this.icon,
     required this.isSelected,
     required this.onTap,
   });
 
-  final AttendanceUiStyle style;
   final String title;
-  final String badge;
   final String subtitle;
+  final IconData icon;
   final bool isSelected;
   final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
-    final isClassic = style == AttendanceUiStyle.classic;
 
     return Material(
       color: isSelected
           ? cs.primaryContainer.withValues(alpha: 0.35)
           : cs.surfaceContainerHigh,
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(20),
+        borderRadius: BorderRadius.circular(18),
         side: BorderSide(
           color: isSelected
               ? cs.primary
-              : cs.outlineVariant.withValues(alpha: 0.45),
-          width: isSelected ? 2.0 : 1.0,
+              : cs.outlineVariant.withValues(alpha: 0.35),
+          width: isSelected ? 1.6 : 1.0,
         ),
       ),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
         onTap: onTap,
-        borderRadius: BorderRadius.circular(20),
+        borderRadius: BorderRadius.circular(18),
         child: Padding(
-          padding: const EdgeInsets.all(10),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+          child: Row(
             children: [
-              // Miniature live phone preview
-              ConstrainedBox(
-                constraints: const BoxConstraints(maxHeight: 205),
-                child: Center(
-                  child: AspectRatio(
-                    aspectRatio: 0.74,
-                    child: Container(
-                      decoration: BoxDecoration(
-                        color: isClassic ? U.bg : cs.surfaceContainerLowest,
-                        borderRadius: BorderRadius.circular(14),
-                        border: Border.all(
-                          color: cs.outlineVariant.withValues(alpha: 0.45),
-                          width: 0.8,
-                        ),
-                      ),
-                      clipBehavior: Clip.antiAlias,
-                      child: isClassic
-                          ? _buildClassicMiniPreview()
-                          : _buildMinimalMiniPreview(cs),
-                    ),
-                  ),
-                ),
+              Icon(
+                icon,
+                size: 22,
+                color: isSelected ? cs.primary : cs.onSurfaceVariant,
               ),
-              const SizedBox(height: 10),
-              Row(
-                children: [
-                  Expanded(
-                    child: Text(
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
                       title,
                       style: GoogleFonts.inter(
                         color: cs.onSurface,
                         fontSize: 15,
-                        fontWeight: FontWeight.w700,
+                        fontWeight: FontWeight.w600,
                       ),
                     ),
-                  ),
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 7,
-                      vertical: 2.5,
+                    const SizedBox(height: 2),
+                    Text(
+                      subtitle,
+                      style: GoogleFonts.inter(
+                        color: cs.onSurfaceVariant,
+                        fontSize: 12.5,
+                      ),
                     ),
-                    decoration: BoxDecoration(
-                      color: isSelected
-                          ? cs.primary
-                          : cs.surfaceContainerHighest,
-                      borderRadius: BorderRadius.circular(999),
-                    ),
-                    child: isSelected
-                        ? Icon(
-                            Icons.check_rounded,
-                            size: 13,
-                            color: cs.onPrimary,
-                          )
-                        : Text(
-                            badge,
-                            style: GoogleFonts.inter(
-                              color: cs.onSurfaceVariant,
-                              fontSize: 10,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 3),
-              Text(
-                subtitle,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: GoogleFonts.inter(
-                  color: cs.onSurfaceVariant,
-                  fontSize: 11,
-                  height: 1.3,
+                  ],
                 ),
+              ),
+              Icon(
+                isSelected
+                    ? Icons.check_circle_rounded
+                    : Icons.radio_button_unchecked_rounded,
+                size: 22,
+                color: isSelected
+                    ? cs.primary
+                    : cs.onSurfaceVariant.withValues(alpha: 0.5),
               ),
             ],
           ),
         ),
       ),
-    );
-  }
-
-  Widget _buildClassicMiniPreview() {
-    final isDark = appThemeNotifier.value.isDark;
-    return Stack(
-      children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(8, 8, 8, 28),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              // Mini AppBar with subtitle
-              Row(
-                children: [
-                  Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'Attendance',
-                        style: GoogleFonts.outfit(
-                          color: U.text,
-                          fontSize: 10,
-                          fontWeight: FontWeight.w700,
-                          height: 1.0,
-                        ),
-                      ),
-                      Text(
-                        'Overview',
-                        style: GoogleFonts.outfit(
-                          color: U.sub,
-                          fontSize: 6.5,
-                        ),
-                      ),
-                    ],
-                  ),
-                  const Spacer(),
-                  Icon(Icons.sync_rounded, size: 9, color: U.text),
-                  const SizedBox(width: 3),
-                  Icon(Icons.more_vert_rounded, size: 9, color: U.text),
-                ],
-              ),
-              const SizedBox(height: 4),
-              // Minimal top sync row (default for both styles)
-              Align(
-                alignment: Alignment.centerRight,
-                child: Text(
-                  'Synced just now',
-                  style: GoogleFonts.inter(
-                    color: U.sub,
-                    fontSize: 6,
-                    fontWeight: FontWeight.w500,
-                  ),
-                ),
-              ),
-              const SizedBox(height: 5),
-              // Mini Gradient Hero Card
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.all(8),
-                decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(11),
-                  gradient: LinearGradient(
-                    colors: [U.card, U.primary.withValues(alpha: 0.22)],
-                    begin: Alignment.topLeft,
-                    end: Alignment.bottomRight,
-                  ),
-                  border: Border.all(
-                    color: U.border.withValues(alpha: 0.8),
-                    width: 0.7,
-                  ),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Container(
-                      width: 18,
-                      height: 18,
-                      decoration: BoxDecoration(
-                        color: U.primary.withValues(alpha: 0.18),
-                        borderRadius: BorderRadius.circular(6),
-                      ),
-                      child: Icon(
-                        Icons.timeline_rounded,
-                        size: 10,
-                        color: U.primary,
-                      ),
-                    ),
-                    const SizedBox(height: 6),
-                    Text(
-                      '84.2%',
-                      style: GoogleFonts.outfit(
-                        color: U.text,
-                        fontSize: 16,
-                        fontWeight: FontWeight.w800,
-                        height: 1.0,
-                      ),
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      'All subjects safe',
-                      style: GoogleFonts.outfit(color: U.sub, fontSize: 6.5),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 6),
-              // Mini Bordered Subject Card with pill badge
-              Container(
-                padding: const EdgeInsets.all(7),
-                decoration: BoxDecoration(
-                  color: U.surfaceContainer,
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(
-                    color: U.outlineVariant.withValues(alpha: 0.4),
-                    width: 0.6,
-                  ),
-                ),
-                child: Column(
-                  children: [
-                    Row(
-                      children: [
-                        Container(
-                          width: 14,
-                          height: 14,
-                          decoration: BoxDecoration(
-                            color: U.green.withValues(alpha: 0.16),
-                            borderRadius: BorderRadius.circular(4),
-                          ),
-                          child: Icon(
-                            Icons.code_rounded,
-                            size: 8,
-                            color: U.green,
-                          ),
-                        ),
-                        const SizedBox(width: 5),
-                        Expanded(
-                          child: Container(
-                            height: 4,
-                            decoration: BoxDecoration(
-                              color: U.text.withValues(alpha: 0.25),
-                              borderRadius: BorderRadius.circular(2),
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 6),
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 4,
-                            vertical: 1.5,
-                          ),
-                          decoration: BoxDecoration(
-                            color: U.green.withValues(alpha: 0.15),
-                            borderRadius: BorderRadius.circular(999),
-                          ),
-                          child: Text(
-                            '86%',
-                            style: GoogleFonts.robotoFlex(
-                              color: U.green,
-                              fontSize: 6.5,
-                              fontWeight: FontWeight.w800,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 5),
-                    Container(
-                      height: 4,
-                      padding: const EdgeInsets.all(0.8),
-                      decoration: BoxDecoration(
-                        color: U.surfaceContainerLowest,
-                        borderRadius: BorderRadius.circular(999),
-                      ),
-                      child: Align(
-                        alignment: Alignment.centerLeft,
-                        child: FractionallySizedBox(
-                          widthFactor: 0.84,
-                          child: Container(
-                            decoration: BoxDecoration(
-                              color: U.green,
-                              borderRadius: BorderRadius.circular(999),
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-        ),
-        // Mini Floating Glass Capsule Bottom Nav
-        Positioned(
-          left: 10,
-          right: 10,
-          bottom: 6,
-          child: Container(
-            height: 22,
-            decoration: BoxDecoration(
-              color: isDark
-                  ? U.surface.withValues(alpha: 0.78)
-                  : U.surface.withValues(alpha: 0.88),
-              borderRadius: BorderRadius.circular(999),
-              border: Border.all(
-                color: isDark
-                    ? Colors.white.withValues(alpha: 0.16)
-                    : Colors.white.withValues(alpha: 0.7),
-                width: 0.7,
-              ),
-              boxShadow: [
-                BoxShadow(
-                  color: Colors.black.withValues(alpha: 0.16),
-                  blurRadius: 6,
-                  offset: const Offset(0, 2),
-                ),
-              ],
-            ),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-              children: [
-                Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    Icon(Icons.donut_large_rounded, size: 9, color: U.primary),
-                    const SizedBox(height: 1.5),
-                    Container(
-                      width: 6,
-                      height: 1.5,
-                      decoration: BoxDecoration(
-                        color: U.primary,
-                        borderRadius: BorderRadius.circular(999),
-                      ),
-                    ),
-                  ],
-                ),
-                Icon(Icons.tune_rounded, size: 9, color: U.sub),
-                Icon(Icons.bar_chart_rounded, size: 9, color: U.sub),
-              ],
-            ),
-          ),
-        ),
-      ],
-    );
-  }
-
-  Widget _buildMinimalMiniPreview(ColorScheme cs) {
-    return Column(
-      children: [
-        Expanded(
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(8, 8, 8, 6),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                // Mini clean AppBar
-                Row(
-                  children: [
-                    Text(
-                      'Attendance',
-                      style: GoogleFonts.inter(
-                        color: cs.onSurface,
-                        fontSize: 10.5,
-                        fontWeight: FontWeight.w700,
-                        letterSpacing: -0.3,
-                      ),
-                    ),
-                    const Spacer(),
-                    Icon(
-                      Icons.more_vert_rounded,
-                      size: 9,
-                      color: cs.onSurface,
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 4),
-                Align(
-                  alignment: Alignment.centerRight,
-                  child: Text(
-                    'Synced just now',
-                    style: GoogleFonts.inter(
-                      color: cs.onSurfaceVariant,
-                      fontSize: 6,
-                      fontWeight: FontWeight.w500,
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 5),
-                // Mini Flat M3 Hero Card
-                Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.all(8),
-                  decoration: BoxDecoration(
-                    color: cs.surfaceContainer,
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        children: [
-                          Text(
-                            'On track',
-                            style: GoogleFonts.inter(
-                              color: cs.primary,
-                              fontSize: 6.5,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                          const Spacer(),
-                          Icon(
-                            Icons.timeline_rounded,
-                            size: 9,
-                            color: cs.primary,
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 4),
-                      Text(
-                        '84.2%',
-                        style: GoogleFonts.inter(
-                          color: cs.primary,
-                          fontSize: 17,
-                          fontWeight: FontWeight.w700,
-                          letterSpacing: -0.6,
-                          height: 1.0,
-                        ),
-                      ),
-                      const SizedBox(height: 3),
-                      Text(
-                        'All subjects safe',
-                        style: GoogleFonts.inter(
-                          color: cs.onSurfaceVariant,
-                          fontSize: 6.5,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 6),
-                // Mini Flat Subject Card
-                Container(
-                  padding: const EdgeInsets.all(7),
-                  decoration: BoxDecoration(
-                    color: cs.surfaceContainer,
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  child: Column(
-                    children: [
-                      Row(
-                        children: [
-                          Container(
-                            width: 13,
-                            height: 13,
-                            decoration: BoxDecoration(
-                              color: cs.primary.withValues(alpha: 0.14),
-                              borderRadius: BorderRadius.circular(4),
-                            ),
-                            child: Icon(
-                              Icons.code_rounded,
-                              size: 8,
-                              color: cs.primary,
-                            ),
-                          ),
-                          const SizedBox(width: 5),
-                          Expanded(
-                            child: Container(
-                              height: 4,
-                              decoration: BoxDecoration(
-                                color: cs.onSurface.withValues(alpha: 0.25),
-                                borderRadius: BorderRadius.circular(2),
-                              ),
-                            ),
-                          ),
-                          const SizedBox(width: 6),
-                          Text(
-                            '86%',
-                            style: GoogleFonts.inter(
-                              color: cs.primary,
-                              fontSize: 7.5,
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 5),
-                      ClipRRect(
-                        borderRadius: BorderRadius.circular(999),
-                        child: SizedBox(
-                          height: 3,
-                          child: Stack(
-                            children: [
-                              Container(color: cs.surfaceContainerHighest),
-                              FractionallySizedBox(
-                                widthFactor: 0.84,
-                                child: Container(color: cs.primary),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-        // Mini Docked M3 Bottom Nav
-        Container(
-          height: 24,
-          decoration: BoxDecoration(
-            color: cs.surfaceContainerLow,
-            border: Border(
-              top: BorderSide(
-                color: cs.outlineVariant.withValues(alpha: 0.45),
-                width: 0.6,
-              ),
-            ),
-          ),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-            children: [
-              Container(
-                width: 20,
-                height: 12,
-                decoration: BoxDecoration(
-                  color: cs.primaryContainer,
-                  borderRadius: BorderRadius.circular(999),
-                ),
-                child: Icon(
-                  Icons.donut_large_rounded,
-                  size: 8,
-                  color: cs.onPrimaryContainer,
-                ),
-              ),
-              Icon(Icons.tune_outlined, size: 9, color: cs.onSurfaceVariant),
-              Icon(
-                Icons.bar_chart_outlined,
-                size: 9,
-                color: cs.onSurfaceVariant,
-              ),
-            ],
-          ),
-        ),
-      ],
     );
   }
 }

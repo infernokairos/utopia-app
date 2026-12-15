@@ -84,7 +84,7 @@ class _DriveFolderBrowserScreenState extends State<DriveFolderBrowserScreen> {
         ),
       ),
       body: _isLoading
-          ? const Center(child: M3ExpressiveShapeLoader(size: 48))
+          ? const Center(child: M3ExpressiveShapeLoader(size: 64))
           : _errorMessage != null
               ? Center(
                   child: Padding(

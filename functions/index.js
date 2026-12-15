@@ -1482,4 +1482,492 @@ exports.revokeInactiveModerators = onSchedule(
   }
 );
 
+// ============================================================================
+// QUICK LOGIN (USERNAME + PASSWORD) & CROSS-DEVICE AUTHENTICATION
+// ============================================================================
+
+const QUICK_USERNAME_REGEX = /^[a-z0-9][a-z0-9._-]{1,22}[a-z0-9]$/;
+const QUICK_PASSWORD_ALPHABET = "abcdefghjkmnpqrstuvwxyz23456789";
+
+function normalizeQuickUsername(raw) {
+  return (raw || "")
+    .toString()
+    .trim()
+    .toLowerCase()
+    .replace(/^@+/, "");
+}
+
+function validateQuickUsername(username) {
+  if (!username || username.length < 3 || username.length > 24) {
+    return "Username must be 3 to 24 characters.";
+  }
+  if (username.includes("..")) {
+    return "Username cannot contain consecutive dots.";
+  }
+  if (!QUICK_USERNAME_REGEX.test(username)) {
+    return "Use letters, numbers, '.', '_' or '-' (start & end with letter/number).";
+  }
+  return null;
+}
+
+function generateQuickPassword(length = 8) {
+  let out = "";
+  for (let i = 0; i < length; i++) {
+    out += QUICK_PASSWORD_ALPHABET[crypto.randomInt(0, QUICK_PASSWORD_ALPHABET.length)];
+  }
+  return out;
+}
+
+function hashQuickPasswordScrypt(password, saltHex = null) {
+  const salt = saltHex || crypto.randomBytes(16).toString("hex");
+  const derived = crypto.scryptSync(password, salt, 64).toString("hex");
+  return { salt, hash: derived, alg: "scrypt" };
+}
+
+function verifyQuickPassword(password, credData) {
+  if (!credData || !password) return false;
+  const alg = (credData.hashAlg || "scrypt").toString().toLowerCase();
+  const storedHash = (credData.passwordHash || "").toString();
+  const salt = (credData.passwordSalt || "").toString();
+
+  if (storedHash && salt) {
+    if (alg === "sha256") {
+      const candidate = crypto.createHash("sha256").update(`${salt}:${password}`).digest("hex");
+      const a = Buffer.from(candidate, "hex");
+      const b = Buffer.from(storedHash, "hex");
+      return a.length === b.length && crypto.timingSafeEqual(a, b);
+    }
+    const candidate = crypto.scryptSync(password, salt, 64).toString("hex");
+    const a = Buffer.from(candidate, "hex");
+    const b = Buffer.from(storedHash, "hex");
+    return a.length === b.length && crypto.timingSafeEqual(a, b);
+  }
+
+  if (typeof credData.quickPassword === "string" && credData.quickPassword.length > 0) {
+    return credData.quickPassword === password;
+  }
+  return false;
+}
+
+function buildUsernameSeed(displayName, email) {
+  const emailPrefix = (email || "").split("@")[0] || "";
+  const raw = (emailPrefix || displayName || "student")
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, "_")
+    .replace(/^[._-]+|[._-]+$/g, "")
+    .replace(/\.{2,}/g, ".");
+  let base = raw.slice(0, 16);
+  if (base.length < 3) {
+    base = `user_${base}`.replace(/[^a-z0-9_]/g, "");
+  }
+  if (!/^[a-z0-9]/.test(base)) base = `u${base}`;
+  if (!/[a-z0-9]$/.test(base)) base = `${base}0`;
+  return base.slice(0, 18);
+}
+
+exports.quickAuthApi = onRequest(
+  {
+    region: "us-central1",
+    cors: true,
+  },
+  async (req, res) => {
+    if (req.method !== "POST") {
+      res.status(405).json({ ok: false, error: "Method not allowed" });
+      return;
+    }
+
+    try {
+      const db = admin.firestore();
+      const body = req.body && typeof req.body === "object" ? req.body : {};
+      const action = (body.action || "").toString().trim();
+
+      if (action === "check_username") {
+        const username = normalizeQuickUsername(body.username);
+        const validationError = validateQuickUsername(username);
+        if (validationError) {
+          res.json({ ok: true, available: false, username, error: validationError });
+          return;
+        }
+        let callerUid = null;
+        if ((req.headers.authorization || "").startsWith("Bearer ")) {
+          try {
+            const decoded = await verifyBearerToken(req);
+            callerUid = decoded.uid;
+          } catch (_) {}
+        }
+        const snap = await db.collection("usernames").doc(username).get();
+        const available = !snap.exists || (callerUid && snap.data()?.uid === callerUid);
+        res.json({
+          ok: true,
+          available,
+          username,
+          error: available ? null : "Username is already taken.",
+        });
+        return;
+      }
+
+      if (action === "quick_login") {
+        const username = normalizeQuickUsername(body.username);
+        const password = (body.password || "").toString();
+        if (!username || !password) {
+          res.status(400).json({ ok: false, error: "Username and password are required." });
+          return;
+        }
+
+        const usernameSnap = await db.collection("usernames").doc(username).get();
+        if (!usernameSnap.exists) {
+          res.status(401).json({ ok: false, error: "Invalid username or password." });
+          return;
+        }
+        const uid = (usernameSnap.data()?.uid || "").toString().trim();
+        if (!uid) {
+          res.status(401).json({ ok: false, error: "Invalid username or password." });
+          return;
+        }
+
+        const userRef = db.collection("users").doc(uid);
+        const credRef = userRef.collection("private").doc("quick_auth");
+        const [userSnap, credSnap] = await Promise.all([userRef.get(), credRef.get()]);
+
+        const userData = userSnap.exists ? (userSnap.data() || {}) : {};
+        if (isUserBlockedData(userData)) {
+          res.status(403).json({
+            ok: false,
+            error: "Your account is currently suspended or banned.",
+          });
+          return;
+        }
+
+        if (!credSnap.exists || !verifyQuickPassword(password, credSnap.data())) {
+          res.status(401).json({ ok: false, error: "Invalid username or password." });
+          return;
+        }
+
+        await userRef.set(
+          { lastSeen: admin.firestore.FieldValue.serverTimestamp() },
+          { merge: true }
+        );
+
+        const customToken = await admin.auth().createCustomToken(uid);
+        res.json({
+          ok: true,
+          customToken,
+          uid,
+          username,
+        });
+        return;
+      }
+
+      if (action === "quick_join") {
+        const username = normalizeQuickUsername(body.username);
+        const password = (body.password || "").toString();
+        const rawDisplayName = (body.displayName || "").toString().trim();
+        const displayName = rawDisplayName.length > 0 ? rawDisplayName.slice(0, 40) : username;
+
+        const usernameError = validateQuickUsername(username);
+        if (usernameError) {
+          res.status(400).json({ ok: false, error: usernameError });
+          return;
+        }
+        if (password.length < 4 || password.length > 64 || password.trim().length === 0) {
+          res.status(400).json({ ok: false, error: "Password must be 4 to 64 characters." });
+          return;
+        }
+
+        const existingSnap = await db.collection("usernames").doc(username).get();
+        if (existingSnap.exists) {
+          res.status(409).json({ ok: false, error: "Username is already taken. Try another one." });
+          return;
+        }
+
+        const syntheticEmail = `${username}.${crypto.randomBytes(4).toString("hex")}@quick.utopia.app`;
+        const authUser = await admin.auth().createUser({
+          email: syntheticEmail,
+          password,
+          displayName,
+        });
+
+        const uid = authUser.uid;
+        const { salt, hash, alg } = hashQuickPasswordScrypt(password);
+
+        try {
+          await db.runTransaction(async (tx) => {
+            const unameRef = db.collection("usernames").doc(username);
+            const unameSnap = await tx.get(unameRef);
+            if (unameSnap.exists) {
+              const err = new Error("Username is already taken. Try another one.");
+              err.status = 409;
+              throw err;
+            }
+            const userRef = db.collection("users").doc(uid);
+            const credRef = userRef.collection("private").doc("quick_auth");
+            const now = admin.firestore.FieldValue.serverTimestamp();
+
+            tx.set(unameRef, {
+              uid,
+              username,
+              createdAt: now,
+              updatedAt: now,
+            });
+            tx.set(
+              userRef,
+              {
+                displayName,
+                email: "",
+                quickUsername: username,
+                hasQuickCredentials: true,
+                authProvider: "quick",
+                createdAt: now,
+                lastSeen: now,
+                updatedAt: now,
+              },
+              { merge: true }
+            );
+            tx.set(credRef, {
+              username,
+              usernameLower: username,
+              quickPassword: password,
+              passwordHash: hash,
+              passwordSalt: salt,
+              hashAlg: alg,
+              createdAt: now,
+              updatedAt: now,
+            });
+          });
+        } catch (txErr) {
+          await admin.auth().deleteUser(uid).catch(() => {});
+          throw txErr;
+        }
+
+        const customToken = await admin.auth().createCustomToken(uid);
+        res.json({
+          ok: true,
+          customToken,
+          uid,
+          username,
+        });
+        return;
+      }
+
+      // Authenticated actions below
+      const decoded = await verifyBearerToken(req);
+      const uid = decoded.uid;
+      const userRef = db.collection("users").doc(uid);
+      const credRef = userRef.collection("private").doc("quick_auth");
+
+      if (action === "ensure_credentials") {
+        const existingCred = await credRef.get();
+        if (existingCred.exists) {
+          const data = existingCred.data() || {};
+          const existingUsername = normalizeQuickUsername(data.usernameLower || data.username);
+          const existingPw = (data.quickPassword || "").toString();
+          if (existingUsername && existingPw) {
+            // Ensure username mapping & public quickUsername field exist
+            const unameRef = db.collection("usernames").doc(existingUsername);
+            const unameSnap = await unameRef.get();
+            if (!unameSnap.exists) {
+              await unameRef.set({
+                uid,
+                username: existingUsername,
+                createdAt: admin.firestore.FieldValue.serverTimestamp(),
+                updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+              });
+            }
+            await userRef.set(
+              { quickUsername: existingUsername, hasQuickCredentials: true },
+              { merge: true }
+            );
+            res.json({
+              ok: true,
+              username: existingUsername,
+              password: existingPw,
+              created: false,
+            });
+            return;
+          }
+        }
+
+        const userSnap = await userRef.get();
+        const userData = userSnap.exists ? (userSnap.data() || {}) : {};
+        const seed = buildUsernameSeed(
+          userData.displayName || decoded.name || "",
+          userData.email || decoded.email || ""
+        );
+        const generatedPassword = generateQuickPassword(8);
+        const { salt, hash, alg } = hashQuickPasswordScrypt(generatedPassword);
+
+        let assignedUsername = null;
+        for (let attempt = 0; attempt < 12; attempt++) {
+          const suffix = attempt === 0 ? "" : `_${crypto.randomInt(100, 9999)}`;
+          const candidate = `${seed.slice(0, 24 - suffix.length)}${suffix}`;
+          if (validateQuickUsername(candidate) !== null) continue;
+          try {
+            await db.runTransaction(async (tx) => {
+              const credNow = await tx.get(credRef);
+              if (credNow.exists && credNow.data()?.usernameLower && credNow.data()?.quickPassword) {
+                assignedUsername = credNow.data().usernameLower;
+                return;
+              }
+              const unameRef = db.collection("usernames").doc(candidate);
+              const unameSnap = await tx.get(unameRef);
+              if (unameSnap.exists && unameSnap.data()?.uid !== uid) {
+                const err = new Error("CONFLICT");
+                err.isConflict = true;
+                throw err;
+              }
+              const now = admin.firestore.FieldValue.serverTimestamp();
+              tx.set(unameRef, {
+                uid,
+                username: candidate,
+                createdAt: now,
+                updatedAt: now,
+              });
+              tx.set(
+                userRef,
+                {
+                  quickUsername: candidate,
+                  hasQuickCredentials: true,
+                  updatedAt: now,
+                },
+                { merge: true }
+              );
+              tx.set(credRef, {
+                username: candidate,
+                usernameLower: candidate,
+                quickPassword: generatedPassword,
+                passwordHash: hash,
+                passwordSalt: salt,
+                hashAlg: alg,
+                createdAt: now,
+                updatedAt: now,
+              });
+              assignedUsername = candidate;
+            });
+            if (assignedUsername) break;
+          } catch (err) {
+            if (!err.isConflict) throw err;
+          }
+        }
+
+        if (!assignedUsername) {
+          throw new Error("Could not allocate a unique username. Please try again.");
+        }
+
+        const finalCred = (await credRef.get()).data() || {};
+        res.json({
+          ok: true,
+          username: finalCred.usernameLower || assignedUsername,
+          password: finalCred.quickPassword || generatedPassword,
+          created: true,
+        });
+        return;
+      }
+
+      if (action === "update_credentials") {
+        const nextUsername = normalizeQuickUsername(body.username);
+        const rawPassword = body.password !== undefined && body.password !== null
+          ? body.password.toString()
+          : null;
+
+        const usernameError = validateQuickUsername(nextUsername);
+        if (usernameError) {
+          res.status(400).json({ ok: false, error: usernameError });
+          return;
+        }
+        if (rawPassword !== null && rawPassword.length > 0) {
+          if (rawPassword.length < 4 || rawPassword.length > 64 || rawPassword.trim().length === 0) {
+            res.status(400).json({ ok: false, error: "Password must be 4 to 64 characters." });
+            return;
+          }
+        }
+
+        await db.runTransaction(async (tx) => {
+          const [credSnap, newUnameSnap] = await Promise.all([
+            tx.get(credRef),
+            tx.get(db.collection("usernames").doc(nextUsername)),
+          ]);
+
+          if (newUnameSnap.exists && newUnameSnap.data()?.uid !== uid) {
+            const err = new Error("That username is already taken. Please choose another.");
+            err.status = 409;
+            throw err;
+          }
+
+          const oldCred = credSnap.exists ? (credSnap.data() || {}) : {};
+          const oldUsername = normalizeQuickUsername(oldCred.usernameLower || oldCred.username);
+          const now = admin.firestore.FieldValue.serverTimestamp();
+
+          if (oldUsername && oldUsername !== nextUsername) {
+            const oldRef = db.collection("usernames").doc(oldUsername);
+            const oldSnap = await tx.get(oldRef);
+            if (oldSnap.exists && oldSnap.data()?.uid === uid) {
+              tx.delete(oldRef);
+            }
+          }
+
+          tx.set(
+            db.collection("usernames").doc(nextUsername),
+            {
+              uid,
+              username: nextUsername,
+              createdAt: newUnameSnap.exists
+                ? (newUnameSnap.data()?.createdAt || now)
+                : now,
+              updatedAt: now,
+            },
+            { merge: true }
+          );
+
+          tx.set(
+            userRef,
+            {
+              quickUsername: nextUsername,
+              hasQuickCredentials: true,
+              updatedAt: now,
+            },
+            { merge: true }
+          );
+
+          const effectivePassword =
+            rawPassword !== null && rawPassword.length > 0
+              ? rawPassword
+              : (oldCred.quickPassword || generateQuickPassword(8));
+
+          const credUpdate = {
+            username: nextUsername,
+            usernameLower: nextUsername,
+            updatedAt: now,
+          };
+
+          if (
+            (rawPassword !== null && rawPassword.length > 0) ||
+            !oldCred.passwordHash
+          ) {
+            const { salt, hash, alg } = hashQuickPasswordScrypt(effectivePassword);
+            credUpdate.quickPassword = effectivePassword;
+            credUpdate.passwordHash = hash;
+            credUpdate.passwordSalt = salt;
+            credUpdate.hashAlg = alg;
+          }
+
+          tx.set(credRef, credUpdate, { merge: true });
+        });
+
+        res.json({ ok: true, username: nextUsername });
+        return;
+      }
+
+      res.status(400).json({ ok: false, error: `Unknown action: ${action}` });
+    } catch (err) {
+      const status = err.status || 500;
+      logger.error("quickAuthApi error:", err);
+      res.status(status).json({
+        ok: false,
+        error: err.message || "Internal server error",
+      });
+    }
+  }
+);
+
+
 

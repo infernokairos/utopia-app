@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:firebase_auth/firebase_auth.dart';
+import 'package:firebase_core/firebase_core.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -16,6 +17,7 @@ import '../models/academic_resource_model.dart';
 import '../services/academics_offline_service.dart';
 import '../services/academics_service.dart';
 import '../services/chat_service.dart';
+import '../services/device_download_service.dart';
 import '../services/follow_service.dart';
 import '../services/google_icon_service.dart';
 import '../services/pdf_preview_service.dart';
@@ -54,6 +56,8 @@ class _AcademicResourceDetailScreenState
   late AcademicResource _resource;
   bool _isDownloading = false;
   double _downloadProgress = 0.0;
+  bool _isDeviceDownloading = false;
+  double _deviceDownloadProgress = 0.0;
   bool _isSuperUser = false;
   bool _didUpdate = false;
   bool _idCopied = false;
@@ -64,7 +68,7 @@ class _AcademicResourceDetailScreenState
     super.initState();
     _resource = widget.resource;
     GoogleIconService.instance.ensureInitialized();
-    if (!widget.isOfflineMode) {
+    if (!widget.isOfflineMode && Firebase.apps.isNotEmpty) {
       RoleService().isSuperUser().then((v) {
         if (mounted) setState(() => _isSuperUser = v);
       });
@@ -135,6 +139,58 @@ class _AcademicResourceDetailScreenState
     final path = _resource.localFilePath;
     if (path == null || path.isEmpty) return false;
     return File(path).existsSync();
+  }
+
+  Future<void> _downloadToDevice() async {
+    if (_isDeviceDownloading || !_resource.hasAttachmentFile) return;
+    if (widget.isOfflineMode && !_hasLocalFileOnDisk) {
+      showUtopiaSnackBar(
+        context,
+        message: 'Connect to the internet or save offline first.',
+        tone: UtopiaSnackBarTone.info,
+      );
+      return;
+    }
+
+    final targetName = _resource.fileName?.trim().isNotEmpty == true
+        ? _resource.fileName!.trim()
+        : '${_resource.title.trim()}.${_resource.resolvedExtension.toLowerCase()}';
+
+    setState(() {
+      _isDeviceDownloading = true;
+      _deviceDownloadProgress = 0.05;
+    });
+
+    try {
+      final result = await DeviceDownloadService.instance.downloadToUtopiaDownloads(
+        url: _resource.fileUrl!,
+        fileName: targetName,
+        localCachedPath: _hasLocalFileOnDisk ? _resource.localFilePath : null,
+        onProgress: (p) {
+          if (mounted) setState(() => _deviceDownloadProgress = p);
+        },
+      );
+      if (!widget.isOfflineMode) {
+        unawaited(AcademicsService.instance.incrementDownloadCount(_resource.id));
+      }
+      if (!mounted) return;
+      setState(() => _isDeviceDownloading = false);
+      showUtopiaSnackBar(
+        context,
+        message: result.isWebDownload
+            ? 'Downloading "${result.fileName}"...'
+            : 'Saved to ${result.displayPath}',
+        tone: UtopiaSnackBarTone.success,
+      );
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _isDeviceDownloading = false);
+      showUtopiaSnackBar(
+        context,
+        message: 'Download failed: $e',
+        tone: UtopiaSnackBarTone.error,
+      );
+    }
   }
 
   Future<void> _downloadForOffline() async {
@@ -474,7 +530,6 @@ class _AcademicResourceDetailScreenState
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
-    final (badgeBg, badgeFg) = colorsForAcademicType(cs, _resource.type);
     final currentUid = _safeCurrentUid;
     final canEdit = !widget.isOfflineMode &&
         currentUid.isNotEmpty &&
@@ -504,73 +559,79 @@ class _AcademicResourceDetailScreenState
             ),
           ),
           actions: [
-            if (!widget.isOfflineMode)
-              LayoutBuilder(
-                builder: (context, _) {
-                  // On wide PC screens, Edit / Report / Delete live cleanly in
-                  // the right inspector panel; on mobile keep a single calm menu.
-                  if (MediaQuery.sizeOf(context).width >= 900) {
-                    return const SizedBox.shrink();
-                  }
-                  return PopupMenuButton<String>(
-                    tooltip: 'More options',
-                    icon: Icon(
-                      Icons.more_vert_rounded,
-                      color: cs.onSurfaceVariant,
-                    ),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(18),
-                    ),
-                    color: cs.surfaceContainerHigh,
-                    onSelected: (value) {
-                      switch (value) {
-                        case 'icon':
-                          final currentIconId = GoogleIconService
-                                  .instance
-                                  .customIconsNotifier
-                                  .value[GoogleIconService.resourceKey(_resource.id)] ??
-                              _resource.customIconId;
-                          _changeResourceIcon(
-                            canEdit: canEdit,
-                            currentIconId: currentIconId,
-                          );
-                          break;
-                        case 'offline':
-                          if (_resource.isDownloadedLocally) {
-                            _removeOffline();
-                          } else {
-                            _downloadForOffline();
-                          }
-                          break;
-                        case 'share':
-                          _openShareSheet();
-                          break;
-                        case 'edit':
-                          _openEditScreen();
-                          break;
-                        case 'report':
-                          _openReportSheet();
-                          break;
-                        case 'delete':
-                          _confirmDelete();
-                          break;
-                      }
-                    },
-                    itemBuilder: (_) => [
-                      PopupMenuItem(
-                        value: 'icon',
-                        child: Row(
-                          children: [
-                            Icon(
-                              Icons.palette_outlined,
-                              size: 19,
-                              color: cs.onSurface,
-                            ),
-                            const SizedBox(width: 10),
-                            const Text('Change icon'),
-                          ],
-                        ),
+            LayoutBuilder(
+              builder: (context, _) {
+                // On wide PC screens, Edit / Report / Delete live cleanly in
+                // the right inspector panel; on mobile keep a single calm menu.
+                if (MediaQuery.sizeOf(context).width >= 900) {
+                  return const SizedBox.shrink();
+                }
+                return PopupMenuButton<String>(
+                  tooltip: 'More options',
+                  icon: Icon(
+                    Icons.more_vert_rounded,
+                    color: cs.onSurfaceVariant,
+                  ),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(18),
+                  ),
+                  color: cs.surfaceContainerHigh,
+                  onSelected: (value) {
+                    switch (value) {
+                      case 'icon':
+                        final currentIconId = GoogleIconService
+                                .instance
+                                .customIconsNotifier
+                                .value[GoogleIconService.resourceKey(_resource.id)] ??
+                            _resource.customIconId;
+                        _changeResourceIcon(
+                          canEdit: canEdit,
+                          currentIconId: currentIconId,
+                        );
+                        break;
+                      case 'offline':
+                        if (_resource.isDownloadedLocally) {
+                          _removeOffline();
+                        } else {
+                          _downloadForOffline();
+                        }
+                        break;
+                      case 'device_download':
+                        _downloadToDevice();
+                        break;
+                      case 'share':
+                        _openShareSheet();
+                        break;
+                      case 'copy_id':
+                        _copyResourceId();
+                        break;
+                      case 'edit':
+                        _openEditScreen();
+                        break;
+                      case 'report':
+                        _openReportSheet();
+                        break;
+                      case 'delete':
+                        _confirmDelete();
+                        break;
+                    }
+                  },
+                  itemBuilder: (_) => [
+                    PopupMenuItem(
+                      value: 'icon',
+                      child: Row(
+                        children: [
+                          Icon(
+                            Icons.palette_outlined,
+                            size: 19,
+                            color: cs.onSurface,
+                          ),
+                          const SizedBox(width: 10),
+                          const Text('Change icon'),
+                        ],
                       ),
+                    ),
+                    if (!widget.isOfflineMode)
                       PopupMenuItem(
                         value: 'offline',
                         enabled: !_isDownloading,
@@ -594,6 +655,23 @@ class _AcademicResourceDetailScreenState
                           ],
                         ),
                       ),
+                    if (_resource.hasAttachmentFile)
+                      PopupMenuItem(
+                        value: 'device_download',
+                        enabled: !_isDeviceDownloading,
+                        child: Row(
+                          children: [
+                            Icon(
+                              Icons.download_rounded,
+                              size: 19,
+                              color: cs.onSurface,
+                            ),
+                            const SizedBox(width: 10),
+                            const Text('Download to device'),
+                          ],
+                        ),
+                      ),
+                    if (!widget.isOfflineMode)
                       PopupMenuItem(
                         value: 'share',
                         child: Row(
@@ -608,21 +686,36 @@ class _AcademicResourceDetailScreenState
                           ],
                         ),
                       ),
-                      if (canEdit)
-                        PopupMenuItem(
-                          value: 'edit',
-                          child: Row(
-                            children: [
-                              Icon(
-                                Icons.edit_outlined,
-                                size: 19,
-                                color: cs.onSurface,
-                              ),
-                              const SizedBox(width: 10),
-                              const Text('Edit resource'),
-                            ],
+                    PopupMenuItem(
+                      value: 'copy_id',
+                      child: Row(
+                        children: [
+                          Icon(
+                            Icons.tag_rounded,
+                            size: 19,
+                            color: cs.onSurface,
                           ),
+                          const SizedBox(width: 10),
+                          const Text('Copy File ID'),
+                        ],
+                      ),
+                    ),
+                    if (!widget.isOfflineMode && canEdit)
+                      PopupMenuItem(
+                        value: 'edit',
+                        child: Row(
+                          children: [
+                            Icon(
+                              Icons.edit_outlined,
+                              size: 19,
+                              color: cs.onSurface,
+                            ),
+                            const SizedBox(width: 10),
+                            const Text('Edit resource'),
+                          ],
                         ),
+                      ),
+                    if (!widget.isOfflineMode)
                       PopupMenuItem(
                         value: 'report',
                         child: Row(
@@ -637,28 +730,28 @@ class _AcademicResourceDetailScreenState
                           ],
                         ),
                       ),
-                      if (canDelete)
-                        PopupMenuItem(
-                          value: 'delete',
-                          child: Row(
-                            children: [
-                              Icon(
-                                Icons.delete_outline_rounded,
-                                size: 19,
-                                color: cs.error,
-                              ),
-                              const SizedBox(width: 10),
-                              Text(
-                                'Delete resource',
-                                style: TextStyle(color: cs.error),
-                              ),
-                            ],
-                          ),
+                    if (!widget.isOfflineMode && canDelete)
+                      PopupMenuItem(
+                        value: 'delete',
+                        child: Row(
+                          children: [
+                            Icon(
+                              Icons.delete_outline_rounded,
+                              size: 19,
+                              color: cs.error,
+                            ),
+                            const SizedBox(width: 10),
+                            Text(
+                              'Delete resource',
+                              style: TextStyle(color: cs.error),
+                            ),
+                          ],
                         ),
-                    ],
-                  );
-                },
-              ),
+                      ),
+                  ],
+                );
+              },
+            ),
           ],
         ),
         body: SafeArea(
@@ -683,7 +776,7 @@ class _AcademicResourceDetailScreenState
                   _resource.externalUrl!.isNotEmpty;
               final hasNotes = _resource.description.isNotEmpty;
 
-              final downloadBanner = !_isDownloading
+              final downloadBanner = (!_isDownloading && !_isDeviceDownloading)
                   ? null
                   : Container(
                       padding: const EdgeInsets.all(14),
@@ -695,7 +788,9 @@ class _AcademicResourceDetailScreenState
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            'Saving offline (${(_downloadProgress * 100).round()}%)',
+                            _isDeviceDownloading
+                                ? 'Downloading to /Downloads/Utopia (${(_deviceDownloadProgress * 100).round()}%)'
+                                : 'Saving offline (${(_downloadProgress * 100).round()}%)',
                             style: GoogleFonts.inter(
                               fontSize: 12.5,
                               fontWeight: FontWeight.w600,
@@ -703,7 +798,11 @@ class _AcademicResourceDetailScreenState
                             ),
                           ),
                           const SizedBox(height: 8),
-                          M3ExpressiveWavyProgress(progress: _downloadProgress),
+                          M3ExpressiveWavyProgress(
+                            progress: _isDeviceDownloading
+                                ? _deviceDownloadProgress
+                                : _downloadProgress,
+                          ),
                         ],
                       ),
                     );
@@ -719,7 +818,6 @@ class _AcademicResourceDetailScreenState
 
               final linkCard = !hasLinkCard ? null : _buildLinkCard(cs);
               final notesCard = !hasNotes ? null : _buildNotesCard(cs);
-              final fileIdBar = _buildFileIdBar(cs);
 
               if (isWide) {
                 final hasLeftContent =
@@ -764,8 +862,6 @@ class _AcademicResourceDetailScreenState
                               children: [
                                 _buildOverviewAndActionsCard(
                                   cs: cs,
-                                  badgeBg: badgeBg,
-                                  badgeFg: badgeFg,
                                   hasPrimaryAttachment:
                                       hasFileCard || hasImagePreview || hasPdfPreview,
                                   hasLinkCard: hasLinkCard,
@@ -775,8 +871,6 @@ class _AcademicResourceDetailScreenState
                                   canEdit: canEdit,
                                   isWide: true,
                                 ),
-                                const SizedBox(height: 14),
-                                _buildReferenceCard(cs: cs, fileIdBar: fileIdBar),
                                 if (!widget.isOfflineMode) ...[
                                   const SizedBox(height: 14),
                                   _buildManageCard(
@@ -804,8 +898,6 @@ class _AcademicResourceDetailScreenState
                     children: [
                       _buildOverviewAndActionsCard(
                         cs: cs,
-                        badgeBg: badgeBg,
-                        badgeFg: badgeFg,
                         hasPrimaryAttachment:
                             hasFileCard || hasImagePreview || hasPdfPreview,
                         hasLinkCard: hasLinkCard,
@@ -827,8 +919,6 @@ class _AcademicResourceDetailScreenState
                         const SizedBox(height: 14),
                         notesCard,
                       ],
-                      const SizedBox(height: 14),
-                      _buildReferenceCard(cs: cs, fileIdBar: fileIdBar),
                     ],
                   ),
                 ),
@@ -842,10 +932,57 @@ class _AcademicResourceDetailScreenState
     );
   }
 
+  Widget _buildAuthorName(ColorScheme cs) {
+    final uploaderUid = _resource.uploaderUid.trim();
+    final hasLink = uploaderUid.isNotEmpty;
+    final fallbackName = UtopiaApp.sanitizeDisplayName(_resource.uploaderName);
+    final style = GoogleFonts.inter(
+      fontSize: 12.5,
+      fontWeight: FontWeight.w600,
+      color: hasLink ? cs.onSurface : cs.onSurfaceVariant,
+      decoration: hasLink ? TextDecoration.underline : TextDecoration.none,
+      decorationColor: cs.outlineVariant,
+    ).copyWith(
+      fontFamilyFallback: const [
+        'Roboto',
+        'Noto Sans',
+        'Noto Sans Symbols',
+        'sans-serif',
+      ],
+    );
+
+    Widget buildLabel(String name) => GestureDetector(
+          onTap: hasLink ? _openUploaderProfile : null,
+          behavior: HitTestBehavior.opaque,
+          child: Text(
+            name,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: style,
+          ),
+        );
+
+    if (widget.isOfflineMode || !hasLink || Firebase.apps.isEmpty) {
+      return buildLabel(fallbackName);
+    }
+
+    return StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
+      stream: FirebaseFirestore.instance
+          .collection('users')
+          .doc(uploaderUid)
+          .snapshots(),
+      builder: (context, snapshot) {
+        final raw = snapshot.data?.data()?['displayName']?.toString().trim();
+        final resolved = (raw != null && raw.isNotEmpty)
+            ? UtopiaApp.sanitizeDisplayName(raw)
+            : fallbackName;
+        return buildLabel(resolved);
+      },
+    );
+  }
+
   Widget _buildOverviewAndActionsCard({
     required ColorScheme cs,
-    required Color badgeBg,
-    required Color badgeFg,
     required bool hasPrimaryAttachment,
     required bool hasLinkCard,
     required bool hasNotes,
@@ -857,47 +994,46 @@ class _AcademicResourceDetailScreenState
     final hasAnyPrimaryCta = hasPrimaryAttachment || hasLinkCard || hasNotes;
 
     Widget buildPrimaryCta() {
+      final IconData icon;
+      final String label;
+      final VoidCallback? onPressed;
+
       if (hasPrimaryAttachment) {
-        return FilledButton.icon(
-          onPressed: _isDownloading ? null : _openAttachment,
-          icon: const Icon(Icons.open_in_new_rounded, size: 18),
-          label: Text(
-            _resource.isImageAttachment ? 'View Fullscreen' : 'Open File',
-            style: GoogleFonts.inter(fontWeight: FontWeight.w700),
-          ),
-          style: FilledButton.styleFrom(
-            shape: const StadiumBorder(),
-            padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
-          ),
-        );
+        icon = Icons.open_in_new_rounded;
+        label = _resource.isImageAttachment ? 'View Fullscreen' : 'Open File';
+        onPressed = _isDownloading ? null : _openAttachment;
+      } else if (hasLinkCard) {
+        icon = Icons.open_in_new_rounded;
+        label = 'Open Link';
+        onPressed = _launchExternalUrl;
+      } else {
+        icon = Icons.chrome_reader_mode_outlined;
+        label = 'Reader Mode';
+        onPressed = _openNotesReader;
       }
-      if (hasLinkCard) {
-        return FilledButton.icon(
-          onPressed: _launchExternalUrl,
-          icon: const Icon(Icons.open_in_new_rounded, size: 18),
-          label: Text(
-            'Open Link',
-            style: GoogleFonts.inter(fontWeight: FontWeight.w700),
-          ),
-          style: FilledButton.styleFrom(
-            shape: const StadiumBorder(),
-            padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
-          ),
-        );
-      }
-      return FilledButton.icon(
-        onPressed: _openNotesReader,
-        icon: const Icon(Icons.chrome_reader_mode_outlined, size: 18),
+
+      return FilledButton.tonalIcon(
+        onPressed: onPressed,
+        icon: Icon(icon, size: 17),
         label: Text(
-          'Reader Mode',
-          style: GoogleFonts.inter(fontWeight: FontWeight.w700),
+          label,
+          style: GoogleFonts.inter(fontWeight: FontWeight.w600, fontSize: 13.5),
         ),
         style: FilledButton.styleFrom(
+          backgroundColor: cs.surfaceContainerHigh,
+          foregroundColor: cs.onSurface,
           shape: const StadiumBorder(),
-          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
+          elevation: 0,
         ),
       );
     }
+
+    final showOfflineAction = !widget.isOfflineMode && !hasLinkCard;
+    final showDownloadAction = _resource.hasAttachmentFile;
+    final showShareAction = !widget.isOfflineMode;
+    final hasActions =
+        hasAnyPrimaryCta || showOfflineAction || showDownloadAction || showShareAction;
 
     return Container(
       padding: EdgeInsets.all(isWide ? 20 : 18),
@@ -921,18 +1057,18 @@ class _AcademicResourceDetailScreenState
                     ),
                     borderRadius: BorderRadius.circular(13),
                     child: Ink(
-                      width: 42,
-                      height: 42,
+                      width: 40,
+                      height: 40,
                       decoration: BoxDecoration(
-                        color: badgeBg,
+                        color: cs.surfaceContainerHigh,
                         borderRadius: BorderRadius.circular(13),
                       ),
                       child: Center(
                         child: OnlineGoogleIcon(
                           iconId: effectiveIconId,
                           fallbackIcon: iconForAcademicResource(_resource),
-                          color: badgeFg,
-                          size: 21,
+                          color: cs.onSurface,
+                          size: 20,
                         ),
                       ),
                     ),
@@ -947,20 +1083,20 @@ class _AcademicResourceDetailScreenState
                   children: [
                     _Badge(
                       label: _resource.type.label,
-                      bg: badgeBg,
-                      fg: badgeFg,
+                      bg: cs.surfaceContainerHigh,
+                      fg: cs.onSurfaceVariant,
                     ),
                     if (_resource.subject.isNotEmpty)
                       _Badge(
                         label: _resource.subject,
-                        bg: cs.surfaceContainerHigh,
-                        fg: cs.onSurface,
+                        bg: cs.surfaceContainerLow,
+                        fg: cs.onSurfaceVariant,
                       ),
                     if (_resource.isDownloadedLocally)
                       _Badge(
-                        label: 'Offline Ready',
-                        bg: cs.primary.withValues(alpha: 0.14),
-                        fg: cs.primary,
+                        label: 'Offline',
+                        bg: cs.surfaceContainerHigh,
+                        fg: cs.onSurface,
                       ),
                   ],
                 ),
@@ -988,26 +1124,7 @@ class _AcademicResourceDetailScreenState
                   color: cs.onSurfaceVariant,
                 ),
               ),
-              Flexible(
-                child: GestureDetector(
-                  onTap: _resource.uploaderUid.trim().isNotEmpty
-                      ? _openUploaderProfile
-                      : null,
-                  behavior: HitTestBehavior.opaque,
-                  child: Text(
-                    _resource.uploaderName,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: GoogleFonts.inter(
-                      fontSize: 12.5,
-                      fontWeight: FontWeight.w600,
-                      color: _resource.uploaderUid.trim().isNotEmpty
-                          ? cs.primary
-                          : cs.onSurfaceVariant,
-                    ),
-                  ),
-                ),
-              ),
+              Flexible(child: _buildAuthorName(cs)),
               Text(
                 ' • ${formatRelativeTimeShort(_resource.createdAt)}',
                 style: GoogleFonts.inter(
@@ -1017,117 +1134,114 @@ class _AcademicResourceDetailScreenState
               ),
             ],
           ),
-          if (hasAnyPrimaryCta || !widget.isOfflineMode) ...[
-            const SizedBox(height: 16),
-            if (isWide) ...[
-              if (hasAnyPrimaryCta)
-                SizedBox(width: double.infinity, child: buildPrimaryCta()),
-              if (!widget.isOfflineMode) ...[
-                if (hasAnyPrimaryCta) const SizedBox(height: 8),
-                Row(
-                  children: [
-                    Expanded(
-                      child: FilledButton.tonalIcon(
-                        onPressed: _isDownloading
-                            ? null
-                            : (_resource.isDownloadedLocally
-                                ? _removeOffline
-                                : _downloadForOffline),
-                        icon: Icon(
-                          _resource.isDownloadedLocally
-                              ? Icons.offline_pin_rounded
-                              : Icons.download_for_offline_outlined,
-                          size: 18,
-                          color: _resource.isDownloadedLocally
-                              ? cs.primary
-                              : null,
-                        ),
-                        label: Text(
-                          _isDownloading
-                              ? '${(_downloadProgress * 100).round()}%'
-                              : (_resource.isDownloadedLocally
-                                  ? 'Saved'
-                                  : 'Save Offline'),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                        style: FilledButton.styleFrom(
-                          shape: const StadiumBorder(),
+          if (_resource.tags.isNotEmpty) ...[
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: _resource.tags
+                  .map(
+                    (tag) => Material(
+                      color: Colors.transparent,
+                      child: InkWell(
+                        onTap: () => _openTagResources(tag),
+                        borderRadius: M3Shapes.fullRadius,
+                        child: Ink(
                           padding: const EdgeInsets.symmetric(
-                            horizontal: 12,
-                            vertical: 11,
+                            horizontal: 9,
+                            vertical: 4,
+                          ),
+                          decoration: BoxDecoration(
+                            color: cs.surfaceContainerLow,
+                            borderRadius: M3Shapes.fullRadius,
+                          ),
+                          child: Text(
+                            '#$tag',
+                            style: GoogleFonts.inter(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w600,
+                              color: cs.onSurfaceVariant,
+                            ),
                           ),
                         ),
                       ),
                     ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: FilledButton.tonalIcon(
-                        onPressed: _openShareSheet,
-                        icon: const Icon(Icons.share_outlined, size: 18),
-                        label: const Text('Share'),
-                        style: FilledButton.styleFrom(
-                          shape: const StadiumBorder(),
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 12,
-                            vertical: 11,
-                          ),
+                  )
+                  .toList(),
+            ),
+          ],
+          if (hasActions) ...[
+            const SizedBox(height: 14),
+            Row(
+              children: [
+                if (hasAnyPrimaryCta) Expanded(child: buildPrimaryCta()),
+                if (!hasAnyPrimaryCta && showDownloadAction)
+                  Expanded(
+                    child: FilledButton.tonalIcon(
+                      onPressed: _isDeviceDownloading ? null : _downloadToDevice,
+                      icon: const Icon(Icons.download_rounded, size: 17),
+                      label: const Text('Download'),
+                      style: FilledButton.styleFrom(
+                        backgroundColor: cs.surfaceContainerHigh,
+                        foregroundColor: cs.onSurface,
+                        shape: const StadiumBorder(),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 16,
+                          vertical: 11,
                         ),
                       ),
                     ),
-                  ],
-                ),
-              ],
-            ] else ...[
-              Row(
-                children: [
-                  if (hasAnyPrimaryCta) Expanded(child: buildPrimaryCta()),
-                  if (!widget.isOfflineMode) ...[
-                    if (hasAnyPrimaryCta) const SizedBox(width: 8),
-                    Expanded(
-                      child: FilledButton.tonalIcon(
-                        onPressed: _isDownloading
-                            ? null
-                            : (_resource.isDownloadedLocally
-                                ? _removeOffline
-                                : _downloadForOffline),
-                        icon: Icon(
-                          _resource.isDownloadedLocally
-                              ? Icons.offline_pin_rounded
-                              : Icons.download_for_offline_outlined,
-                          size: 18,
-                          color: _resource.isDownloadedLocally
-                              ? cs.primary
-                              : null,
-                        ),
-                        label: Text(
-                          _isDownloading
-                              ? '${(_downloadProgress * 100).round()}%'
-                              : (_resource.isDownloadedLocally
-                                  ? 'Saved'
-                                  : 'Save'),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                        style: FilledButton.styleFrom(
-                          shape: const StadiumBorder(),
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 12,
-                            vertical: 12,
-                          ),
-                        ),
-                      ),
+                  ),
+                if (hasAnyPrimaryCta && showDownloadAction) ...[
+                  const SizedBox(width: 6),
+                  IconButton(
+                    onPressed: _isDeviceDownloading ? null : _downloadToDevice,
+                    tooltip: kIsWeb
+                        ? 'Download file'
+                        : 'Download to /Downloads/Utopia',
+                    icon: Icon(
+                      Icons.download_rounded,
+                      size: 20,
+                      color: cs.onSurfaceVariant,
                     ),
-                    const SizedBox(width: 8),
-                    IconButton.filledTonal(
-                      onPressed: _openShareSheet,
-                      tooltip: 'Share via UTOPIA',
-                      icon: const Icon(Icons.share_outlined, size: 19),
-                    ),
-                  ],
+                  ),
                 ],
-              ),
-            ],
+                if (showOfflineAction) ...[
+                  const SizedBox(width: 2),
+                  IconButton(
+                    onPressed: _isDownloading
+                        ? null
+                        : (_resource.isDownloadedLocally
+                            ? _removeOffline
+                            : _downloadForOffline),
+                    tooltip: _resource.isDownloadedLocally
+                        ? 'Remove offline copy'
+                        : 'Save offline',
+                    icon: Icon(
+                      _resource.isDownloadedLocally
+                          ? Icons.offline_pin_rounded
+                          : Icons.download_for_offline_outlined,
+                      size: 20,
+                      color: _resource.isDownloadedLocally
+                          ? cs.onSurface
+                          : cs.onSurfaceVariant,
+                    ),
+                  ),
+                ],
+                if (showShareAction) ...[
+                  const SizedBox(width: 2),
+                  IconButton(
+                    onPressed: _openShareSheet,
+                    tooltip: 'Share via UTOPIA',
+                    icon: Icon(
+                      Icons.share_outlined,
+                      size: 20,
+                      color: cs.onSurfaceVariant,
+                    ),
+                  ),
+                ],
+              ],
+            ),
           ],
           if (downloadBanner != null) ...[
             const SizedBox(height: 12),
@@ -1219,14 +1333,14 @@ class _AcademicResourceDetailScreenState
                         width: 40,
                         height: 40,
                         decoration: BoxDecoration(
-                          color: cs.secondaryContainer,
+                          color: cs.surfaceContainerHigh,
                           borderRadius: BorderRadius.circular(12),
                         ),
                         child: Center(
                           child: OnlineGoogleIcon(
                             iconId: effectiveIconId,
                             fallbackIcon: iconForAcademicResource(_resource),
-                            color: cs.onSecondaryContainer,
+                            color: cs.onSurface,
                             size: 20,
                           ),
                         ),
@@ -1265,27 +1379,12 @@ class _AcademicResourceDetailScreenState
                           ],
                         ),
                       ),
-                      const SizedBox(width: 10),
-                      if (!hasImagePreview && !hasPdfPreview)
-                        FilledButton.tonalIcon(
-                          onPressed: _isDownloading ? null : _openAttachment,
-                          icon: const Icon(Icons.open_in_new_rounded, size: 16),
-                          label: const Text('Open'),
-                          style: FilledButton.styleFrom(
-                            shape: const StadiumBorder(),
-                            visualDensity: VisualDensity.compact,
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 14,
-                              vertical: 10,
-                            ),
-                          ),
-                        )
-                      else
-                        Icon(
-                          Icons.open_in_new_rounded,
-                          size: 18,
-                          color: cs.onSurfaceVariant,
-                        ),
+                      const SizedBox(width: 8),
+                      Icon(
+                        Icons.chevron_right_rounded,
+                        size: 20,
+                        color: cs.onSurfaceVariant,
+                      ),
                     ],
                   ),
                 ),
@@ -1300,75 +1399,80 @@ class _AcademicResourceDetailScreenState
   Widget _buildLinkCard(ColorScheme cs) {
     final url = _resource.externalUrl!;
     return Container(
-      padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
         color: cs.surfaceContainer,
         borderRadius: BorderRadius.circular(22),
       ),
-      child: Row(
-        children: [
-          Container(
-            width: 40,
-            height: 40,
-            decoration: BoxDecoration(
-              color: cs.primaryContainer,
-              borderRadius: BorderRadius.circular(12),
-            ),
-            child: Icon(Icons.link_rounded, color: cs.onPrimaryContainer),
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+      clipBehavior: Clip.antiAlias,
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          onTap: _launchExternalUrl,
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Row(
               children: [
-                Text(
-                  'External Link',
-                  style: GoogleFonts.inter(
-                    fontSize: 11.5,
-                    fontWeight: FontWeight.w600,
+                Container(
+                  width: 38,
+                  height: 38,
+                  decoration: BoxDecoration(
+                    color: cs.surfaceContainerHigh,
+                    borderRadius: BorderRadius.circular(11),
+                  ),
+                  child: Icon(
+                    Icons.link_rounded,
+                    size: 19,
                     color: cs.onSurfaceVariant,
                   ),
                 ),
-                const SizedBox(height: 2),
-                Text(
-                  url,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: GoogleFonts.inter(
-                    fontSize: 13.5,
-                    color: cs.primary,
-                    fontWeight: FontWeight.w600,
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'External Link',
+                        style: GoogleFonts.inter(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w600,
+                          color: cs.onSurfaceVariant,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        url,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: GoogleFonts.inter(
+                          fontSize: 13.5,
+                          color: cs.onSurface,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 4),
+                IconButton(
+                  tooltip: 'Copy link',
+                  onPressed: () {
+                    Clipboard.setData(ClipboardData(text: url));
+                    showUtopiaSnackBar(
+                      context,
+                      message: 'Link copied to clipboard',
+                      tone: UtopiaSnackBarTone.info,
+                    );
+                  },
+                  icon: Icon(
+                    Icons.copy_rounded,
+                    size: 18,
+                    color: cs.onSurfaceVariant,
                   ),
                 ),
               ],
             ),
           ),
-          const SizedBox(width: 6),
-          IconButton(
-            tooltip: 'Copy link',
-            onPressed: () {
-              Clipboard.setData(ClipboardData(text: url));
-              showUtopiaSnackBar(
-                context,
-                message: 'Link copied to clipboard',
-                tone: UtopiaSnackBarTone.info,
-              );
-            },
-            icon: Icon(
-              Icons.copy_rounded,
-              size: 18,
-              color: cs.onSurfaceVariant,
-            ),
-          ),
-          FilledButton.tonal(
-            onPressed: _launchExternalUrl,
-            style: FilledButton.styleFrom(
-              shape: const StadiumBorder(),
-              visualDensity: VisualDensity.compact,
-            ),
-            child: const Text('Visit'),
-          ),
-        ],
+        ),
       ),
     );
   }
@@ -1433,139 +1537,18 @@ class _AcademicResourceDetailScreenState
     );
   }
 
-  Widget _buildFileIdBar(ColorScheme cs) {
-    return Material(
-      color: Colors.transparent,
-      child: InkWell(
-        onTap: _copyResourceId,
-        borderRadius: BorderRadius.circular(14),
-        child: Ink(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
-          decoration: BoxDecoration(
-            color: _idCopied
-                ? cs.primaryContainer.withValues(alpha: 0.72)
-                : cs.surfaceContainerLow,
-            borderRadius: BorderRadius.circular(14),
-          ),
-          child: Row(
-            children: [
-              Icon(
-                _idCopied ? Icons.check_circle_rounded : Icons.tag_rounded,
-                size: 15,
-                color: _idCopied ? cs.onPrimaryContainer : cs.primary,
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  'File ID: ${_resource.id}',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: GoogleFonts.robotoMono(
-                    fontSize: 11.5,
-                    fontWeight: FontWeight.w600,
-                    color: _idCopied
-                        ? cs.onPrimaryContainer
-                        : cs.onSurfaceVariant,
-                  ),
-                ),
-              ),
-              const SizedBox(width: 8),
-              Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(
-                    _idCopied ? Icons.check_rounded : Icons.copy_rounded,
-                    size: 13.5,
-                    color: _idCopied ? cs.onPrimaryContainer : cs.primary,
-                  ),
-                  const SizedBox(width: 4),
-                  Text(
-                    _idCopied ? 'Copied' : 'Copy ID',
-                    style: GoogleFonts.inter(
-                      fontSize: 11.5,
-                      fontWeight: FontWeight.w700,
-                      color: _idCopied ? cs.onPrimaryContainer : cs.primary,
-                    ),
-                  ),
-                ],
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildReferenceCard({
-    required ColorScheme cs,
-    required Widget fileIdBar,
-  }) {
-    return Container(
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: cs.surfaceContainer,
-        borderRadius: BorderRadius.circular(22),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          if (_resource.tags.isNotEmpty) ...[
-            Text(
-              'Tags',
-              style: GoogleFonts.inter(
-                fontSize: 12,
-                fontWeight: FontWeight.w600,
-                color: cs.onSurfaceVariant,
-              ),
-            ),
-            const SizedBox(height: 8),
-            Wrap(
-              spacing: 6,
-              runSpacing: 6,
-              children: _resource.tags
-                  .map(
-                    (tag) => Material(
-                      color: Colors.transparent,
-                      child: InkWell(
-                        onTap: () => _openTagResources(tag),
-                        borderRadius: M3Shapes.fullRadius,
-                        child: Ink(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 10,
-                            vertical: 5,
-                          ),
-                          decoration: BoxDecoration(
-                            color: cs.surfaceContainerLow,
-                            borderRadius: M3Shapes.fullRadius,
-                          ),
-                          child: Text(
-                            '#$tag',
-                            style: GoogleFonts.inter(
-                              fontSize: 12,
-                              fontWeight: FontWeight.w600,
-                              color: cs.primary,
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                  )
-                  .toList(),
-            ),
-            const SizedBox(height: 12),
-          ],
-          fileIdBar,
-        ],
-      ),
-    );
-  }
-
   Widget _buildManageCard({
     required ColorScheme cs,
     required bool canEdit,
     required bool canDelete,
     required String? effectiveIconId,
   }) {
+    final actionStyle = TextButton.styleFrom(
+      foregroundColor: cs.onSurfaceVariant,
+      visualDensity: VisualDensity.compact,
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+    );
+
     return Container(
       padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
@@ -1576,7 +1559,7 @@ class _AcademicResourceDetailScreenState
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Padding(
-            padding: const EdgeInsets.only(left: 4, bottom: 8),
+            padding: const EdgeInsets.only(left: 6, bottom: 4),
             child: Text(
               'Manage',
               style: GoogleFonts.inter(
@@ -1587,42 +1570,42 @@ class _AcademicResourceDetailScreenState
             ),
           ),
           Wrap(
-            spacing: 8,
-            runSpacing: 8,
+            spacing: 4,
+            runSpacing: 4,
             children: [
-              FilledButton.tonalIcon(
+              TextButton.icon(
                 onPressed: () => _changeResourceIcon(
                   canEdit: canEdit,
                   currentIconId: effectiveIconId,
                 ),
                 icon: const Icon(Icons.palette_outlined, size: 17),
                 label: const Text('Change icon'),
-                style: FilledButton.styleFrom(
-                  shape: const StadiumBorder(),
-                  visualDensity: VisualDensity.compact,
+                style: actionStyle,
+              ),
+              TextButton.icon(
+                onPressed: _copyResourceId,
+                icon: Icon(
+                  _idCopied ? Icons.check_rounded : Icons.tag_rounded,
+                  size: 17,
                 ),
+                label: Text(_idCopied ? 'Copied ID' : 'Copy ID'),
+                style: actionStyle,
               ),
               if (canEdit)
-                FilledButton.tonalIcon(
+                TextButton.icon(
                   onPressed: _openEditScreen,
                   icon: const Icon(Icons.edit_outlined, size: 17),
                   label: const Text('Edit'),
-                  style: FilledButton.styleFrom(
-                    shape: const StadiumBorder(),
-                    visualDensity: VisualDensity.compact,
-                  ),
+                  style: actionStyle,
                 ),
-              FilledButton.tonalIcon(
+              TextButton.icon(
                 onPressed: _openReportSheet,
                 icon: const Icon(Icons.flag_outlined, size: 17),
                 label: const Text('Report'),
-                style: FilledButton.styleFrom(
-                  shape: const StadiumBorder(),
-                  visualDensity: VisualDensity.compact,
-                ),
+                style: actionStyle,
               ),
               if (canDelete)
-                FilledButton.tonalIcon(
+                TextButton.icon(
                   onPressed: _confirmDelete,
                   icon: Icon(
                     Icons.delete_outline_rounded,
@@ -1633,11 +1616,7 @@ class _AcademicResourceDetailScreenState
                     'Delete',
                     style: TextStyle(color: cs.error),
                   ),
-                  style: FilledButton.styleFrom(
-                    backgroundColor: cs.errorContainer.withValues(alpha: 0.45),
-                    shape: const StadiumBorder(),
-                    visualDensity: VisualDensity.compact,
-                  ),
+                  style: actionStyle,
                 ),
             ],
           ),
@@ -1975,7 +1954,7 @@ class _AcademicShareSheetState extends State<AcademicShareSheet> {
           }
           if (!snap.hasData) {
             return const Center(
-              child: M3ExpressiveShapeLoader(size: 38, showContainer: false),
+              child: M3ExpressiveShapeLoader(size: 48, showContainer: false),
             );
           }
           final friends = _filterAndSortFriends(snap.data!, const {});
@@ -2009,7 +1988,7 @@ class _AcademicShareSheetState extends State<AcademicShareSheet> {
             if (uidsSnap.connectionState == ConnectionState.waiting &&
                 !uidsSnap.hasData) {
               return const Center(
-                child: M3ExpressiveShapeLoader(size: 38, showContainer: false),
+                child: M3ExpressiveShapeLoader(size: 48, showContainer: false),
               );
             }
 
@@ -2035,7 +2014,7 @@ class _AcademicShareSheetState extends State<AcademicShareSheet> {
                 if (!usersSnap.hasData) {
                   return const Center(
                     child: M3ExpressiveShapeLoader(
-                      size: 38,
+                      size: 48,
                       showContainer: false,
                     ),
                   );

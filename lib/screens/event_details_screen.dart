@@ -343,7 +343,7 @@ class _EventDetailsScreenState extends State<EventDetailsScreen> {
                             ),
                             child: Center(
                               child: M3ExpressiveShapeLoader(
-                                size: 32,
+                                size: 44,
                                 showContainer: false,
                                 color: Colors.white.withValues(alpha: 0.7),
                               ),
@@ -365,7 +365,7 @@ class _EventDetailsScreenState extends State<EventDetailsScreen> {
                           ),
                           child: Center(
                             child: M3ExpressiveShapeLoader(
-                              size: 32,
+                              size: 44,
                               showContainer: false,
                               color: Colors.white.withValues(alpha: 0.7),
                             ),
@@ -647,7 +647,7 @@ class _EventDetailsScreenState extends State<EventDetailsScreen> {
     showDialog(
       context: context,
       barrierDismissible: false,
-      builder: (context) => const Center(child: M3ExpressiveShapeLoader(size: 48)),
+      builder: (context) => const Center(child: M3ExpressiveShapeLoader(size: 64)),
     );
 
     try {
@@ -1007,7 +1007,7 @@ class FullScreenImageScreen extends StatelessWidget {
               fit: BoxFit.contain,
               placeholder: (_, __) => const Center(
                 child: M3ExpressiveShapeLoader(
-                  size: 36,
+                  size: 52,
                   showContainer: false,
                   color: Colors.white,
                 ),

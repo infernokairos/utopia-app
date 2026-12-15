@@ -1447,7 +1447,7 @@ class _BecomeModeratorScreenState extends State<BecomeModeratorScreen> {
               ),
               child: Row(
                 children: [
-                  const M3ExpressiveShapeLoader(size: 32),
+                  const M3ExpressiveShapeLoader(size: 40),
                   const SizedBox(width: 14),
                   Text(
                     'Verifying...',

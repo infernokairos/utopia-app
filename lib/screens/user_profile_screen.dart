@@ -1092,7 +1092,7 @@ class _LinkActionButton extends StatelessWidget {
         ),
         child: Center(
           child: M3ExpressiveShapeLoader(
-            size: 16,
+            size: 20,
             showContainer: false,
             color: cs.primary,
           ),
@@ -1462,7 +1462,7 @@ class _ProjectRow extends StatelessWidget {
                           fit: BoxFit.cover,
                           placeholder: (context, url) => Center(
                             child: M3ExpressiveShapeLoader(
-                              size: 14,
+                              size: 24,
                               showContainer: false,
                               color: cs.primary,
                             ),

@@ -119,7 +119,7 @@ class _SearchScreenState extends State<SearchScreen> {
             Expanded(
               child: _searching
                   ? const Center(
-                      child: M3ExpressiveShapeLoader(size: 48),
+                      child: M3ExpressiveShapeLoader(size: 64),
                     )
                   : !_hasSearched
                       ? Center(child: Column(

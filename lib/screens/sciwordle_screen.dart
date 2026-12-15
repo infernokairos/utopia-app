@@ -822,7 +822,7 @@ class _SciwordleScreenState extends State<SciwordleScreen>
       body: Stack(
         children: [
           _loading
-              ? const Center(child: M3ExpressiveShapeLoader(size: 48))
+              ? const Center(child: M3ExpressiveShapeLoader(size: 64))
               : _error != null
                   ? _buildError()
                   : _question == null

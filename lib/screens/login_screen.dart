@@ -11,11 +11,18 @@ import 'package:google_fonts/google_fonts.dart';
 import 'package:google_sign_in/google_sign_in.dart';
 
 import '../services/platform_support.dart';
+import '../services/quick_auth_service.dart';
 import '../widgets/app_motion.dart';
 import '../widgets/m3_expressive_shape_loader.dart';
 
 typedef GoogleSignInHandler = Future<void> Function();
 typedef AdminSignInHandler = Future<void> Function(String email, String password);
+typedef QuickSignInHandler = Future<void> Function(String username, String password);
+typedef QuickJoinHandler = Future<void> Function(
+  String username,
+  String password,
+  String? displayName,
+);
 
 /// Minimal, animated M3 sign-in screen aligned with UTOPIA's Interceptor aesthetic.
 class LoginScreen extends StatefulWidget {
@@ -23,6 +30,8 @@ class LoginScreen extends StatefulWidget {
     super.key,
     this.onGoogleSignInOverride,
     this.onAdminSignInOverride,
+    this.onQuickSignInOverride,
+    this.onQuickJoinOverride,
     this.supportsGoogleSignInOverride,
     this.enableAmbientAnimations = true,
   });
@@ -32,6 +41,12 @@ class LoginScreen extends StatefulWidget {
 
   /// Optional test override for the hidden admin email/password sign-in flow.
   final AdminSignInHandler? onAdminSignInOverride;
+
+  /// Optional test override for username/password Quick Login.
+  final QuickSignInHandler? onQuickSignInOverride;
+
+  /// Optional test override for Quick Login account creation.
+  final QuickJoinHandler? onQuickJoinOverride;
 
   /// Optional test override for [PlatformSupport.supportsGoogleSignIn].
   final bool? supportsGoogleSignInOverride;
@@ -259,6 +274,35 @@ class _LoginScreenState extends State<LoginScreen> with TickerProviderStateMixin
       'lastSeen': FieldValue.serverTimestamp(),
       if (trueJoinDate != null) 'createdAt': Timestamp.fromDate(trueJoinDate),
     }, SetOptions(merge: true));
+    unawaited(QuickAuthService.instance.ensureCredentialsForCurrentUser());
+  }
+
+  void _showQuickLoginSheet() {
+    HapticFeedback.lightImpact();
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (_) => _QuickLoginSheet(
+        onQuickSignIn: widget.onQuickSignInOverride ??
+            (username, password) async {
+              await QuickAuthService.instance.signInWithQuickCredentials(
+                username: username,
+                password: password,
+              );
+            },
+        onQuickJoin: widget.onQuickJoinOverride ??
+            (username, password, displayName) async {
+              await QuickAuthService.instance.joinWithQuickCredentials(
+                username: username,
+                password: password,
+                displayName: displayName,
+              );
+            },
+        enableLiveAvailabilityCheck:
+            widget.onQuickJoinOverride == null && widget.onQuickSignInOverride == null,
+      ),
+    );
   }
 
   void _showAdminLoginSheet() {
@@ -494,11 +538,22 @@ class _LoginScreenState extends State<LoginScreen> with TickerProviderStateMixin
                                   position: _ctaSlide,
                                   child: FadeTransition(
                                     opacity: _ctaOpacity,
-                                    child: _GoogleSignInButton(
-                                      loading: _loading,
-                                      enabled: _supportsGoogleSignIn,
-                                      colorScheme: cs,
-                                      onTap: _signIn,
+                                    child: Column(
+                                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                                      children: [
+                                        _GoogleSignInButton(
+                                          loading: _loading,
+                                          enabled: _supportsGoogleSignIn,
+                                          colorScheme: cs,
+                                          onTap: _signIn,
+                                        ),
+                                        const SizedBox(height: 10),
+                                        _QuickLoginButton(
+                                          disabled: _loading,
+                                          colorScheme: cs,
+                                          onTap: _showQuickLoginSheet,
+                                        ),
+                                      ],
                                     ),
                                   ),
                                 ),
@@ -636,6 +691,592 @@ class _GoogleSignInButton extends StatelessWidget {
                       ),
                     ],
                   ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _QuickLoginButton extends StatelessWidget {
+  const _QuickLoginButton({
+    required this.disabled,
+    required this.colorScheme,
+    required this.onTap,
+  });
+
+  final bool disabled;
+  final ColorScheme colorScheme;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      button: true,
+      enabled: !disabled,
+      label: 'Quick Login',
+      child: M3Pressable(
+        onTap: disabled ? null : onTap,
+        scaleFactor: 0.975,
+        enableHaptics: false,
+        child: Container(
+          width: double.infinity,
+          height: 50,
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          decoration: BoxDecoration(
+            color: colorScheme.surfaceContainerHigh,
+            borderRadius: BorderRadius.circular(16),
+          ),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(
+                Icons.key_rounded,
+                size: 19,
+                color: colorScheme.primary,
+              ),
+              const SizedBox(width: 10),
+              Flexible(
+                child: Text(
+                  'Quick Login',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: GoogleFonts.inter(
+                    fontSize: 14.5,
+                    fontWeight: FontWeight.w600,
+                    letterSpacing: -0.2,
+                    color: colorScheme.onSurface,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _QuickLoginSheet extends StatefulWidget {
+  const _QuickLoginSheet({
+    required this.onQuickSignIn,
+    required this.onQuickJoin,
+    required this.enableLiveAvailabilityCheck,
+  });
+
+  final QuickSignInHandler onQuickSignIn;
+  final QuickJoinHandler onQuickJoin;
+  final bool enableLiveAvailabilityCheck;
+
+  @override
+  State<_QuickLoginSheet> createState() => _QuickLoginSheetState();
+}
+
+class _QuickLoginSheetState extends State<_QuickLoginSheet> {
+  final _nameController = TextEditingController();
+  final _usernameController = TextEditingController();
+  final _passwordController = TextEditingController();
+  final _passwordFocusNode = FocusNode();
+
+  bool _isJoinMode = false;
+  bool _loading = false;
+  bool _obscurePassword = true;
+  String? _error;
+
+  Timer? _checkDebounce;
+  bool _checkingUsername = false;
+  bool? _usernameAvailable;
+  String? _usernameHint;
+
+  @override
+  void initState() {
+    super.initState();
+    _usernameController.addListener(_onUsernameChanged);
+  }
+
+  @override
+  void dispose() {
+    _checkDebounce?.cancel();
+    _usernameController.removeListener(_onUsernameChanged);
+    _nameController.dispose();
+    _usernameController.dispose();
+    _passwordController.dispose();
+    _passwordFocusNode.dispose();
+    super.dispose();
+  }
+
+  void _onUsernameChanged() {
+    if (!_isJoinMode || !widget.enableLiveAvailabilityCheck) {
+      if (_usernameAvailable != null || _usernameHint != null) {
+        setState(() {
+          _checkingUsername = false;
+          _usernameAvailable = null;
+          _usernameHint = null;
+        });
+      }
+      return;
+    }
+
+    _checkDebounce?.cancel();
+    final raw = _usernameController.text;
+    final normalized = QuickAuthService.normalizeUsername(raw);
+    if (normalized.isEmpty) {
+      setState(() {
+        _checkingUsername = false;
+        _usernameAvailable = null;
+        _usernameHint = null;
+      });
+      return;
+    }
+
+    final formatErr = QuickAuthService.validateUsername(normalized);
+    if (formatErr != null) {
+      setState(() {
+        _checkingUsername = false;
+        _usernameAvailable = false;
+        _usernameHint = formatErr;
+      });
+      return;
+    }
+
+    setState(() {
+      _checkingUsername = true;
+      _usernameAvailable = null;
+      _usernameHint = 'Checking availability...';
+    });
+
+    _checkDebounce = Timer(const Duration(milliseconds: 350), () async {
+      final res = await QuickAuthService.instance.checkUsernameAvailability(
+        normalized,
+      );
+      if (!mounted) return;
+      if (QuickAuthService.normalizeUsername(_usernameController.text) != normalized) {
+        return;
+      }
+      setState(() {
+        _checkingUsername = false;
+        _usernameAvailable = res.available;
+        _usernameHint = res.available
+            ? '@$normalized is available'
+            : (res.error ?? 'Username is already taken.');
+      });
+    });
+  }
+
+  Future<void> _submit() async {
+    final username = QuickAuthService.normalizeUsername(_usernameController.text);
+    final password = _passwordController.text;
+    final displayName = _nameController.text.trim();
+
+    final usernameErr = QuickAuthService.validateUsername(username);
+    if (usernameErr != null) {
+      HapticFeedback.lightImpact();
+      setState(() => _error = usernameErr);
+      return;
+    }
+
+    final passErr = QuickAuthService.validatePassword(password);
+    if (passErr != null) {
+      HapticFeedback.lightImpact();
+      setState(() => _error = passErr);
+      return;
+    }
+
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+
+    try {
+      if (_isJoinMode) {
+        await widget.onQuickJoin(
+          username,
+          password,
+          displayName.isEmpty ? null : displayName,
+        );
+      } else {
+        await widget.onQuickSignIn(username, password);
+      }
+      if (mounted) {
+        Navigator.of(context).pop();
+      }
+    } catch (e) {
+      if (!mounted) return;
+      final clean = e is QuickAuthException
+          ? e.message
+          : e.toString().replaceFirst('Exception: ', '').trim();
+      setState(() {
+        _loading = false;
+        _error = clean.isEmpty ? 'Authentication failed. Please try again.' : clean;
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final bottomInset = MediaQuery.viewInsetsOf(context).bottom;
+
+    return Padding(
+      padding: EdgeInsets.only(bottom: bottomInset),
+      child: Center(
+        heightFactor: 1.0,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 440),
+          child: Container(
+            decoration: BoxDecoration(
+              color: cs.surfaceContainerHigh,
+              borderRadius: const BorderRadius.vertical(
+                top: Radius.circular(24),
+              ),
+            ),
+            padding: const EdgeInsets.fromLTRB(24, 12, 24, 24),
+            child: SafeArea(
+              top: false,
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Center(
+                      child: Container(
+                        width: 36,
+                        height: 4,
+                        decoration: BoxDecoration(
+                          color: cs.outlineVariant.withValues(alpha: 0.7),
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 16),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                _isJoinMode ? 'Join with username' : 'Quick login',
+                                style: GoogleFonts.inter(
+                                  fontSize: 20,
+                                  fontWeight: FontWeight.w700,
+                                  letterSpacing: -0.4,
+                                  color: cs.onSurface,
+                                ),
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                _isJoinMode
+                                    ? 'Create a unique username & password'
+                                    : 'Sign in quickly from any browser',
+                                style: GoogleFonts.inter(
+                                  fontSize: 12.5,
+                                  color: cs.onSurfaceVariant,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        IconButton(
+                          onPressed: _loading
+                              ? null
+                              : () => Navigator.of(context).pop(),
+                          icon: Icon(
+                            Icons.close_rounded,
+                            size: 20,
+                            color: cs.onSurfaceVariant,
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 14),
+
+                    // Segmented Login / Join Switch
+                    Container(
+                      padding: const EdgeInsets.all(4),
+                      decoration: BoxDecoration(
+                        color: cs.surfaceContainer,
+                        borderRadius: BorderRadius.circular(14),
+                      ),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: _ModeTab(
+                              label: 'Login',
+                              selected: !_isJoinMode,
+                              onTap: _loading
+                                  ? null
+                                  : () {
+                                      setState(() {
+                                        _isJoinMode = false;
+                                        _error = null;
+                                        _usernameHint = null;
+                                        _usernameAvailable = null;
+                                      });
+                                    },
+                            ),
+                          ),
+                          Expanded(
+                            child: _ModeTab(
+                              label: 'Join',
+                              selected: _isJoinMode,
+                              onTap: _loading
+                                  ? null
+                                  : () {
+                                      setState(() {
+                                        _isJoinMode = true;
+                                        _error = null;
+                                      });
+                                      _onUsernameChanged();
+                                    },
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 14),
+
+                    if (_isJoinMode) ...[
+                      TextField(
+                        controller: _nameController,
+                        enabled: !_loading,
+                        textInputAction: TextInputAction.next,
+                        style: GoogleFonts.inter(
+                          color: cs.onSurface,
+                          fontSize: 14.5,
+                        ),
+                        decoration: InputDecoration(
+                          hintText: 'Your name (optional)',
+                          filled: true,
+                          fillColor: cs.surfaceContainer,
+                          border: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(14),
+                            borderSide: BorderSide.none,
+                          ),
+                          enabledBorder: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(14),
+                            borderSide: BorderSide.none,
+                          ),
+                          focusedBorder: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(14),
+                            borderSide: BorderSide(color: cs.primary, width: 1.5),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                    ],
+
+                    TextField(
+                      controller: _usernameController,
+                      enabled: !_loading,
+                      autocorrect: false,
+                      textInputAction: TextInputAction.next,
+                      onSubmitted: (_) => _passwordFocusNode.requestFocus(),
+                      style: GoogleFonts.inter(
+                        color: cs.onSurface,
+                        fontSize: 14.5,
+                      ),
+                      decoration: InputDecoration(
+                        hintText: 'Username',
+                        prefixText: '@ ',
+                        prefixStyle: GoogleFonts.inter(
+                          color: cs.primary,
+                          fontWeight: FontWeight.w700,
+                          fontSize: 14.5,
+                        ),
+                        suffixIcon: _isJoinMode && _checkingUsername
+                            ? const Padding(
+                                padding: EdgeInsets.all(14),
+                                child: SizedBox(
+                                  width: 16,
+                                  height: 16,
+                                  child: CircularProgressIndicator(strokeWidth: 2),
+                                ),
+                              )
+                            : (_isJoinMode && _usernameAvailable != null
+                                ? Icon(
+                                    _usernameAvailable!
+                                        ? Icons.check_circle_rounded
+                                        : Icons.cancel_rounded,
+                                    size: 19,
+                                    color: _usernameAvailable!
+                                        ? cs.primary
+                                        : cs.error,
+                                  )
+                                : null),
+                        filled: true,
+                        fillColor: cs.surfaceContainer,
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(14),
+                          borderSide: BorderSide.none,
+                        ),
+                        enabledBorder: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(14),
+                          borderSide: BorderSide.none,
+                        ),
+                        focusedBorder: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(14),
+                          borderSide: BorderSide(color: cs.primary, width: 1.5),
+                        ),
+                      ),
+                    ),
+
+                    if (_isJoinMode && _usernameHint != null) ...[
+                      const SizedBox(height: 6),
+                      Padding(
+                        padding: const EdgeInsets.only(left: 4),
+                        child: Text(
+                          _usernameHint!,
+                          style: GoogleFonts.inter(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w500,
+                            color: _usernameAvailable == false
+                                ? cs.error
+                                : (_usernameAvailable == true
+                                    ? cs.primary
+                                    : cs.onSurfaceVariant),
+                          ),
+                        ),
+                      ),
+                    ],
+
+                    const SizedBox(height: 10),
+                    TextField(
+                      controller: _passwordController,
+                      focusNode: _passwordFocusNode,
+                      enabled: !_loading,
+                      obscureText: _obscurePassword,
+                      textInputAction: TextInputAction.done,
+                      onSubmitted: (_) => _submit(),
+                      style: GoogleFonts.inter(
+                        color: cs.onSurface,
+                        fontSize: 14.5,
+                      ),
+                      decoration: InputDecoration(
+                        hintText: 'Password',
+                        suffixIcon: IconButton(
+                          tooltip: _obscurePassword
+                              ? 'Show password'
+                              : 'Hide password',
+                          onPressed: () {
+                            setState(() {
+                              _obscurePassword = !_obscurePassword;
+                            });
+                          },
+                          icon: Icon(
+                            _obscurePassword
+                                ? Icons.visibility_outlined
+                                : Icons.visibility_off_outlined,
+                            size: 19,
+                            color: cs.onSurfaceVariant,
+                          ),
+                        ),
+                        filled: true,
+                        fillColor: cs.surfaceContainer,
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(14),
+                          borderSide: BorderSide.none,
+                        ),
+                        enabledBorder: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(14),
+                          borderSide: BorderSide.none,
+                        ),
+                        focusedBorder: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(14),
+                          borderSide: BorderSide(color: cs.primary, width: 1.5),
+                        ),
+                      ),
+                    ),
+
+                    AnimatedSize(
+                      duration: const Duration(milliseconds: 220),
+                      curve: M3Motion.emphasizedDecelerate,
+                      child: _error == null
+                          ? const SizedBox.shrink()
+                          : Padding(
+                              padding: const EdgeInsets.only(top: 12),
+                              child: Text(
+                                _error!,
+                                style: GoogleFonts.inter(
+                                  color: cs.error,
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w500,
+                                ),
+                              ),
+                            ),
+                    ),
+                    const SizedBox(height: 18),
+
+                    FilledButton(
+                      onPressed: _loading ? null : _submit,
+                      style: FilledButton.styleFrom(
+                        backgroundColor: cs.primary,
+                        foregroundColor: cs.onPrimary,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                        padding: const EdgeInsets.symmetric(vertical: 14),
+                      ),
+                      child: _loading
+                          ? M3ExpressiveShapeLoader(
+                              size: 18,
+                              showContainer: false,
+                              color: cs.onPrimary,
+                            )
+                          : Text(
+                              _isJoinMode ? 'Join & Sign in' : 'Sign in',
+                              style: GoogleFonts.inter(
+                                fontSize: 14.5,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ModeTab extends StatelessWidget {
+  const _ModeTab({
+    required this.label,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final String label;
+  final bool selected;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    return GestureDetector(
+      onTap: onTap,
+      behavior: HitTestBehavior.opaque,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 180),
+        curve: Curves.easeOutCubic,
+        padding: const EdgeInsets.symmetric(vertical: 9),
+        decoration: BoxDecoration(
+          color: selected ? cs.surfaceContainerHighest : Colors.transparent,
+          borderRadius: BorderRadius.circular(10),
+        ),
+        child: Center(
+          child: Text(
+            label,
+            style: GoogleFonts.inter(
+              fontSize: 13.5,
+              fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+              color: selected ? cs.onSurface : cs.onSurfaceVariant,
+            ),
           ),
         ),
       ),

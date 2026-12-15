@@ -325,7 +325,7 @@ class _HabitDetailScreenState extends State<HabitDetailScreen> {
               _buildHeader(themeColor),
               Expanded(
                 child: _loading
-                    ? const Center(child: M3ExpressiveShapeLoader(size: 48))
+                    ? const Center(child: M3ExpressiveShapeLoader(size: 64))
                     : ListView(
                         physics: const BouncingScrollPhysics(),
                         padding: const EdgeInsets.fromLTRB(20, 8, 20, 40),

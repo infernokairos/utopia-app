@@ -84,7 +84,7 @@ class _TrashScreenState extends State<TrashScreen> {
           }
           if (snapshot.connectionState == ConnectionState.waiting) {
             return Center(
-              child: M3ExpressiveShapeLoader(size: 48, color: U.primary),
+              child: M3ExpressiveShapeLoader(size: 64, color: U.primary),
             );
           }
           final docs = (snapshot.data?.docs ?? [])

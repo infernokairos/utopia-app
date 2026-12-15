@@ -305,7 +305,7 @@ class _ClassSettingsScreenState extends State<ClassSettingsScreen> {
             border: Border.all(color: U.border.withValues(alpha: 0.5)),
           ),
           child: _loadingMembers
-              ? const Padding(padding: EdgeInsets.all(24), child: Center(child: M3ExpressiveShapeLoader(size: 36)))
+              ? const Padding(padding: EdgeInsets.all(24), child: Center(child: M3ExpressiveShapeLoader(size: 48)))
               : Column(
                   children: [
                     ..._members.map((w) {

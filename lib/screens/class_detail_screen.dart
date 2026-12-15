@@ -966,7 +966,7 @@ class _ClassDetailScreenState extends State<ClassDetailScreen> {
             children: [
               Expanded(
                 child: _loading
-                ? const Center(child: M3ExpressiveShapeLoader(size: 48))
+                ? const Center(child: M3ExpressiveShapeLoader(size: 64))
                 : _items.isEmpty
                 ? Center(
                     child: Text(

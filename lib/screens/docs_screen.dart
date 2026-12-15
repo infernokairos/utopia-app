@@ -543,7 +543,7 @@ class _DocsScreenState extends State<DocsScreen> {
               // Doc list
               Expanded(
                 child: !_isReady
-                    ? const Center(child: M3ExpressiveShapeLoader(size: 48))
+                    ? const Center(child: M3ExpressiveShapeLoader(size: 64))
                     : _universityId.isEmpty
                         ? _EmptyState(message: 'No university found.\nPlease set up your profile.')
                         : StreamBuilder<List<UniversityDoc>>(
@@ -551,7 +551,7 @@ class _DocsScreenState extends State<DocsScreen> {
                             builder: (context, snapshot) {
                               if (snapshot.connectionState == ConnectionState.waiting) {
                                 return const Center(
-                                  child: M3ExpressiveShapeLoader(size: 48),
+                                  child: M3ExpressiveShapeLoader(size: 64),
                                 );
                               }
                               final docs = snapshot.data ?? [];

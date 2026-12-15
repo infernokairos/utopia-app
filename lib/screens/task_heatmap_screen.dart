@@ -103,7 +103,7 @@ class _TaskHeatmapScreenState extends State<TaskHeatmapScreen> {
       child: Scaffold(
         backgroundColor: U.bg,
         body: _loading
-            ? const Center(child: M3ExpressiveShapeLoader(size: 48))
+            ? const Center(child: M3ExpressiveShapeLoader(size: 64))
             : SafeArea(
                 child: ListView(
                   physics: const BouncingScrollPhysics(),

@@ -1274,11 +1274,12 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.text('File ID: fileCopyId998877'), findsOneWidget);
-      await tester.tap(find.text('Copy ID'));
+      expect(find.text('File ID: fileCopyId998877'), findsNothing);
+      await tester.tap(find.byIcon(Icons.more_vert_rounded));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Copy File ID'));
       await tester.pump();
       expect(clipboardText, 'fileCopyId998877');
-      expect(find.text('Copied'), findsOneWidget);
 
       // Pump past the 2-second copied timer before disposing widget
       await tester.pump(const Duration(seconds: 3));
@@ -1474,8 +1475,7 @@ void main() {
       expect(find.text('Semester 4 Courses'), findsOneWidget);
       expect(find.text('View Fullscreen'), findsOneWidget);
       expect(find.text('scaled_1000282461.jpg'), findsOneWidget);
-      expect(find.text('File ID: pcDetailRes123'), findsOneWidget);
-      expect(find.text('Copy ID'), findsOneWidget);
+      expect(find.text('File ID: pcDetailRes123'), findsNothing);
       expect(find.text('#academics'), findsOneWidget);
       expect(find.byType(ZoomableImageView), findsOneWidget);
       expect(tester.takeException(), isNull);

@@ -10,6 +10,7 @@ import 'package:flutter_markdown/flutter_markdown.dart';
 import 'package:google_fonts/google_fonts.dart';
 
 import '../services/ai_service.dart';
+import '../services/attendance_cache_service.dart';
 import '../services/attendance_service.dart';
 import '../services/cache_service.dart';
 import '../services/supabase_global_service.dart';
@@ -178,10 +179,16 @@ class _IAAScreenState extends State<IAAScreen> {
         return null;
       }
 
-      final attendance = await AttendanceService.fetchAttendance(
-        credentials['rollNumber'] ?? '',
-        credentials['password'] ?? '',
-      );
+      final roll = credentials['rollNumber'] ?? '';
+      final cached = await AttendanceCacheService.load(roll);
+      final Map<String, dynamic> attendance = cached != null
+          ? cached.data
+          : await AttendanceService.fetchAttendance(
+              roll,
+              credentials['password'] ?? '',
+              college: credentials['college'] ?? 'aus',
+              mode: AttendanceRangeMode.tillNow,
+            );
       final subjects = (attendance['subjects'] as List<dynamic>? ?? const [])
           .whereType<Map>()
           .map((item) => Map<String, dynamic>.from(item))
@@ -573,8 +580,8 @@ class _IAAScreenState extends State<IAAScreen> {
             mainAxisSize: MainAxisSize.min,
             children: [
               Container(
-                width: 56,
-                height: 56,
+                width: 70,
+                height: 70,
                 decoration: BoxDecoration(
                   shape: BoxShape.circle,
                   gradient: LinearGradient(
@@ -588,7 +595,7 @@ class _IAAScreenState extends State<IAAScreen> {
                 ),
                 child: Center(
                   child: const M3ExpressiveShapeLoader(
-                    size: 24,
+                    size: 42,
                     showContainer: false,
                   ),
                 ),

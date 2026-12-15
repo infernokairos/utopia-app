@@ -261,7 +261,7 @@ class _LibraryHomeScreenState extends State<LibraryHomeScreen> {
             const SizedBox(height: 16),
             Expanded(
               child: _isLoading && _classes.isEmpty
-                  ? const Center(child: M3ExpressiveShapeLoader(size: 48))
+                  ? const Center(child: M3ExpressiveShapeLoader(size: 64))
                   : RefreshIndicator(
                       color: U.primary,
                       backgroundColor: U.surface,
@@ -875,7 +875,7 @@ class _LibraryHomeScreenState extends State<LibraryHomeScreen> {
                     child: isCreating
                         ? Center(
                             child: M3ExpressiveShapeLoader(
-                              size: 28,
+                              size: 34,
                               showContainer: false,
                               color: U.primary,
                             ),
@@ -1018,7 +1018,7 @@ class _LibraryHomeScreenState extends State<LibraryHomeScreen> {
                     child: isJoining
                         ? Center(
                             child: M3ExpressiveShapeLoader(
-                              size: 28,
+                              size: 34,
                               showContainer: false,
                               color: U.primary,
                             ),

@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:connectivity_plus/connectivity_plus.dart';
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_animate/flutter_animate.dart';
@@ -15,6 +16,7 @@ import '../services/moderation_service.dart';
 import '../theme/m3_expressive_theme.dart';
 import '../widgets/academics_widgets.dart';
 import '../widgets/app_motion.dart';
+import '../widgets/google_icon_picker.dart';
 import '../widgets/m3_expressive_shape_loader.dart';
 import '../widgets/utopia_snackbar.dart';
 import 'academic_resource_detail_screen.dart';
@@ -41,6 +43,7 @@ class AcademicsScreen extends StatefulWidget {
   final String? initialBranchOverride;
   final int? initialSemesterOverride;
   final String? initialTagOverride;
+  final void Function(bool Function()? handler)? onRegisterBackHandler;
 
   const AcademicsScreen({
     super.key,
@@ -51,6 +54,7 @@ class AcademicsScreen extends StatefulWidget {
     this.initialBranchOverride,
     this.initialSemesterOverride,
     this.initialTagOverride,
+    this.onRegisterBackHandler,
   });
 
   @override
@@ -122,6 +126,7 @@ class _AcademicsScreenState extends State<AcademicsScreen> {
   @override
   void initState() {
     super.initState();
+    widget.onRegisterBackHandler?.call(_handleBackNavigation);
     final initialRawUni = (widget.universityId?.trim().isNotEmpty ?? false)
         ? widget.universityId
         : U.cachedUniversityId;
@@ -188,8 +193,17 @@ class _AcademicsScreenState extends State<AcademicsScreen> {
     }
   }
 
+  bool _handleBackNavigation() {
+    if (_selectedSubjectFilter != null) {
+      setState(() => _selectedSubjectFilter = null);
+      return true;
+    }
+    return false;
+  }
+
   @override
   void dispose() {
+    widget.onRegisterBackHandler?.call(null);
     U.universityNotifier.removeListener(_onUniversityChanged);
     _connSub?.cancel();
     _resourceSub?.cancel();
@@ -307,6 +321,114 @@ class _AcademicsScreenState extends State<AcademicsScreen> {
       backgroundColor: Colors.transparent,
       builder: (_) => AcademicShareSheet(resource: item),
     );
+  }
+
+  Future<void> _changeResourceIcon(AcademicResource item) async {
+    final iconKey = GoogleIconService.resourceKey(item.id);
+    final currentIconId =
+        GoogleIconService.instance.customIconsNotifier.value[iconKey] ??
+            item.customIconId;
+    final picked = await showGoogleIconPicker(
+      context,
+      itemKey: iconKey,
+      itemLabel: item.title,
+      initialIconId: currentIconId,
+      persistSelection: true,
+    );
+    if (picked == null || !mounted) return;
+
+    final nextIconId = picked.trim().isEmpty ? null : picked.trim();
+    String? uid;
+    if (widget.initialResourcesOverride == null) {
+      try {
+        uid = FirebaseAuth.instance.currentUser?.uid;
+      } catch (_) {}
+    }
+
+    if (!_isOfflineMode && uid != null && uid == item.uploaderUid) {
+      try {
+        await AcademicsService.instance.updateResourceCustomIcon(
+          item.id,
+          nextIconId,
+        );
+      } catch (e) {
+        if (mounted) {
+          showUtopiaSnackBar(
+            context,
+            message: 'Saved locally (cloud sync failed: $e)',
+            tone: UtopiaSnackBarTone.info,
+          );
+        }
+        return;
+      }
+    }
+
+    if (mounted) {
+      showUtopiaSnackBar(
+        context,
+        message: nextIconId == null
+            ? 'Icon reset to default'
+            : 'Resource icon updated',
+        tone: UtopiaSnackBarTone.success,
+      );
+    }
+  }
+
+  Future<void> _openResourceLongPressMenu(AcademicResource item) async {
+    HapticFeedback.selectionClick();
+    final cs = Theme.of(context).colorScheme;
+    final action = await showModalBottomSheet<String>(
+      context: context,
+      useSafeArea: true,
+      showDragHandle: true,
+      backgroundColor: cs.surfaceContainerLow,
+      builder: (sheetCtx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+              child: Text(
+                item.title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: GoogleFonts.inter(
+                  fontSize: 15,
+                  fontWeight: FontWeight.w700,
+                  color: cs.onSurface,
+                ),
+              ),
+            ),
+            ListTile(
+              leading: Icon(Icons.palette_outlined, color: cs.onSurface),
+              title: Text(
+                'Change icon',
+                style: GoogleFonts.inter(fontWeight: FontWeight.w600),
+              ),
+              onTap: () => Navigator.pop(sheetCtx, 'icon'),
+            ),
+            if (!_isOfflineMode)
+              ListTile(
+                leading: Icon(Icons.share_outlined, color: cs.onSurface),
+                title: Text(
+                  'Share',
+                  style: GoogleFonts.inter(fontWeight: FontWeight.w600),
+                ),
+                onTap: () => Navigator.pop(sheetCtx, 'share'),
+              ),
+            const SizedBox(height: 8),
+          ],
+        ),
+      ),
+    );
+
+    if (!mounted || action == null) return;
+    if (action == 'icon') {
+      await _changeResourceIcon(item);
+    } else if (action == 'share') {
+      await _openShareSheetFor(item);
+    }
   }
 
   Future<void> _openDetail(AcademicResource item) async {
@@ -917,16 +1039,7 @@ class _AcademicsScreenState extends State<AcademicsScreen> {
         courses.length >= 2;
     final downloadedCount = _downloadedResources.length;
 
-    return PopScope(
-      // Allow pop only when no subject drill-in is active.
-      // When a subject is active, intercept Back and clear the filter instead.
-      canPop: _selectedSubjectFilter == null,
-      onPopInvokedWithResult: (didPop, _) {
-        if (!didPop && _selectedSubjectFilter != null) {
-          setState(() => _selectedSubjectFilter = null);
-        }
-      },
-      child: Scaffold(
+    final scaffold = Scaffold(
       backgroundColor: cs.surfaceContainerLowest,
       // Upload option AUTO-HIDDEN on offline mode
       floatingActionButton: _isOfflineMode
@@ -984,9 +1097,7 @@ class _AcademicsScreenState extends State<AcademicsScreen> {
                 showBranchBadge:
                     _selectedBranch == AcademicResource.allBranchesValue,
                 onTap: () => _openDetail(item),
-                onLongPress: _isOfflineMode
-                    ? null
-                    : () => _openShareSheetFor(item),
+                onLongPress: () => _openResourceLongPressMenu(item),
               ).animate().fadeIn(
                     duration: 200.ms,
                     delay: (index.clamp(0, 6) * 24).ms,
@@ -1134,7 +1245,8 @@ class _AcademicsScreenState extends State<AcademicsScreen> {
                       child: Row(
                         crossAxisAlignment: CrossAxisAlignment.center,
                         children: [
-                          if (Navigator.canPop(context)) ...[
+                          if (Navigator.canPop(context) ||
+                              _selectedSubjectFilter != null) ...[
                             IconButton(
                               onPressed: () {
                                 if (_selectedSubjectFilter != null) {
@@ -1570,7 +1682,7 @@ class _AcademicsScreenState extends State<AcademicsScreen> {
                                       ),
                                       if (_idLookupInProgress)
                                         const M3ExpressiveShapeLoader(
-                                          size: 18,
+                                          size: 20,
                                           showContainer: false,
                                         )
                                       else
@@ -1595,7 +1707,7 @@ class _AcademicsScreenState extends State<AcademicsScreen> {
                       hasScrollBody: false,
                       child: Center(
                         child: M3ExpressiveShapeLoader(
-                          size: 52,
+                          size: 64,
                           label: 'Loading resources...',
                         ),
                       ),
@@ -1772,7 +1884,18 @@ class _AcademicsScreenState extends State<AcademicsScreen> {
       },
     ),
   ),
-      ),
+    );
+    if (widget.onRegisterBackHandler != null) {
+      return scaffold;
+    }
+    return PopScope(
+      canPop: _selectedSubjectFilter == null,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && _selectedSubjectFilter != null) {
+          setState(() => _selectedSubjectFilter = null);
+        }
+      },
+      child: scaffold,
     );
   }
 }

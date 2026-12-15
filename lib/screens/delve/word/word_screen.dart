@@ -404,7 +404,7 @@ class _InSessionStateState extends State<_InSessionState> {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         sessionProvider.completeCurrentCard(ActiveCardResult.passed);
       });
-      return const Center(child: M3ExpressiveShapeLoader(size: 48));
+      return const Center(child: M3ExpressiveShapeLoader(size: 64));
     }
 
     if (_showIntro) {

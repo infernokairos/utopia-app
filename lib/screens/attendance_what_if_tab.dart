@@ -2,13 +2,12 @@
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter_animate/flutter_animate.dart';
 import 'package:google_fonts/google_fonts.dart';
 
 import '../main.dart';
 
-/// What-If attendance simulator supporting both Minimal and Classic UI styling.
-/// Real-time bidirectional projections keeping all features identical.
+/// Interceptor-styled Material 3 What-If attendance simulator.
+/// Designed for minimal copy, fast real-time interaction, and direct custom numbers.
 class AttendanceWhatIfTab extends StatefulWidget {
   const AttendanceWhatIfTab({
     super.key,
@@ -32,12 +31,10 @@ class AttendanceWhatIfTab extends StatefulWidget {
 }
 
 class _AttendanceWhatIfTabState extends State<AttendanceWhatIfTab> {
-  String _selectedScope = '__overall__';
-
-  int _bunkCount = 0;
-  int _attendCount = 0;
-
-  static const int _maxSliderVal = 30;
+  static const String _overallScope = '__overall__';
+  static const String _customScope = '__custom__';
+  static const int _baseSliderMax = 30;
+  static const int _maxInputVal = 9999;
   static const int _fallbackHeld = 40;
   static const int _fallbackAttended = 32;
 
@@ -45,16 +42,109 @@ class _AttendanceWhatIfTabState extends State<AttendanceWhatIfTab> {
   static const Color _amber = Color(0xFFF59E0B);
   static const Color _coralRed = Color(0xFFEF4444);
 
+  String _selectedScope = _overallScope;
+  int _bunkCount = 0;
+  int _attendCount = 0;
+  int? _customTargetPct;
+  late int _customAttended;
+  late int _customHeld;
+
+  late final TextEditingController _bunkController;
+  late final TextEditingController _attendController;
+  late final TextEditingController _customAttendedController;
+  late final TextEditingController _customHeldController;
+
+  late final FocusNode _bunkFocus;
+  late final FocusNode _attendFocus;
+  late final FocusNode _customAttendedFocus;
+  late final FocusNode _customHeldFocus;
+
+  @override
+  void initState() {
+    super.initState();
+    _customAttended =
+        (widget.attendanceData?['totalAttended'] as num?)?.toInt() ??
+            _fallbackAttended;
+    _customHeld =
+        (widget.attendanceData?['totalClasses'] as num?)?.toInt() ??
+            _fallbackHeld;
+    if (_customHeld <= 0) {
+      _customHeld = _fallbackHeld;
+      _customAttended = _fallbackAttended;
+    }
+
+    _bunkController = TextEditingController(text: '0');
+    _attendController = TextEditingController(text: '0');
+    _customAttendedController = TextEditingController(text: '$_customAttended');
+    _customHeldController = TextEditingController(text: '$_customHeld');
+
+    _bunkFocus = FocusNode();
+    _attendFocus = FocusNode();
+    _customAttendedFocus = FocusNode();
+    _customHeldFocus = FocusNode();
+
+    _bindNumericFocus(_bunkFocus, _bunkController, () => '$_bunkCount');
+    _bindNumericFocus(_attendFocus, _attendController, () => '$_attendCount');
+    _bindNumericFocus(
+      _customAttendedFocus,
+      _customAttendedController,
+      () => '$_customAttended',
+    );
+    _bindNumericFocus(
+      _customHeldFocus,
+      _customHeldController,
+      () => '$_customHeld',
+    );
+  }
+
+  void _bindNumericFocus(
+    FocusNode node,
+    TextEditingController controller,
+    String Function() fallbackText,
+  ) {
+    node.addListener(() {
+      if (node.hasFocus) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted || !node.hasFocus) return;
+          controller.selection = TextSelection(
+            baseOffset: 0,
+            extentOffset: controller.text.length,
+          );
+        });
+      } else {
+        final normalized = fallbackText();
+        if (controller.text != normalized) {
+          controller.text = normalized;
+        }
+        if (mounted) setState(() {});
+      }
+    });
+  }
+
   @override
   void didUpdateWidget(covariant AttendanceWhatIfTab oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.attendanceData != widget.attendanceData) {
       final subjects = _getSubjectList();
-      if (_selectedScope != '__overall__' &&
+      if (_selectedScope != _overallScope &&
+          _selectedScope != _customScope &&
           !subjects.any((s) => s['subject'] == _selectedScope)) {
-        setState(() => _selectedScope = '__overall__');
+        setState(() => _selectedScope = _overallScope);
       }
     }
+  }
+
+  @override
+  void dispose() {
+    _bunkController.dispose();
+    _attendController.dispose();
+    _customAttendedController.dispose();
+    _customHeldController.dispose();
+    _bunkFocus.dispose();
+    _attendFocus.dispose();
+    _customAttendedFocus.dispose();
+    _customHeldFocus.dispose();
+    super.dispose();
   }
 
   List<Map<String, dynamic>> _getSubjectList() {
@@ -66,21 +156,64 @@ class _AttendanceWhatIfTabState extends State<AttendanceWhatIfTab> {
 
   void _haptic() => HapticFeedback.selectionClick();
 
-  void _reset() {
+  void _setControllerText(TextEditingController controller, int value) {
+    final next = '$value';
+    if (controller.text != next) {
+      controller.value = TextEditingValue(
+        text: next,
+        selection: TextSelection.collapsed(offset: next.length),
+      );
+    }
+  }
+
+  void _setBunkCount(int value, {bool syncController = true}) {
+    final clamped = value.clamp(0, _maxInputVal);
+    if (syncController) _setControllerText(_bunkController, clamped);
+    if (_bunkCount != clamped) {
+      setState(() => _bunkCount = clamped);
+    }
+  }
+
+  void _setAttendCount(int value, {bool syncController = true}) {
+    final clamped = value.clamp(0, _maxInputVal);
+    if (syncController) _setControllerText(_attendController, clamped);
+    if (_attendCount != clamped) {
+      setState(() => _attendCount = clamped);
+    }
+  }
+
+  void _resetAll() {
     _haptic();
+    FocusScope.of(context).unfocus();
     setState(() {
       _bunkCount = 0;
       _attendCount = 0;
+      _customTargetPct = null;
     });
+    _setControllerText(_bunkController, 0);
+    _setControllerText(_attendController, 0);
   }
 
-  Color _statusColor(double pct) {
+  void _enterCustomScope({int? seedAttended, int? seedHeld}) {
+    _haptic();
+    setState(() {
+      _selectedScope = _customScope;
+      if (seedAttended != null) _customAttended = math.max(0, seedAttended);
+      if (seedHeld != null) _customHeld = math.max(0, seedHeld);
+    });
+    _setControllerText(_customAttendedController, _customAttended);
+    _setControllerText(_customHeldController, _customHeld);
+  }
+
+  bool get _isClassic => widget.isClassicUi;
+
+  Color _statusColor(double pct, double targetPct) {
     if (widget.isColoredMode) {
-      if (pct < 65) return _coralRed;
-      if (pct < widget.targetPercentage) return _amber;
+      if (pct < math.min(65.0, targetPct - 10)) return _coralRed;
+      if (pct < targetPct) return _amber;
       return _emerald;
     }
-    return pct >= widget.targetPercentage ? U.primary : _coralRed;
+    return pct >= targetPct ? U.primary : _coralRed;
   }
 
   int _calcClassesToRecover(int attended, int held, double targetPct) {
@@ -99,9 +232,6 @@ class _AttendanceWhatIfTabState extends State<AttendanceWhatIfTab> {
     final safe = ((attended * 100.0 - targetPct * held) / targetPct).floor();
     return math.max(0, safe);
   }
-
-  bool get _isClassic => widget.isClassicUi;
-  bool get _isDark => appThemeNotifier.value.isDark;
 
   TextStyle _uiFont({
     double? fontSize,
@@ -128,47 +258,33 @@ class _AttendanceWhatIfTabState extends State<AttendanceWhatIfTab> {
     );
   }
 
-  BoxDecoration _cardDecoration(
-    ColorScheme cs, {
-    double radius = 20,
-    Color? borderColor,
-    double borderWidth = 0.8,
-    List<BoxShadow>? boxShadow,
-  }) {
-    if (!_isClassic) {
-      return BoxDecoration(
-        color: cs.surfaceContainer,
-        borderRadius: BorderRadius.circular(radius),
-      );
-    }
-    return BoxDecoration(
-      color: U.card,
-      borderRadius: BorderRadius.circular(radius),
-      border: Border.all(
-        color: borderColor ?? U.border.withValues(alpha: 0.7),
-        width: borderWidth,
-      ),
-      boxShadow: boxShadow,
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     final subjects = _getSubjectList();
-    final double targetPct = widget.targetPercentage.toDouble();
+    final double targetPct = (_customTargetPct ?? widget.targetPercentage)
+        .toDouble()
+        .clamp(1.0, 99.0);
+
+    final int realOverallHeld =
+        (widget.attendanceData?['totalClasses'] as num?)?.toInt() ?? 0;
+    final int realOverallAttended =
+        (widget.attendanceData?['totalAttended'] as num?)?.toInt() ?? 0;
 
     int currentHeld = 0;
     int currentAttended = 0;
-    String scopeTitle = _isClassic ? 'Overall Attendance' : 'Overall';
+    String scopeTitle = 'Overall';
 
-    if (widget.attendanceData != null && widget.attendanceData!.isNotEmpty) {
-      if (_selectedScope == '__overall__') {
-        currentHeld =
-            (widget.attendanceData!['totalClasses'] as num?)?.toInt() ?? 0;
-        currentAttended =
-            (widget.attendanceData!['totalAttended'] as num?)?.toInt() ?? 0;
-        scopeTitle = _isClassic ? 'Overall Attendance' : 'Overall';
+    if (_selectedScope == _customScope) {
+      currentHeld = _customHeld;
+      currentAttended = _customAttended;
+      scopeTitle = 'Custom';
+    } else if (widget.attendanceData != null &&
+        widget.attendanceData!.isNotEmpty) {
+      if (_selectedScope == _overallScope) {
+        currentHeld = realOverallHeld;
+        currentAttended = realOverallAttended;
+        scopeTitle = 'Overall';
       } else {
         final match = subjects.firstWhere(
           (s) => s['subject'] == _selectedScope,
@@ -181,126 +297,272 @@ class _AttendanceWhatIfTabState extends State<AttendanceWhatIfTab> {
     } else {
       currentHeld = _fallbackHeld;
       currentAttended = _fallbackAttended;
-      scopeTitle = _isClassic ? 'Manual Simulator' : 'Simulator';
+      scopeTitle = 'Sample';
     }
 
-    final double currentPct =
-        currentHeld > 0 ? ((currentAttended / currentHeld) * 100.0) : 0.0;
+    final bool invalidBaseline =
+        currentHeld <= 0 || currentAttended > currentHeld;
+    final int mathHeld = math.max(0, currentHeld);
+    final int mathAttended = currentAttended.clamp(0, mathHeld);
 
-    final int projectedHeld = currentHeld + _bunkCount + _attendCount;
-    final int projectedAttended = currentAttended + _attendCount;
-    final double projectedPct = projectedHeld > 0
-        ? ((projectedAttended / projectedHeld) * 100.0)
-        : 0.0;
+    final double currentPct =
+        mathHeld > 0 ? (mathAttended / mathHeld) * 100.0 : 0.0;
+
+    final int projectedHeld = mathHeld + _bunkCount + _attendCount;
+    final int projectedAttended = mathAttended + _attendCount;
+    final double projectedPct =
+        projectedHeld > 0 ? (projectedAttended / projectedHeld) * 100.0 : 0.0;
 
     final double deltaPct = projectedPct - currentPct;
     final bool isModified = _bunkCount > 0 || _attendCount > 0;
-    final Color projectedColor = _statusColor(projectedPct);
-    final bool isSafe = projectedPct >= targetPct;
+    final Color projectedColor = _statusColor(projectedPct, targetPct);
+    final bool isSafe = !invalidBaseline && projectedPct >= targetPct;
 
     final int baselineSafeBunks =
-        _calcSafeBunks(currentAttended, currentHeld, targetPct);
-    final int baselineRecoveryNeeded =
-        _calcClassesToRecover(currentAttended, currentHeld, targetPct);
+        invalidBaseline ? 0 : _calcSafeBunks(mathAttended, mathHeld, targetPct);
+    final int baselineRecoveryNeeded = invalidBaseline
+        ? 0
+        : _calcClassesToRecover(mathAttended, mathHeld, targetPct);
 
-    final int projectedSafeBunks =
-        _calcSafeBunks(projectedAttended, projectedHeld, targetPct);
-    final int projectedRecoveryNeeded =
-        _calcClassesToRecover(projectedAttended, projectedHeld, targetPct);
+    final int projectedSafeBunks = invalidBaseline
+        ? 0
+        : _calcSafeBunks(projectedAttended, projectedHeld, targetPct);
+    final int projectedRecoveryNeeded = invalidBaseline
+        ? 0
+        : _calcClassesToRecover(projectedAttended, projectedHeld, targetPct);
 
-    final int heldAfterBunkOnly = currentHeld + _bunkCount;
-    final int recoveryNeededForBunkOnly =
-        _calcClassesToRecover(currentAttended, heldAfterBunkOnly, targetPct);
-    final int safeBunksLeftAfterBunkOnly =
-        _calcSafeBunks(currentAttended, heldAfterBunkOnly, targetPct);
+    final int heldAfterBunkOnly = mathHeld + _bunkCount;
+    final int recoveryForBunkOnly = invalidBaseline
+        ? 0
+        : _calcClassesToRecover(mathAttended, heldAfterBunkOnly, targetPct);
+    final int safeLeftAfterBunkOnly = invalidBaseline
+        ? 0
+        : _calcSafeBunks(mathAttended, heldAfterBunkOnly, targetPct);
 
-    final int heldAfterAttendOnly = currentHeld + _attendCount;
-    final int attendedAfterAttendOnly = currentAttended + _attendCount;
-    final int safeBunksAfterAttendOnly = _calcSafeBunks(
-      attendedAfterAttendOnly,
-      heldAfterAttendOnly,
-      targetPct,
-    );
-    final int recoveryNeededAfterAttendOnly = _calcClassesToRecover(
-      attendedAfterAttendOnly,
-      heldAfterAttendOnly,
-      targetPct,
-    );
+    final int heldAfterAttendOnly = mathHeld + _attendCount;
+    final int attendedAfterAttendOnly = mathAttended + _attendCount;
+    final int safeAfterAttendOnly = invalidBaseline
+        ? 0
+        : _calcSafeBunks(
+            attendedAfterAttendOnly,
+            heldAfterAttendOnly,
+            targetPct,
+          );
+    final int recoveryAfterAttendOnly = invalidBaseline
+        ? 0
+        : _calcClassesToRecover(
+            attendedAfterAttendOnly,
+            heldAfterAttendOnly,
+            targetPct,
+          );
     final int extraSafeBunksEarned =
-        math.max(0, safeBunksAfterAttendOnly - baselineSafeBunks);
+        math.max(0, safeAfterAttendOnly - baselineSafeBunks);
 
-    return RefreshIndicator(
-      color: _isClassic ? U.primary : cs.primary,
-      backgroundColor: _isClassic ? U.card : cs.surfaceContainer,
-      onRefresh: () async => widget.onRefresh?.call(),
-      child: ListView(
-        physics: const AlwaysScrollableScrollPhysics(
-          parent: BouncingScrollPhysics(),
+    final String bunkHint = invalidBaseline
+        ? 'Check custom numbers'
+        : (recoveryForBunkOnly > 0
+            ? 'Recover +$recoveryForBunkOnly to hit ${targetPct.toInt()}%'
+            : '$safeLeftAfterBunkOnly safe ${safeLeftAfterBunkOnly == 1 ? "bunk" : "bunks"} left');
+
+    final String attendHint = invalidBaseline
+        ? 'Check custom numbers'
+        : (baselineRecoveryNeeded > 0
+            ? (recoveryAfterAttendOnly > 0
+                ? 'Need $recoveryAfterAttendOnly more for ${targetPct.toInt()}%'
+                : 'Hits ${targetPct.toInt()}% ($safeAfterAttendOnly safe)')
+            : (_attendCount > 0
+                ? '+$extraSafeBunksEarned safe ($safeAfterAttendOnly total)'
+                : 'Builds safe cushion'));
+
+    final cardBg = _isClassic ? U.card : cs.surfaceContainer;
+    final cardBorder = _isClassic
+        ? Border.all(color: U.border.withValues(alpha: 0.6), width: 0.8)
+        : null;
+    final textPrimary = _isClassic ? U.text : cs.onSurface;
+    final textSub = _isClassic ? U.sub : cs.onSurfaceVariant;
+    final accent = _isClassic ? U.primary : cs.primary;
+    final dividerColor = _isClassic
+        ? U.outlineVariant.withValues(alpha: 0.25)
+        : cs.outlineVariant.withValues(alpha: 0.35);
+
+    return GestureDetector(
+      behavior: HitTestBehavior.translucent,
+      onTap: () => FocusScope.of(context).unfocus(),
+      child: RefreshIndicator(
+        color: accent,
+        backgroundColor: cardBg,
+        onRefresh: () async => widget.onRefresh?.call(),
+        child: ListView(
+          physics: const AlwaysScrollableScrollPhysics(
+            parent: BouncingScrollPhysics(),
+          ),
+          keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+          padding: EdgeInsets.fromLTRB(20, 10, 20, _isClassic ? 112 : 32),
+          children: [
+            // ── 1. Compact Scope & Target Row ──
+            _buildTopBar(
+              cs: cs,
+              subjects: subjects,
+              scopeTitle: scopeTitle,
+              currentPct: currentPct,
+              targetPct: targetPct,
+              isModified: isModified || _customTargetPct != null,
+              realHeld: currentHeld,
+              realAttended: currentAttended,
+              cardBg: cardBg,
+              cardBorder: cardBorder,
+              textPrimary: textPrimary,
+              textSub: textSub,
+              accent: accent,
+            ),
+            const SizedBox(height: 14),
+
+            // ── 2. Clean Projection Card ──
+            _buildHeroCard(
+              cs: cs,
+              cardBg: cardBg,
+              cardBorder: cardBorder,
+              dividerColor: dividerColor,
+              textPrimary: textPrimary,
+              textSub: textSub,
+              accent: accent,
+              projectedPct: projectedPct,
+              deltaPct: deltaPct,
+              projectedHeld: projectedHeld,
+              projectedAttended: projectedAttended,
+              currentHeld: currentHeld,
+              currentAttended: currentAttended,
+              realOverallHeld: realOverallHeld,
+              realOverallAttended: realOverallAttended,
+              projectedColor: projectedColor,
+              isSafe: isSafe,
+              invalidBaseline: invalidBaseline,
+              targetPct: targetPct,
+              isModified: isModified,
+              projectedSafeBunks: projectedSafeBunks,
+              projectedRecoveryNeeded: projectedRecoveryNeeded,
+            ),
+            const SizedBox(height: 14),
+
+            // ── 3. Unified Bunk / Attend Controls with Direct Number Input ──
+            Container(
+              padding: const EdgeInsets.all(18),
+              decoration: BoxDecoration(
+                color: cardBg,
+                borderRadius: BorderRadius.circular(20),
+                border: cardBorder,
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  _buildControlSection(
+                    cs: cs,
+                    label: 'Bunk',
+                    hint: bunkHint,
+                    hintColor: invalidBaseline
+                        ? _amber
+                        : (recoveryForBunkOnly > 0 ? _coralRed : _emerald),
+                    accentColor: _coralRed,
+                    count: _bunkCount,
+                    controller: _bunkController,
+                    focusNode: _bunkFocus,
+                    textPrimary: textPrimary,
+                    textSub: textSub,
+                    onChanged: (v) => _setBunkCount(v, syncController: true),
+                    onTyped: (v) => _setBunkCount(v, syncController: false),
+                    onClear: () {
+                      _haptic();
+                      _setBunkCount(0);
+                    },
+                    quickActions: [
+                      for (final step in const [1, 2, 5])
+                        _QuickChipSpec(
+                          label: '+$step',
+                          onTap: () {
+                            _haptic();
+                            _setBunkCount(_bunkCount + step);
+                          },
+                        ),
+                      if (baselineSafeBunks > 0)
+                        _QuickChipSpec(
+                          label: 'Safe ($baselineSafeBunks)',
+                          accentColor: _emerald,
+                          isSelected: _bunkCount == baselineSafeBunks,
+                          onTap: () {
+                            _haptic();
+                            _setBunkCount(baselineSafeBunks);
+                          },
+                        ),
+                    ],
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 14),
+                    child: Divider(
+                      height: 1,
+                      thickness: 0.6,
+                      color: dividerColor,
+                    ),
+                  ),
+                  _buildControlSection(
+                    cs: cs,
+                    label: 'Attend',
+                    hint: attendHint,
+                    hintColor: invalidBaseline
+                        ? _amber
+                        : (recoveryAfterAttendOnly > 0 ? _amber : _emerald),
+                    accentColor: _emerald,
+                    count: _attendCount,
+                    controller: _attendController,
+                    focusNode: _attendFocus,
+                    textPrimary: textPrimary,
+                    textSub: textSub,
+                    onChanged: (v) => _setAttendCount(v, syncController: true),
+                    onTyped: (v) => _setAttendCount(v, syncController: false),
+                    onClear: () {
+                      _haptic();
+                      _setAttendCount(0);
+                    },
+                    quickActions: [
+                      for (final step in const [1, 3, 5, 10])
+                        _QuickChipSpec(
+                          label: '+$step',
+                          onTap: () {
+                            _haptic();
+                            _setAttendCount(_attendCount + step);
+                          },
+                        ),
+                      if (baselineRecoveryNeeded > 0)
+                        _QuickChipSpec(
+                          label: 'Hit ${targetPct.toInt()}% ($baselineRecoveryNeeded)',
+                          accentColor: accent,
+                          isSelected: _attendCount == baselineRecoveryNeeded,
+                          onTap: () {
+                            _haptic();
+                            _setAttendCount(baselineRecoveryNeeded);
+                          },
+                        ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+
+            // ── 4. Quick Presets Strip ──
+            if (!invalidBaseline && mathHeld > 0) ...[
+              const SizedBox(height: 14),
+              _buildQuickScenarios(
+                cs: cs,
+                cardBg: cardBg,
+                cardBorder: cardBorder,
+                textPrimary: textPrimary,
+                textSub: textSub,
+                currentHeld: mathHeld,
+                currentAttended: mathAttended,
+                targetPct: targetPct,
+              ),
+            ],
+          ],
         ),
-        padding: _isClassic
-            ? const EdgeInsets.fromLTRB(16, 10, 16, 120)
-            : const EdgeInsets.fromLTRB(20, 8, 20, 32),
-        children: [
-          // 1. Scope & Target Controls
-          _buildTopBar(
-            cs: cs,
-            subjects: subjects,
-            currentPct: currentPct,
-            scopeTitle: scopeTitle,
-            targetPct: targetPct,
-            isModified: isModified,
-          ),
-          const SizedBox(height: 14),
-
-          // 2. Projected Hero Card
-          _buildHeroCard(
-            cs: cs,
-            projectedPct: projectedPct,
-            deltaPct: deltaPct,
-            projectedHeld: projectedHeld,
-            projectedAttended: projectedAttended,
-            projectedColor: projectedColor,
-            isSafe: isSafe,
-            targetPct: targetPct,
-            isModified: isModified,
-            projectedSafeBunks: projectedSafeBunks,
-            projectedRecoveryNeeded: projectedRecoveryNeeded,
-          ),
-          const SizedBox(height: 14),
-
-          // 3. Bunk Slider Card
-          _buildBunkSliderCard(
-            cs: cs,
-            baselineSafeBunks: baselineSafeBunks,
-            bunkCount: _bunkCount,
-            recoveryNeeded: recoveryNeededForBunkOnly,
-            safeBunksRemaining: safeBunksLeftAfterBunkOnly,
-            targetPct: targetPct,
-          ),
-          const SizedBox(height: 14),
-
-          // 4. Attend Slider Card
-          _buildAttendSliderCard(
-            cs: cs,
-            attendCount: _attendCount,
-            baselineRecoveryNeeded: baselineRecoveryNeeded,
-            recoveryNeededNow: recoveryNeededAfterAttendOnly,
-            safeBunksUnlocked: safeBunksAfterAttendOnly,
-            extraBunksEarned: extraSafeBunksEarned,
-            targetPct: targetPct,
-          ),
-          const SizedBox(height: 14),
-
-          // 5. Quick Scenarios
-          _buildQuickScenarios(
-            cs: cs,
-            currentHeld: currentHeld,
-            currentAttended: currentAttended,
-            targetPct: targetPct,
-          ),
-        ]
-            .animate(interval: 35.ms)
-            .fadeIn(duration: 240.ms, curve: Curves.easeOut),
       ),
     );
   }
@@ -308,147 +570,98 @@ class _AttendanceWhatIfTabState extends State<AttendanceWhatIfTab> {
   Widget _buildTopBar({
     required ColorScheme cs,
     required List<Map<String, dynamic>> subjects,
-    required double currentPct,
     required String scopeTitle,
+    required double currentPct,
     required double targetPct,
     required bool isModified,
+    required int realHeld,
+    required int realAttended,
+    required Color cardBg,
+    required BoxBorder? cardBorder,
+    required Color textPrimary,
+    required Color textSub,
+    required Color accent,
   }) {
-    final bool isOverall = _selectedScope == '__overall__';
-    final Color scopeCol = _statusColor(currentPct);
+    final bool isOverall = _selectedScope == _overallScope;
+    final bool isCustom = _selectedScope == _customScope;
+    final Color scopeColor = isCustom
+        ? accent
+        : _statusColor(currentPct, targetPct);
+    final int targetInt = targetPct.toInt();
+    final bool isCustomTarget = _customTargetPct != null &&
+        _customTargetPct != 75 &&
+        _customTargetPct != 65;
 
     return Row(
       children: [
         Expanded(
           child: Material(
-            color: _isClassic ? U.card : cs.surfaceContainer,
+            color: cardBg,
             shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(16),
+              borderRadius: BorderRadius.circular(14),
               side: _isClassic
                   ? BorderSide(
-                      color: U.border.withValues(alpha: 0.7),
-                      width: 0.9,
+                      color: U.border.withValues(alpha: 0.6),
+                      width: 0.8,
                     )
                   : BorderSide.none,
             ),
             child: InkWell(
               onTap: () {
                 _haptic();
-                _showSubjectPickerSheet(context: context, subjects: subjects);
+                _showScopePickerSheet(
+                  context: context,
+                  subjects: subjects,
+                  targetPct: targetPct,
+                  fallbackAttended: realAttended,
+                  fallbackHeld: realHeld,
+                );
               },
-              borderRadius: BorderRadius.circular(16),
+              borderRadius: BorderRadius.circular(14),
               child: Padding(
-                padding: _isClassic
-                    ? const EdgeInsets.symmetric(horizontal: 12, vertical: 9)
-                    : const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 10,
+                ),
                 child: Row(
                   children: [
-                    if (_isClassic) ...[
-                      Container(
-                        width: 30,
-                        height: 30,
-                        decoration: BoxDecoration(
-                          color: (isOverall ? U.primary : scopeCol)
-                              .withValues(alpha: 0.14),
-                          borderRadius: BorderRadius.circular(9),
-                        ),
-                        child: Icon(
-                          isOverall
-                              ? Icons.pie_chart_rounded
-                              : Icons.menu_book_rounded,
-                          size: 15,
-                          color: isOverall ? U.primary : scopeCol,
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Text(
-                              isOverall ? 'OVERALL' : 'SUBJECT',
-                              style: GoogleFonts.outfit(
-                                fontSize: 9,
-                                fontWeight: FontWeight.w700,
-                                letterSpacing: 1.0,
-                                color: U.sub,
-                              ),
-                            ),
-                            Text(
-                              scopeTitle,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: GoogleFonts.outfit(
-                                fontSize: 13,
-                                fontWeight: FontWeight.w700,
-                                color: U.text,
-                              ),
-                            ),
-                          ],
+                    Icon(
+                      isCustom
+                          ? Icons.tune_rounded
+                          : (isOverall
+                              ? Icons.pie_chart_outline_rounded
+                              : Icons.menu_book_outlined),
+                      size: 17,
+                      color: isOverall ? accent : scopeColor,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        scopeTitle,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: _uiFont(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w600,
+                          color: textPrimary,
                         ),
                       ),
-                      const SizedBox(width: 6),
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 6,
-                          vertical: 2.5,
-                        ),
-                        decoration: BoxDecoration(
-                          color: scopeCol.withValues(alpha: 0.12),
-                          borderRadius: BorderRadius.circular(6),
-                        ),
-                        child: Text(
-                          '${currentPct.toStringAsFixed(0)}%',
-                          style: GoogleFonts.robotoFlex(
-                            fontSize: 11,
-                            fontWeight: FontWeight.w700,
-                            color: scopeCol,
-                          ),
-                        ),
+                    ),
+                    const SizedBox(width: 6),
+                    Text(
+                      '${currentPct.toStringAsFixed(0)}%',
+                      style: _uiFont(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w700,
+                        color: scopeColor,
                       ),
-                      const SizedBox(width: 4),
-                      Icon(
-                        Icons.keyboard_arrow_down_rounded,
-                        size: 16,
-                        color: U.sub,
-                      ),
-                    ] else ...[
-                      Icon(
-                        isOverall
-                            ? Icons.pie_chart_outline_rounded
-                            : Icons.menu_book_outlined,
-                        size: 18,
-                        color: isOverall ? cs.primary : scopeCol,
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: Text(
-                          scopeTitle,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: GoogleFonts.inter(
-                            fontSize: 14,
-                            fontWeight: FontWeight.w600,
-                            color: cs.onSurface,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 6),
-                      Text(
-                        '${currentPct.toStringAsFixed(0)}%',
-                        style: GoogleFonts.inter(
-                          fontSize: 13,
-                          fontWeight: FontWeight.w700,
-                          color: scopeCol,
-                        ),
-                      ),
-                      const SizedBox(width: 2),
-                      Icon(
-                        Icons.keyboard_arrow_down_rounded,
-                        size: 18,
-                        color: cs.onSurfaceVariant,
-                      ),
-                    ],
+                    ),
+                    const SizedBox(width: 2),
+                    Icon(
+                      Icons.keyboard_arrow_down_rounded,
+                      size: 18,
+                      color: textSub,
+                    ),
                   ],
                 ),
               ),
@@ -457,71 +670,74 @@ class _AttendanceWhatIfTabState extends State<AttendanceWhatIfTab> {
         ),
         const SizedBox(width: 8),
 
-        // Target Toggle (75% / 65%)
+        // Target Selector: 75% | 65% | Custom %
         Container(
           padding: const EdgeInsets.all(3),
           decoration: BoxDecoration(
-            color: _isClassic ? U.card : cs.surfaceContainer,
-            borderRadius: BorderRadius.circular(_isClassic ? 16 : 14),
-            border: _isClassic
-                ? Border.all(
-                    color: U.border.withValues(alpha: 0.7),
-                    width: 0.9,
-                  )
-                : null,
+            color: cardBg,
+            borderRadius: BorderRadius.circular(14),
+            border: cardBorder,
           ),
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              _buildTargetOption(
+              _buildTargetPill(
                 cs: cs,
                 label: '75%',
-                isSelected: targetPct == 75.0,
+                isSelected: !isCustomTarget && targetInt == 75,
                 onTap: () {
-                  if (targetPct != 75.0 && widget.onTargetChanged != null) {
-                    _haptic();
-                    widget.onTargetChanged!(0.75);
-                  }
+                  _haptic();
+                  setState(() => _customTargetPct = null);
+                  widget.onTargetChanged?.call(0.75);
                 },
               ),
-              _buildTargetOption(
+              _buildTargetPill(
                 cs: cs,
                 label: '65%',
-                isSelected: targetPct == 65.0,
+                isSelected: !isCustomTarget && targetInt == 65,
                 onTap: () {
-                  if (targetPct != 65.0 && widget.onTargetChanged != null) {
-                    _haptic();
-                    widget.onTargetChanged!(0.65);
-                  }
+                  _haptic();
+                  setState(() => _customTargetPct = null);
+                  widget.onTargetChanged?.call(0.65);
                 },
+              ),
+              _buildTargetPill(
+                cs: cs,
+                label: isCustomTarget ? '$targetInt%' : null,
+                icon: isCustomTarget ? null : Icons.edit_outlined,
+                isSelected: isCustomTarget,
+                onTap: () => _showCustomTargetDialog(targetInt),
               ),
             ],
           ),
         ),
 
         if (isModified) ...[
-          SizedBox(width: _isClassic ? 6 : 8),
+          const SizedBox(width: 8),
           Material(
-            color: _isClassic ? U.card : cs.surfaceContainer,
+            color: cardBg,
             shape: RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(14),
               side: _isClassic
                   ? BorderSide(
-                      color: U.primary.withValues(alpha: 0.4),
-                      width: 0.9,
+                      color: U.border.withValues(alpha: 0.6),
+                      width: 0.8,
                     )
                   : BorderSide.none,
             ),
             child: InkWell(
-              onTap: _reset,
+              onTap: _resetAll,
               borderRadius: BorderRadius.circular(14),
-              child: SizedBox(
-                width: _isClassic ? 36 : 40,
-                height: _isClassic ? 36 : 40,
-                child: Icon(
-                  Icons.restart_alt_rounded,
-                  size: _isClassic ? 18 : 19,
-                  color: _isClassic ? U.primary : cs.primary,
+              child: Tooltip(
+                message: 'Reset',
+                child: SizedBox(
+                  width: 38,
+                  height: 38,
+                  child: Icon(
+                    Icons.restart_alt_rounded,
+                    size: 18,
+                    color: accent,
+                  ),
                 ),
               ),
             ),
@@ -531,280 +747,391 @@ class _AttendanceWhatIfTabState extends State<AttendanceWhatIfTab> {
     );
   }
 
-  Widget _buildTargetOption({
+  Widget _buildTargetPill({
     required ColorScheme cs,
-    required String label,
+    String? label,
+    IconData? icon,
     required bool isSelected,
     required VoidCallback onTap,
   }) {
+    final bg = isSelected
+        ? (_isClassic ? U.primary : cs.primaryContainer)
+        : Colors.transparent;
+    final fg = _isClassic
+        ? (isSelected ? U.bg : U.sub)
+        : (isSelected ? cs.onPrimaryContainer : cs.onSurfaceVariant);
+
     return GestureDetector(
+      behavior: HitTestBehavior.opaque,
       onTap: onTap,
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 140),
-        padding: _isClassic
-            ? const EdgeInsets.symmetric(horizontal: 9, vertical: 6)
-            : const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+        padding: EdgeInsets.symmetric(
+          horizontal: label != null ? 9 : 7,
+          vertical: 7,
+        ),
         decoration: BoxDecoration(
-          color: isSelected
-              ? (_isClassic ? U.primary : cs.primaryContainer)
-              : Colors.transparent,
-          borderRadius: BorderRadius.circular(_isClassic ? 12 : 11),
+          color: bg,
+          borderRadius: BorderRadius.circular(11),
         ),
-        child: Text(
-          label,
-          style: _uiFont(
-            fontSize: _isClassic ? 11.5 : 12,
-            fontWeight: isSelected
-                ? (_isClassic ? FontWeight.w800 : FontWeight.w700)
-                : (_isClassic ? FontWeight.w600 : FontWeight.w500),
-            color: _isClassic
-                ? (isSelected ? U.bg : U.sub)
-                : (isSelected ? cs.onPrimaryContainer : cs.onSurfaceVariant),
-          ),
-        ),
+        child: icon != null
+            ? Icon(icon, size: 14, color: fg)
+            : Text(
+                label ?? '',
+                style: _uiFont(
+                  fontSize: 12,
+                  fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
+                  color: fg,
+                ),
+              ),
       ),
     );
   }
 
   Widget _buildHeroCard({
     required ColorScheme cs,
+    required Color cardBg,
+    required BoxBorder? cardBorder,
+    required Color dividerColor,
+    required Color textPrimary,
+    required Color textSub,
+    required Color accent,
     required double projectedPct,
     required double deltaPct,
     required int projectedHeld,
     required int projectedAttended,
+    required int currentHeld,
+    required int currentAttended,
+    required int realOverallHeld,
+    required int realOverallAttended,
     required Color projectedColor,
     required bool isSafe,
+    required bool invalidBaseline,
     required double targetPct,
     required bool isModified,
     required int projectedSafeBunks,
     required int projectedRecoveryNeeded,
   }) {
-    final summary = _isClassic
-        ? (!isSafe
-            ? 'Deficit: Attend $projectedRecoveryNeeded consecutive classes to hit ${targetPct.toInt()}%.'
-            : (projectedSafeBunks > 0
-                ? 'You can safely bunk $projectedSafeBunks more ${projectedSafeBunks == 1 ? "class" : "classes"} before dropping below ${targetPct.toInt()}%.'
-                : 'Right at boundary (${targetPct.toInt()}%). Missing any class will cause a shortfall.'))
-        : (!isSafe
-            ? 'Attend $projectedRecoveryNeeded consecutive ${projectedRecoveryNeeded == 1 ? "class" : "classes"} to hit ${targetPct.toInt()}%.'
-            : (projectedSafeBunks > 0
-                ? 'Can safely miss $projectedSafeBunks more ${projectedSafeBunks == 1 ? "class" : "classes"}.'
-                : 'Right at ${targetPct.toInt()}% — missing the next class drops below target.'));
+    final String statusBadge;
+    final String summary;
+
+    if (currentHeld <= 0) {
+      statusBadge = 'Empty';
+      summary = 'Enter total and attended classes above 0';
+    } else if (currentAttended > currentHeld) {
+      statusBadge = 'Check';
+      summary = 'Attended cannot exceed total classes';
+    } else {
+      statusBadge = isSafe ? 'Safe' : 'Below ${targetPct.toInt()}%';
+      if (!isSafe) {
+        summary =
+            'Attend $projectedRecoveryNeeded more to hit ${targetPct.toInt()}%';
+      } else if (projectedSafeBunks > 0) {
+        summary =
+            'Can skip $projectedSafeBunks more ${projectedSafeBunks == 1 ? "class" : "classes"}';
+      } else {
+        summary = 'At ${targetPct.toInt()}% limit';
+      }
+    }
+
+    final isCustom = _selectedScope == _customScope;
+    final badgeColor = invalidBaseline ? _amber : projectedColor;
 
     return Container(
-      padding: EdgeInsets.all(_isClassic ? 18 : 20),
-      decoration: _cardDecoration(
-        cs,
-        radius: _isClassic ? 22 : 20,
-        borderColor: projectedColor.withValues(alpha: isModified ? 0.45 : 0.25),
-        borderWidth: 1.1,
-        boxShadow: [
-          BoxShadow(
-            color: projectedColor.withValues(alpha: _isDark ? 0.12 : 0.04),
-            blurRadius: 18,
-            offset: const Offset(0, 4),
-          ),
-        ],
+      padding: const EdgeInsets.all(18),
+      decoration: BoxDecoration(
+        color: cardBg,
+        borderRadius: BorderRadius.circular(20),
+        border: cardBorder,
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
             children: [
-              if (_isClassic) ...[
-                Container(
-                  width: 7,
-                  height: 7,
-                  decoration: BoxDecoration(
-                    color: projectedColor,
-                    shape: BoxShape.circle,
-                  ),
+              Text(
+                isCustom
+                    ? (isModified ? 'Custom projected' : 'Custom baseline')
+                    : (isModified ? 'Projected' : 'Current'),
+                style: _uiFont(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w600,
+                  color: textSub,
                 ),
-                const SizedBox(width: 6),
-                Text(
-                  isModified ? 'PROJECTED ATTENDANCE' : 'CURRENT STATUS',
-                  style: GoogleFonts.outfit(
-                    fontSize: 10,
+              ),
+              const Spacer(),
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 9,
+                  vertical: 3.5,
+                ),
+                decoration: BoxDecoration(
+                  color: badgeColor.withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(999),
+                ),
+                child: Text(
+                  statusBadge,
+                  style: _uiFont(
+                    fontSize: 11.5,
                     fontWeight: FontWeight.w700,
-                    letterSpacing: 1.1,
-                    color: U.sub,
+                    color: badgeColor,
                   ),
                 ),
-                const Spacer(),
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 8,
-                    vertical: 3,
-                  ),
-                  decoration: BoxDecoration(
-                    color: projectedColor.withValues(alpha: 0.14),
-                    borderRadius: BorderRadius.circular(8),
-                  ),
-                  child: Text(
-                    isSafe
-                        ? 'Safe (≥${targetPct.toInt()}%)'
-                        : 'Shortfall (<${targetPct.toInt()}%)',
-                    style: GoogleFonts.outfit(
-                      fontSize: 10.5,
-                      fontWeight: FontWeight.w700,
-                      color: projectedColor,
-                    ),
-                  ),
-                ),
-              ] else ...[
-                Text(
-                  isModified ? 'Projected' : 'Current',
-                  style: GoogleFonts.inter(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w600,
-                    color: cs.onSurfaceVariant,
-                  ),
-                ),
-                const Spacer(),
-                Text(
-                  isSafe
-                      ? 'Safe (≥${targetPct.toInt()}%)'
-                      : 'Below ${targetPct.toInt()}%',
-                  style: GoogleFonts.inter(
-                    fontSize: 12.5,
-                    fontWeight: FontWeight.w600,
-                    color: projectedColor,
-                  ),
-                ),
-              ],
+              ),
             ],
           ),
-          const SizedBox(height: 10),
+          const SizedBox(height: 8),
 
           Row(
             crossAxisAlignment: CrossAxisAlignment.baseline,
             textBaseline: TextBaseline.alphabetic,
             children: [
               Text(
-                '${projectedPct.toStringAsFixed(1)}%',
+                invalidBaseline
+                    ? '--%'
+                    : '${projectedPct.toStringAsFixed(1)}%',
                 style: _uiFont(
-                  fontSize: 42,
-                  fontWeight: _isClassic ? FontWeight.w800 : FontWeight.w700,
-                  color: projectedColor,
-                  letterSpacing: _isClassic ? -1.0 : -1.4,
+                  fontSize: 40,
+                  fontWeight: FontWeight.w700,
+                  color: badgeColor,
+                  letterSpacing: -1.4,
                   height: 1.0,
                 ),
               ),
-              if (isModified) ...[
-                SizedBox(width: _isClassic ? 8 : 10),
-                if (_isClassic)
-                  Container(
+              if (isModified && !invalidBaseline) ...[
+                const SizedBox(width: 8),
+                Text(
+                  '${deltaPct >= 0 ? '+' : ''}${deltaPct.toStringAsFixed(1)}%',
+                  style: _uiFont(
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w700,
+                    color: deltaPct >= 0 ? _emerald : _coralRed,
+                  ),
+                ),
+              ],
+              const Spacer(),
+              // Tappable ratio pill — lets user enter custom numbers quickly
+              Material(
+                color: isCustom
+                    ? accent.withValues(alpha: 0.14)
+                    : cs.surfaceContainerHigh,
+                borderRadius: BorderRadius.circular(10),
+                child: InkWell(
+                  onTap: () {
+                    if (isCustom) {
+                      _haptic();
+                      setState(() => _selectedScope = _overallScope);
+                    } else {
+                      _enterCustomScope(
+                        seedAttended: currentAttended,
+                        seedHeld: currentHeld,
+                      );
+                    }
+                  },
+                  borderRadius: BorderRadius.circular(10),
+                  child: Padding(
                     padding: const EdgeInsets.symmetric(
-                      horizontal: 6,
-                      vertical: 2.5,
-                    ),
-                    decoration: BoxDecoration(
-                      color: (deltaPct >= 0 ? _emerald : _coralRed)
-                          .withValues(alpha: 0.15),
-                      borderRadius: BorderRadius.circular(6),
+                      horizontal: 9,
+                      vertical: 5,
                     ),
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        Icon(
-                          deltaPct >= 0
-                              ? Icons.trending_up_rounded
-                              : Icons.trending_down_rounded,
-                          size: 13,
-                          color: deltaPct >= 0 ? _emerald : _coralRed,
-                        ),
-                        const SizedBox(width: 2),
                         Text(
-                          '${deltaPct >= 0 ? '+' : ''}${deltaPct.toStringAsFixed(1)}%',
-                          style: GoogleFonts.robotoFlex(
-                            fontSize: 11,
-                            fontWeight: FontWeight.w700,
-                            color: deltaPct >= 0 ? _emerald : _coralRed,
+                          '$projectedAttended / $projectedHeld',
+                          style: _uiFont(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w600,
+                            color: isCustom ? accent : textPrimary,
                           ),
+                        ),
+                        const SizedBox(width: 5),
+                        Icon(
+                          isCustom ? Icons.close_rounded : Icons.edit_outlined,
+                          size: 13,
+                          color: isCustom ? accent : textSub,
                         ),
                       ],
                     ),
-                  )
-                else
-                  Text(
-                    '${deltaPct >= 0 ? '+' : ''}${deltaPct.toStringAsFixed(1)}%',
-                    style: GoogleFonts.inter(
-                      fontSize: 14,
-                      fontWeight: FontWeight.w600,
-                      color: deltaPct >= 0 ? _emerald : _coralRed,
-                    ),
                   ),
-              ],
-              const Spacer(),
-              Text(
-                _isClassic
-                    ? '$projectedAttended / $projectedHeld classes'
-                    : '$projectedAttended / $projectedHeld',
-                style: _uiFont(
-                  fontSize: _isClassic ? 12.5 : 13,
-                  fontWeight: _isClassic ? FontWeight.w600 : FontWeight.w500,
-                  color: _isClassic ? U.sub : cs.onSurfaceVariant,
                 ),
               ),
             ],
           ),
-          SizedBox(height: _isClassic ? 12 : 14),
+          const SizedBox(height: 12),
 
           _buildMilestoneProgressBar(
             cs: cs,
-            projectedPct: projectedPct,
+            projectedPct: invalidBaseline ? 0 : projectedPct,
             targetPct: targetPct,
-            projectedColor: projectedColor,
+            projectedColor: badgeColor,
           ),
-          SizedBox(height: _isClassic ? 12 : 14),
+          const SizedBox(height: 10),
 
-          if (_isClassic)
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
-              decoration: BoxDecoration(
-                color: projectedColor.withValues(alpha: _isDark ? 0.12 : 0.07),
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(
-                  color: projectedColor.withValues(alpha: 0.28),
-                  width: 0.8,
-                ),
-              ),
-              child: Row(
-                children: [
-                  Icon(
-                    isSafe
-                        ? Icons.check_circle_rounded
-                        : Icons.info_outline_rounded,
-                    size: 17,
-                    color: projectedColor,
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      summary,
-                      style: GoogleFonts.outfit(
-                        fontSize: 12.5,
-                        fontWeight: FontWeight.w600,
-                        color: U.text,
-                        height: 1.25,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            )
-          else
-            Text(
-              summary,
-              style: GoogleFonts.inter(
-                fontSize: 13,
-                fontWeight: FontWeight.w500,
-                color: cs.onSurfaceVariant,
-                height: 1.35,
-              ),
+          Text(
+            summary,
+            style: _uiFont(
+              fontSize: 12.5,
+              fontWeight: FontWeight.w500,
+              color: invalidBaseline ? _amber : textSub,
             ),
+          ),
+
+          // Inline Custom Baseline Editors
+          AnimatedSize(
+            duration: const Duration(milliseconds: 180),
+            curve: Curves.easeOutCubic,
+            child: !isCustom
+                ? const SizedBox.shrink()
+                : Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const SizedBox(height: 14),
+                      Divider(
+                        height: 1,
+                        thickness: 0.6,
+                        color: dividerColor,
+                      ),
+                      const SizedBox(height: 12),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: _buildInlineBaselineField(
+                              cs: cs,
+                              label: 'Attended',
+                              controller: _customAttendedController,
+                              focusNode: _customAttendedFocus,
+                              accent: accent,
+                              textPrimary: textPrimary,
+                              textSub: textSub,
+                              onTyped: (v) {
+                                final val = v.clamp(0, _maxInputVal);
+                                if (_customAttended != val) {
+                                  setState(() => _customAttended = val);
+                                }
+                              },
+                            ),
+                          ),
+                          Padding(
+                            padding: const EdgeInsets.fromLTRB(8, 16, 8, 0),
+                            child: Text(
+                              '/',
+                              style: _uiFont(
+                                fontSize: 18,
+                                fontWeight: FontWeight.w600,
+                                color: textSub,
+                              ),
+                            ),
+                          ),
+                          Expanded(
+                            child: _buildInlineBaselineField(
+                              cs: cs,
+                              label: 'Total',
+                              controller: _customHeldController,
+                              focusNode: _customHeldFocus,
+                              accent: accent,
+                              textPrimary: textPrimary,
+                              textSub: textSub,
+                              onTyped: (v) {
+                                final val = v.clamp(0, _maxInputVal);
+                                if (_customHeld != val) {
+                                  setState(() => _customHeld = val);
+                                }
+                              },
+                            ),
+                          ),
+                        ],
+                      ),
+                      if (realOverallHeld > 0 &&
+                          (_customAttended != realOverallAttended ||
+                              _customHeld != realOverallHeld)) ...[
+                        const SizedBox(height: 8),
+                        Align(
+                          alignment: Alignment.centerRight,
+                          child: GestureDetector(
+                            onTap: () => _enterCustomScope(
+                              seedAttended: realOverallAttended,
+                              seedHeld: realOverallHeld,
+                            ),
+                            child: Text(
+                              'Use real ($realOverallAttended/$realOverallHeld)',
+                              style: _uiFont(
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w600,
+                                color: accent,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+          ),
         ],
       ),
+    );
+  }
+
+  Widget _buildInlineBaselineField({
+    required ColorScheme cs,
+    required String label,
+    required TextEditingController controller,
+    required FocusNode focusNode,
+    required Color accent,
+    required Color textPrimary,
+    required Color textSub,
+    required ValueChanged<int> onTyped,
+  }) {
+    final isFocused = focusNode.hasFocus;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          label,
+          style: _uiFont(
+            fontSize: 11,
+            fontWeight: FontWeight.w600,
+            color: textSub,
+          ),
+        ),
+        const SizedBox(height: 5),
+        Container(
+          height: 38,
+          decoration: BoxDecoration(
+            color: cs.surfaceContainerHigh,
+            borderRadius: BorderRadius.circular(11),
+            border: isFocused
+                ? Border.all(color: accent, width: 1.4)
+                : null,
+          ),
+          alignment: Alignment.center,
+          child: TextField(
+            controller: controller,
+            focusNode: focusNode,
+            keyboardType: TextInputType.number,
+            textInputAction: TextInputAction.done,
+            textAlign: TextAlign.center,
+            inputFormatters: [
+              FilteringTextInputFormatter.digitsOnly,
+              LengthLimitingTextInputFormatter(4),
+            ],
+            onChanged: (raw) => onTyped(int.tryParse(raw.trim()) ?? 0),
+            style: _uiFont(
+              fontSize: 14.5,
+              fontWeight: FontWeight.w700,
+              color: textPrimary,
+            ),
+            decoration: const InputDecoration(
+              border: InputBorder.none,
+              enabledBorder: InputBorder.none,
+              focusedBorder: InputBorder.none,
+              filled: false,
+              isDense: true,
+              contentPadding: EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+            ),
+          ),
+        ),
+      ],
     );
   }
 
@@ -823,23 +1150,18 @@ class _AttendanceWhatIfTabState extends State<AttendanceWhatIfTab> {
           clipBehavior: Clip.none,
           children: [
             ClipRRect(
-              borderRadius: BorderRadius.circular(_isClassic ? 5 : 999),
+              borderRadius: BorderRadius.circular(999),
               child: SizedBox(
-                height: _isClassic ? 7 : 6,
+                height: 6,
                 child: Stack(
                   children: [
-                    Container(
-                      color: _isClassic
-                          ? U.border.withValues(alpha: 0.35)
-                          : cs.surfaceContainerHighest,
-                    ),
+                    Container(color: cs.surfaceContainerHighest),
                     FractionallySizedBox(
                       widthFactor: (projectedPct / 100.0).clamp(0.0, 1.0),
                       child: Container(
                         decoration: BoxDecoration(
                           color: projectedColor,
-                          borderRadius:
-                              BorderRadius.circular(_isClassic ? 5 : 999),
+                          borderRadius: BorderRadius.circular(999),
                         ),
                       ),
                     ),
@@ -848,23 +1170,14 @@ class _AttendanceWhatIfTabState extends State<AttendanceWhatIfTab> {
               ),
             ),
             Positioned(
-              left: (targetPosition - (_isClassic ? 1.5 : 1))
-                  .clamp(0.0, totalWidth - (_isClassic ? 3 : 2)),
+              left: (targetPosition - 1).clamp(0.0, math.max(0.0, totalWidth - 2)),
               top: -3,
               child: Container(
-                width: _isClassic ? 3 : 2,
-                height: _isClassic ? 13 : 12,
+                width: 2,
+                height: 12,
                 decoration: BoxDecoration(
-                  color: _isClassic ? U.text : cs.onSurface,
-                  borderRadius: BorderRadius.circular(_isClassic ? 1.5 : 1),
-                  boxShadow: _isClassic
-                      ? [
-                          BoxShadow(
-                            color: Colors.black.withValues(alpha: 0.35),
-                            blurRadius: 3,
-                          ),
-                        ]
-                      : null,
+                  color: cs.onSurface,
+                  borderRadius: BorderRadius.circular(1),
                 ),
               ),
             ),
@@ -874,903 +1187,331 @@ class _AttendanceWhatIfTabState extends State<AttendanceWhatIfTab> {
     );
   }
 
-  Widget _buildBunkSliderCard({
+  Widget _buildControlSection({
     required ColorScheme cs,
-    required int baselineSafeBunks,
-    required int bunkCount,
-    required int recoveryNeeded,
-    required int safeBunksRemaining,
-    required double targetPct,
+    required String label,
+    required String hint,
+    required Color hintColor,
+    required Color accentColor,
+    required int count,
+    required TextEditingController controller,
+    required FocusNode focusNode,
+    required Color textPrimary,
+    required Color textSub,
+    required ValueChanged<int> onChanged,
+    required ValueChanged<int> onTyped,
+    required VoidCallback onClear,
+    required List<_QuickChipSpec> quickActions,
   }) {
-    final bool causingDeficit = recoveryNeeded > 0;
+    final double sliderMax = math.max(_baseSliderMax, count).toDouble();
+    final int divisions = math.max(1, sliderMax.toInt());
+    final bool isFocused = focusNode.hasFocus;
 
-    return Container(
-      padding: EdgeInsets.all(_isClassic ? 16 : 18),
-      decoration: _cardDecoration(
-        cs,
-        radius: 20,
-        borderColor: bunkCount > 0
-            ? _coralRed.withValues(alpha: 0.45)
-            : U.border.withValues(alpha: 0.7),
-        borderWidth: bunkCount > 0 ? 1.1 : 0.8,
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              if (_isClassic) ...[
-                Container(
-                  width: 28,
-                  height: 28,
-                  decoration: BoxDecoration(
-                    color: _coralRed.withValues(alpha: 0.14),
-                    borderRadius: BorderRadius.circular(8),
-                  ),
-                  child: const Icon(
-                    Icons.event_busy_rounded,
-                    size: 15,
-                    color: _coralRed,
-                  ),
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'BUNK / SKIP CLASSES',
-                        style: GoogleFonts.outfit(
-                          fontSize: 10,
-                          fontWeight: FontWeight.w700,
-                          letterSpacing: 1.0,
-                          color: U.sub,
-                        ),
-                      ),
-                      Text(
-                        'Simulate missing classes',
-                        style: GoogleFonts.outfit(
-                          fontSize: 13,
-                          fontWeight: FontWeight.w700,
-                          color: U.text,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 10,
-                    vertical: 4,
-                  ),
-                  decoration: BoxDecoration(
-                    color: bunkCount > 0
-                        ? _coralRed.withValues(alpha: 0.15)
-                        : U.surfaceContainerHigh,
-                    borderRadius: BorderRadius.circular(8),
-                    border: Border.all(
-                      color: bunkCount > 0
-                          ? _coralRed.withValues(alpha: 0.4)
-                          : Colors.transparent,
-                    ),
-                  ),
-                  child: Text(
-                    '$bunkCount ${bunkCount == 1 ? "bunk" : "bunks"}',
-                    style: GoogleFonts.outfit(
-                      fontSize: 12.5,
-                      fontWeight: FontWeight.w800,
-                      color: bunkCount > 0 ? _coralRed : U.sub,
-                    ),
-                  ),
-                ),
-              ] else ...[
-                Text(
-                  'Bunk classes',
-                  style: GoogleFonts.inter(
-                    fontSize: 15,
-                    fontWeight: FontWeight.w600,
-                    color: cs.onSurface,
-                  ),
-                ),
-                const Spacer(),
-                Text(
-                  '$bunkCount ${bunkCount == 1 ? "class" : "classes"}',
-                  style: GoogleFonts.inter(
-                    fontSize: 13.5,
-                    fontWeight: FontWeight.w700,
-                    color: bunkCount > 0 ? _coralRed : cs.onSurfaceVariant,
-                  ),
-                ),
-              ],
-            ],
-          ),
-          SizedBox(height: _isClassic ? 10 : 8),
-
-          Row(
-            children: [
-              _buildStepperBtn(
-                cs: cs,
-                icon: Icons.remove_rounded,
-                enabled: bunkCount > 0,
-                onTap: () {
-                  _haptic();
-                  setState(() => _bunkCount = math.max(0, _bunkCount - 1));
-                },
-              ),
-              Expanded(
-                child: SliderTheme(
-                  data: SliderThemeData(
-                    trackHeight: _isClassic ? 5 : 4,
-                    activeTrackColor: _coralRed,
-                    inactiveTrackColor: _isClassic
-                        ? U.border.withValues(alpha: 0.35)
-                        : cs.surfaceContainerHighest,
-                    thumbColor: _coralRed,
-                    overlayColor: _coralRed.withValues(alpha: 0.14),
-                    thumbShape: RoundSliderThumbShape(
-                      enabledThumbRadius: _isClassic ? 8 : 7,
-                      elevation: _isClassic ? 2 : 0,
-                    ),
-                    overlayShape: RoundSliderOverlayShape(
-                      overlayRadius: _isClassic ? 15 : 14,
-                    ),
-                  ),
-                  child: Slider(
-                    value: bunkCount.toDouble(),
-                    min: 0,
-                    max: _maxSliderVal.toDouble(),
-                    divisions: _maxSliderVal,
-                    onChanged: (v) {
-                      final val = v.round();
-                      if (val != _bunkCount) {
-                        _haptic();
-                        setState(() => _bunkCount = val);
-                      }
-                    },
-                  ),
-                ),
-              ),
-              _buildStepperBtn(
-                cs: cs,
-                icon: Icons.add_rounded,
-                enabled: bunkCount < _maxSliderVal,
-                onTap: () {
-                  _haptic();
-                  setState(
-                    () => _bunkCount = math.min(_maxSliderVal, _bunkCount + 1),
-                  );
-                },
-              ),
-            ],
-          ),
-          if (!_isClassic) const SizedBox(height: 6),
-
-          Row(
-            children: [
-              _buildQuickPill(
-                cs: cs,
-                label: '+1',
-                accentColor: _coralRed,
-                onTap: () {
-                  _haptic();
-                  setState(
-                    () => _bunkCount = math.min(_maxSliderVal, _bunkCount + 1),
-                  );
-                },
-              ),
-              const SizedBox(width: 6),
-              _buildQuickPill(
-                cs: cs,
-                label: '+2',
-                accentColor: _coralRed,
-                onTap: () {
-                  _haptic();
-                  setState(
-                    () => _bunkCount = math.min(_maxSliderVal, _bunkCount + 2),
-                  );
-                },
-              ),
-              const SizedBox(width: 6),
-              _buildQuickPill(
-                cs: cs,
-                label: '+3',
-                accentColor: _coralRed,
-                onTap: () {
-                  _haptic();
-                  setState(
-                    () => _bunkCount = math.min(_maxSliderVal, _bunkCount + 3),
-                  );
-                },
-              ),
-              if (baselineSafeBunks > 0) ...[
-                const SizedBox(width: 6),
-                _buildQuickPill(
-                  cs: cs,
-                  label: _isClassic
-                      ? 'Max Safe ($baselineSafeBunks)'
-                      : 'Max safe ($baselineSafeBunks)',
-                  accentColor: _emerald,
-                  isSelected: bunkCount == baselineSafeBunks,
-                  onTap: () {
-                    _haptic();
-                    setState(() => _bunkCount = baselineSafeBunks);
-                  },
-                ),
-              ],
-              const Spacer(),
-              if (bunkCount > 0)
-                GestureDetector(
-                  onTap: () {
-                    _haptic();
-                    setState(() => _bunkCount = 0);
-                  },
-                  child: Padding(
-                    padding: _isClassic
-                        ? const EdgeInsets.symmetric(horizontal: 4, vertical: 4)
-                        : EdgeInsets.zero,
-                    child: Text(
-                      'Clear',
-                      style: _uiFont(
-                        fontSize: _isClassic ? 11 : 12,
-                        fontWeight:
-                            _isClassic ? FontWeight.w700 : FontWeight.w600,
-                        color: _isClassic ? U.sub : cs.onSurfaceVariant,
-                      ),
-                    ),
-                  ),
-                ),
-            ],
-          ),
-          const SizedBox(height: 12),
-
-          if (_isClassic)
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.symmetric(
-                horizontal: 12,
-                vertical: 8.5,
-              ),
-              decoration: BoxDecoration(
-                color: (causingDeficit ? _coralRed : _emerald)
-                    .withValues(alpha: _isDark ? 0.12 : 0.08),
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(
-                  color: (causingDeficit ? _coralRed : _emerald)
-                      .withValues(alpha: 0.35),
-                  width: 0.8,
-                ),
-              ),
-              child: Row(
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        // Header + Inline Stepper & Custom Numeric Input
+        Row(
+          children: [
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Icon(
-                    causingDeficit
-                        ? Icons.school_rounded
-                        : Icons.shield_rounded,
-                    size: 16,
-                    color: causingDeficit ? _coralRed : _emerald,
+                  Text(
+                    label,
+                    style: _uiFont(
+                      fontSize: 15,
+                      fontWeight: FontWeight.w700,
+                      color: textPrimary,
+                    ),
                   ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text.rich(
-                      TextSpan(
-                        style: GoogleFonts.outfit(
-                          fontSize: 12,
-                          color: U.text,
-                          height: 1.25,
-                        ),
-                        children: causingDeficit
-                            ? [
-                                const TextSpan(
-                                  text: 'To make up for this bunk: attend ',
-                                ),
-                                TextSpan(
-                                  text: '+$recoveryNeeded classes in a row',
-                                  style: GoogleFonts.outfit(
-                                    fontWeight: FontWeight.w800,
-                                    color: _coralRed,
-                                  ),
-                                ),
-                                TextSpan(
-                                  text: ' to reach ${targetPct.toInt()}%.',
-                                ),
-                              ]
-                            : [
-                                TextSpan(
-                                  text: bunkCount > 0
-                                      ? 'Still safe! '
-                                      : 'Current standing: ',
-                                ),
-                                TextSpan(
-                                  text: '$safeBunksRemaining bunks remaining',
-                                  style: GoogleFonts.outfit(
-                                    fontWeight: FontWeight.w800,
-                                    color: _emerald,
-                                  ),
-                                ),
-                                TextSpan(
-                                  text:
-                                      ' before falling below ${targetPct.toInt()}%.',
-                                ),
-                              ],
-                      ),
+                  const SizedBox(height: 1),
+                  Text(
+                    hint,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: _uiFont(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: hintColor,
                     ),
                   ),
                 ],
               ),
-            )
-          else
-            Text.rich(
-              TextSpan(
-                style: GoogleFonts.inter(
-                  fontSize: 12.5,
-                  color: cs.onSurfaceVariant,
-                  height: 1.35,
+            ),
+            const SizedBox(width: 10),
+            _buildStepperBtn(
+              cs: cs,
+              icon: Icons.remove_rounded,
+              enabled: count > 0,
+              onTap: () {
+                _haptic();
+                onChanged(math.max(0, count - 1));
+              },
+            ),
+            const SizedBox(width: 6),
+            Container(
+              width: 56,
+              height: 34,
+              decoration: BoxDecoration(
+                color: count > 0
+                    ? accentColor.withValues(alpha: 0.14)
+                    : cs.surfaceContainerHigh,
+                borderRadius: BorderRadius.circular(10),
+                border: isFocused
+                    ? Border.all(color: accentColor, width: 1.5)
+                    : null,
+              ),
+              alignment: Alignment.center,
+              child: TextField(
+                key: ValueKey('what_if_input_$label'),
+                controller: controller,
+                focusNode: focusNode,
+                keyboardType: TextInputType.number,
+                textInputAction: TextInputAction.done,
+                textAlign: TextAlign.center,
+                inputFormatters: [
+                  FilteringTextInputFormatter.digitsOnly,
+                  LengthLimitingTextInputFormatter(4),
+                ],
+                onChanged: (raw) => onTyped(int.tryParse(raw.trim()) ?? 0),
+                style: _uiFont(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w700,
+                  color: count > 0 ? accentColor : textPrimary,
                 ),
-                children: causingDeficit
-                    ? [
-                        const TextSpan(text: 'Recovery needed: attend '),
-                        TextSpan(
-                          text: '+$recoveryNeeded in a row',
-                          style: GoogleFonts.inter(
-                            fontWeight: FontWeight.w700,
-                            color: _coralRed,
-                          ),
-                        ),
-                        TextSpan(text: ' to reach ${targetPct.toInt()}%.'),
-                      ]
-                    : [
-                        TextSpan(
-                          text: '$safeBunksRemaining safe bunks left',
-                          style: GoogleFonts.inter(
-                            fontWeight: FontWeight.w700,
-                            color: _emerald,
-                          ),
-                        ),
-                        TextSpan(
-                          text:
-                              ' before dropping below ${targetPct.toInt()}%.',
-                        ),
-                      ],
+                decoration: const InputDecoration(
+                  border: InputBorder.none,
+                  enabledBorder: InputBorder.none,
+                  focusedBorder: InputBorder.none,
+                  filled: false,
+                  isDense: true,
+                  contentPadding: EdgeInsets.symmetric(horizontal: 4, vertical: 6),
+                ),
               ),
             ),
-        ],
-      ),
-    );
-  }
+            const SizedBox(width: 6),
+            _buildStepperBtn(
+              cs: cs,
+              icon: Icons.add_rounded,
+              enabled: count < _maxInputVal,
+              onTap: () {
+                _haptic();
+                onChanged(math.min(_maxInputVal, count + 1));
+              },
+            ),
+          ],
+        ),
 
-  Widget _buildAttendSliderCard({
-    required ColorScheme cs,
-    required int attendCount,
-    required int baselineRecoveryNeeded,
-    required int recoveryNeededNow,
-    required int safeBunksUnlocked,
-    required int extraBunksEarned,
-    required double targetPct,
-  }) {
-    final bool recoveringDeficit = baselineRecoveryNeeded > 0;
+        // Smooth Full-Width Slider
+        SliderTheme(
+          data: SliderThemeData(
+            trackHeight: 4,
+            activeTrackColor: accentColor,
+            inactiveTrackColor: cs.surfaceContainerHighest,
+            thumbColor: accentColor,
+            overlayColor: accentColor.withValues(alpha: 0.14),
+            thumbShape: const RoundSliderThumbShape(
+              enabledThumbRadius: 7,
+              elevation: 0,
+            ),
+            overlayShape: const RoundSliderOverlayShape(overlayRadius: 14),
+          ),
+          child: Slider(
+            value: count.toDouble().clamp(0.0, sliderMax),
+            min: 0,
+            max: sliderMax,
+            divisions: divisions,
+            onChanged: (v) {
+              final rounded = v.round();
+              if (rounded != count) {
+                _haptic();
+                onChanged(rounded);
+              }
+            },
+          ),
+        ),
 
-    return Container(
-      padding: EdgeInsets.all(_isClassic ? 16 : 18),
-      decoration: _cardDecoration(
-        cs,
-        radius: 20,
-        borderColor: attendCount > 0
-            ? _emerald.withValues(alpha: 0.45)
-            : U.border.withValues(alpha: 0.7),
-        borderWidth: attendCount > 0 ? 1.1 : 0.8,
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              if (_isClassic) ...[
-                Container(
-                  width: 28,
-                  height: 28,
-                  decoration: BoxDecoration(
-                    color: _emerald.withValues(alpha: 0.14),
-                    borderRadius: BorderRadius.circular(8),
-                  ),
-                  child: const Icon(
-                    Icons.school_rounded,
-                    size: 15,
-                    color: _emerald,
-                  ),
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'ATTEND CLASSES',
-                        style: GoogleFonts.outfit(
-                          fontSize: 10,
-                          fontWeight: FontWeight.w700,
-                          letterSpacing: 1.0,
-                          color: U.sub,
-                        ),
+        // Quick Pills + Clear
+        Row(
+          children: [
+            Expanded(
+              child: SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                physics: const BouncingScrollPhysics(),
+                child: Row(
+                  children: [
+                    for (var i = 0; i < quickActions.length; i++) ...[
+                      _buildQuickPill(
+                        cs: cs,
+                        label: quickActions[i].label,
+                        accentColor:
+                            quickActions[i].accentColor ?? accentColor,
+                        isSelected: quickActions[i].isSelected,
+                        onTap: quickActions[i].onTap,
                       ),
-                      Text(
-                        'Simulate attending next classes',
-                        style: GoogleFonts.outfit(
-                          fontSize: 13,
-                          fontWeight: FontWeight.w700,
-                          color: U.text,
-                        ),
-                      ),
+                      if (i < quickActions.length - 1) const SizedBox(width: 6),
                     ],
-                  ),
+                  ],
                 ),
-                Container(
+              ),
+            ),
+            if (count > 0) ...[
+              const SizedBox(width: 8),
+              GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: onClear,
+                child: Padding(
                   padding: const EdgeInsets.symmetric(
-                    horizontal: 10,
+                    horizontal: 4,
                     vertical: 4,
                   ),
-                  decoration: BoxDecoration(
-                    color: attendCount > 0
-                        ? _emerald.withValues(alpha: 0.15)
-                        : U.surfaceContainerHigh,
-                    borderRadius: BorderRadius.circular(8),
-                    border: Border.all(
-                      color: attendCount > 0
-                          ? _emerald.withValues(alpha: 0.4)
-                          : Colors.transparent,
-                    ),
-                  ),
                   child: Text(
-                    '+$attendCount ${attendCount == 1 ? "class" : "classes"}',
-                    style: GoogleFonts.outfit(
-                      fontSize: 12.5,
-                      fontWeight: FontWeight.w800,
-                      color: attendCount > 0 ? _emerald : U.sub,
+                    'Clear',
+                    style: _uiFont(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: textSub,
                     ),
                   ),
                 ),
-              ] else ...[
-                Text(
-                  'Attend classes',
-                  style: GoogleFonts.inter(
-                    fontSize: 15,
-                    fontWeight: FontWeight.w600,
-                    color: cs.onSurface,
-                  ),
-                ),
-                const Spacer(),
-                Text(
-                  '+$attendCount ${attendCount == 1 ? "class" : "classes"}',
-                  style: GoogleFonts.inter(
-                    fontSize: 13.5,
-                    fontWeight: FontWeight.w700,
-                    color: attendCount > 0 ? _emerald : cs.onSurfaceVariant,
-                  ),
-                ),
-              ],
-            ],
-          ),
-          SizedBox(height: _isClassic ? 10 : 8),
-
-          Row(
-            children: [
-              _buildStepperBtn(
-                cs: cs,
-                icon: Icons.remove_rounded,
-                enabled: attendCount > 0,
-                onTap: () {
-                  _haptic();
-                  setState(() => _attendCount = math.max(0, _attendCount - 1));
-                },
-              ),
-              Expanded(
-                child: SliderTheme(
-                  data: SliderThemeData(
-                    trackHeight: _isClassic ? 5 : 4,
-                    activeTrackColor: _emerald,
-                    inactiveTrackColor: _isClassic
-                        ? U.border.withValues(alpha: 0.35)
-                        : cs.surfaceContainerHighest,
-                    thumbColor: _emerald,
-                    overlayColor: _emerald.withValues(alpha: 0.14),
-                    thumbShape: RoundSliderThumbShape(
-                      enabledThumbRadius: _isClassic ? 8 : 7,
-                      elevation: _isClassic ? 2 : 0,
-                    ),
-                    overlayShape: RoundSliderOverlayShape(
-                      overlayRadius: _isClassic ? 15 : 14,
-                    ),
-                  ),
-                  child: Slider(
-                    value: attendCount.toDouble(),
-                    min: 0,
-                    max: _maxSliderVal.toDouble(),
-                    divisions: _maxSliderVal,
-                    onChanged: (v) {
-                      final val = v.round();
-                      if (val != _attendCount) {
-                        _haptic();
-                        setState(() => _attendCount = val);
-                      }
-                    },
-                  ),
-                ),
-              ),
-              _buildStepperBtn(
-                cs: cs,
-                icon: Icons.add_rounded,
-                enabled: attendCount < _maxSliderVal,
-                onTap: () {
-                  _haptic();
-                  setState(
-                    () => _attendCount =
-                        math.min(_maxSliderVal, _attendCount + 1),
-                  );
-                },
               ),
             ],
-          ),
-          if (!_isClassic) const SizedBox(height: 6),
-
-          Row(
-            children: [
-              for (final step in const [1, 3, 5, 10]) ...[
-                _buildQuickPill(
-                  cs: cs,
-                  label: '+$step',
-                  accentColor: _emerald,
-                  onTap: () {
-                    _haptic();
-                    setState(
-                      () => _attendCount =
-                          math.min(_maxSliderVal, _attendCount + step),
-                    );
-                  },
-                ),
-                const SizedBox(width: 6),
-              ],
-              const Spacer(),
-              if (attendCount > 0)
-                GestureDetector(
-                  onTap: () {
-                    _haptic();
-                    setState(() => _attendCount = 0);
-                  },
-                  child: Padding(
-                    padding: _isClassic
-                        ? const EdgeInsets.symmetric(horizontal: 4, vertical: 4)
-                        : EdgeInsets.zero,
-                    child: Text(
-                      'Clear',
-                      style: _uiFont(
-                        fontSize: _isClassic ? 11 : 12,
-                        fontWeight:
-                            _isClassic ? FontWeight.w700 : FontWeight.w600,
-                        color: _isClassic ? U.sub : cs.onSurfaceVariant,
-                      ),
-                    ),
-                  ),
-                ),
-            ],
-          ),
-          const SizedBox(height: 12),
-
-          if (_isClassic)
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.symmetric(
-                horizontal: 12,
-                vertical: 8.5,
-              ),
-              decoration: BoxDecoration(
-                color: _emerald.withValues(alpha: _isDark ? 0.12 : 0.08),
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(
-                  color: _emerald.withValues(alpha: 0.35),
-                  width: 0.8,
-                ),
-              ),
-              child: Row(
-                children: [
-                  Icon(
-                    recoveringDeficit && recoveryNeededNow > 0
-                        ? Icons.trending_up_rounded
-                        : Icons.lock_open_rounded,
-                    size: 16,
-                    color: _emerald,
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text.rich(
-                      TextSpan(
-                        style: GoogleFonts.outfit(
-                          fontSize: 12,
-                          color: U.text,
-                          height: 1.25,
-                        ),
-                        children: _buildAttendInsightSpans(
-                          attendCount: attendCount,
-                          recoveringDeficit: recoveringDeficit,
-                          recoveryNeededNow: recoveryNeededNow,
-                          safeBunksUnlocked: safeBunksUnlocked,
-                          extraBunksEarned: extraBunksEarned,
-                          targetPct: targetPct,
-                        ),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            )
-          else
-            Text.rich(
-              TextSpan(
-                style: GoogleFonts.inter(
-                  fontSize: 12.5,
-                  color: cs.onSurfaceVariant,
-                  height: 1.35,
-                ),
-                children: _buildAttendInsightSpans(
-                  attendCount: attendCount,
-                  recoveringDeficit: recoveringDeficit,
-                  recoveryNeededNow: recoveryNeededNow,
-                  safeBunksUnlocked: safeBunksUnlocked,
-                  extraBunksEarned: extraBunksEarned,
-                  targetPct: targetPct,
-                ),
-              ),
-            ),
-        ],
-      ),
+          ],
+        ),
+      ],
     );
-  }
-
-  List<TextSpan> _buildAttendInsightSpans({
-    required int attendCount,
-    required bool recoveringDeficit,
-    required int recoveryNeededNow,
-    required int safeBunksUnlocked,
-    required int extraBunksEarned,
-    required double targetPct,
-  }) {
-    final boldWeight = _isClassic ? FontWeight.w800 : FontWeight.w700;
-    if (recoveringDeficit) {
-      if (recoveryNeededNow > 0) {
-        return [
-          TextSpan(text: _isClassic ? 'Reduces debt: ' : 'Still need '),
-          TextSpan(
-            text: _isClassic
-                ? 'only $recoveryNeededNow more classes needed'
-                : '$recoveryNeededNow more',
-            style: _uiFont(fontWeight: boldWeight, color: _amber),
-          ),
-          TextSpan(text: ' to reach ${targetPct.toInt()}%.'),
-        ];
-      }
-      return [
-        TextSpan(
-          text: _isClassic ? 'Target reached! ' : 'Target reached — unlocks ',
-        ),
-        TextSpan(
-          text: _isClassic
-              ? 'Unlocks $safeBunksUnlocked safe bunks'
-              : '$safeBunksUnlocked safe bunks',
-          style: _uiFont(fontWeight: boldWeight, color: _emerald),
-        ),
-        TextSpan(
-          text: _isClassic ? ' after attending $attendCount classes!' : '.',
-        ),
-      ];
-    }
-
-    if (attendCount > 0) {
-      return [
-        TextSpan(text: _isClassic ? 'Earns you ' : 'Earns '),
-        TextSpan(
-          text: _isClassic
-              ? '+$extraBunksEarned extra safe bunks'
-              : '+$extraBunksEarned extra bunks',
-          style: _uiFont(fontWeight: boldWeight, color: _emerald),
-        ),
-        TextSpan(
-          text: _isClassic
-              ? ' (Total safety cushion: $safeBunksUnlocked bunks).'
-              : ' ($safeBunksUnlocked total cushion).',
-        ),
-      ];
-    }
-
-    if (_isClassic) {
-      return [
-        const TextSpan(text: 'Attending upcoming classes will '),
-        TextSpan(
-          text: 'earn you additional safe bunks',
-          style: GoogleFonts.outfit(
-            fontWeight: FontWeight.w800,
-            color: _emerald,
-          ),
-        ),
-        const TextSpan(text: ' above your current cushion.'),
-      ];
-    }
-
-    return [
-      const TextSpan(text: 'Attending upcoming classes builds extra safe bunks.'),
-    ];
   }
 
   Widget _buildQuickScenarios({
     required ColorScheme cs,
+    required Color cardBg,
+    required BoxBorder? cardBorder,
+    required Color textPrimary,
+    required Color textSub,
     required int currentHeld,
     required int currentAttended,
     required double targetPct,
   }) {
-    if (currentHeld <= 0) return const SizedBox.shrink();
     const testCases = [1, 2, 3, 5];
 
-    return Container(
-      padding: EdgeInsets.all(_isClassic ? 16 : 18),
-      decoration: _cardDecoration(cs, radius: 20),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: const EdgeInsets.only(left: 2, bottom: 8),
+          child: Row(
             children: [
-              if (_isClassic) ...[
-                Icon(Icons.swap_horiz_rounded, size: 16, color: U.primary),
-                const SizedBox(width: 6),
-                Text(
-                  'QUICK BUNK ⇄ RECOVERY MATRIX',
-                  style: GoogleFonts.outfit(
-                    fontSize: 10.5,
-                    fontWeight: FontWeight.w700,
-                    letterSpacing: 1.1,
-                    color: U.sub,
-                  ),
+              Text(
+                'Quick simulate',
+                style: _uiFont(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w600,
+                  color: textSub,
                 ),
-              ] else
-                Text(
-                  'Quick scenarios',
-                  style: GoogleFonts.inter(
-                    fontSize: 15,
-                    fontWeight: FontWeight.w600,
-                    color: cs.onSurface,
-                  ),
-                ),
+              ),
               const Spacer(),
               Text(
                 'Target ${targetPct.toInt()}%',
                 style: _uiFont(
-                  fontSize: _isClassic ? 10.5 : 12,
-                  fontWeight: _isClassic ? FontWeight.w600 : FontWeight.w400,
-                  color: _isClassic ? U.sub : cs.onSurfaceVariant,
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w500,
+                  color: textSub,
                 ),
               ),
             ],
           ),
-          if (_isClassic) ...[
-            const SizedBox(height: 10),
-            Text(
-              'Tap any scenario below to instantly preview what it takes to bounce back:',
-              style: GoogleFonts.outfit(fontSize: 11.5, color: U.sub),
-            ),
-            const SizedBox(height: 10),
-          ] else
-            const SizedBox(height: 12),
-          SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            physics: const BouncingScrollPhysics(),
-            child: Row(
-              children: testCases.map((bunks) {
-                final heldWithBunks = currentHeld + bunks;
-                final recoveryNeeded = _calcClassesToRecover(
-                  currentAttended,
-                  heldWithBunks,
-                  targetPct,
-                );
-                final safeLeft = _calcSafeBunks(
-                  currentAttended,
-                  heldWithBunks,
-                  targetPct,
-                );
-                final isSelected = _bunkCount == bunks && _attendCount == 0;
+        ),
+        SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          physics: const BouncingScrollPhysics(),
+          child: Row(
+            children: testCases.map((bunks) {
+              final heldWithBunks = currentHeld + bunks;
+              final recoveryNeeded = _calcClassesToRecover(
+                currentAttended,
+                heldWithBunks,
+                targetPct,
+              );
+              final safeLeft = _calcSafeBunks(
+                currentAttended,
+                heldWithBunks,
+                targetPct,
+              );
+              final isSelected = _bunkCount == bunks && _attendCount == 0;
 
-                return Padding(
-                  padding: const EdgeInsets.only(right: 8),
-                  child: Material(
-                    color: _isClassic
-                        ? (isSelected
-                            ? U.primary.withValues(alpha: 0.15)
-                            : U.surfaceContainerHigh.withValues(alpha: 0.5))
-                        : (isSelected
-                            ? cs.primaryContainer
-                            : cs.surfaceContainerHigh),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(14),
-                      side: _isClassic
-                          ? BorderSide(
+              return Padding(
+                padding: const EdgeInsets.only(right: 8),
+                child: Material(
+                  color: isSelected
+                      ? (_isClassic
+                          ? U.primary.withValues(alpha: 0.16)
+                          : cs.primaryContainer)
+                      : cardBg,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(14),
+                    side: _isClassic
+                        ? BorderSide(
+                            color: isSelected
+                                ? U.primary
+                                : U.border.withValues(alpha: 0.5),
+                            width: 0.8,
+                          )
+                        : BorderSide.none,
+                  ),
+                  child: InkWell(
+                    onTap: () {
+                      _haptic();
+                      _setBunkCount(bunks);
+                      _setAttendCount(0);
+                    },
+                    borderRadius: BorderRadius.circular(14),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 10,
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            'Bunk $bunks',
+                            style: _uiFont(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w700,
                               color: isSelected
-                                  ? U.primary
-                                  : U.outlineVariant.withValues(alpha: 0.3),
-                              width: isSelected ? 1.2 : 0.8,
-                            )
-                          : BorderSide.none,
-                    ),
-                    child: InkWell(
-                      onTap: () {
-                        _haptic();
-                        setState(() {
-                          _bunkCount = bunks;
-                          _attendCount = 0;
-                        });
-                      },
-                      borderRadius: BorderRadius.circular(14),
-                      child: Padding(
-                        padding: EdgeInsets.symmetric(
-                          horizontal: _isClassic ? 12 : 14,
-                          vertical: 10,
-                        ),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Text(
-                                  _isClassic
-                                      ? 'Bunk $bunks ${bunks == 1 ? "class" : "classes"}'
-                                      : 'Bunk $bunks',
-                                  style: _uiFont(
-                                    fontSize: _isClassic ? 12 : 12.5,
-                                    fontWeight: FontWeight.w700,
-                                    color: _isClassic
-                                        ? _coralRed
-                                        : (isSelected
-                                            ? cs.onPrimaryContainer
-                                            : _coralRed),
-                                  ),
-                                ),
-                                if (_isClassic) ...[
-                                  const SizedBox(width: 4),
-                                  const Icon(
-                                    Icons.arrow_forward_rounded,
-                                    size: 11,
-                                    color: _coralRed,
-                                  ),
-                                ],
-                              ],
+                                  ? (_isClassic
+                                      ? U.primary
+                                      : cs.onPrimaryContainer)
+                                  : _coralRed,
                             ),
-                            SizedBox(height: _isClassic ? 3 : 2),
-                            Text(
-                              _isClassic
-                                  ? (recoveryNeeded > 0
-                                      ? 'Attend $recoveryNeeded in a row'
-                                      : '$safeLeft safe bunks left')
-                                  : (recoveryNeeded > 0
-                                      ? 'Attend $recoveryNeeded'
-                                      : '$safeLeft safe left'),
-                              style: _uiFont(
-                                fontSize: 11.5,
-                                fontWeight: _isClassic
-                                    ? FontWeight.w700
-                                    : FontWeight.w600,
-                                color: (!_isClassic && isSelected)
-                                    ? cs.onPrimaryContainer
-                                        .withValues(alpha: 0.85)
-                                    : (recoveryNeeded > 0 ? _amber : _emerald),
-                              ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            recoveryNeeded > 0
+                                ? 'Attend +$recoveryNeeded'
+                                : '$safeLeft safe left',
+                            style: _uiFont(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w600,
+                              color: isSelected && !_isClassic
+                                  ? cs.onPrimaryContainer.withValues(
+                                      alpha: 0.85,
+                                    )
+                                  : (recoveryNeeded > 0 ? _amber : _emerald),
                             ),
-                          ],
-                        ),
+                          ),
+                        ],
                       ),
                     ),
                   ),
-                );
-              }).toList(),
-            ),
+                ),
+              );
+            }).toList(),
           ),
-        ],
-      ),
+        ),
+      ],
     );
   }
 
@@ -1781,37 +1522,23 @@ class _AttendanceWhatIfTabState extends State<AttendanceWhatIfTab> {
     required VoidCallback onTap,
   }) {
     return Material(
-      color: _isClassic
-          ? (enabled
-              ? U.surfaceContainerHigh
-              : U.surfaceContainerHigh.withValues(alpha: 0.3))
-          : (enabled
-              ? cs.surfaceContainerHigh
-              : cs.surfaceContainerHigh.withValues(alpha: 0.4)),
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(10),
-        side: _isClassic
-            ? BorderSide(
-                color: enabled
-                    ? U.outlineVariant.withValues(alpha: 0.35)
-                    : Colors.transparent,
-              )
-            : BorderSide.none,
-      ),
+      color: enabled
+          ? cs.surfaceContainerHigh
+          : cs.surfaceContainerHigh.withValues(alpha: 0.4),
+      borderRadius: BorderRadius.circular(10),
       child: InkWell(
         onTap: enabled ? onTap : null,
         borderRadius: BorderRadius.circular(10),
         child: SizedBox(
-          width: 32,
-          height: 32,
+          width: 34,
+          height: 34,
           child: Icon(
             icon,
             size: 16,
-            color: _isClassic
-                ? (enabled ? U.text : U.sub.withValues(alpha: 0.3))
-                : (enabled
-                    ? cs.onSurface
-                    : cs.onSurfaceVariant.withValues(alpha: 0.3)),
+            color: enabled
+                ? (_isClassic ? U.text : cs.onSurface)
+                : (_isClassic ? U.sub : cs.onSurfaceVariant)
+                    .withValues(alpha: 0.35),
           ),
         ),
       ),
@@ -1822,46 +1549,26 @@ class _AttendanceWhatIfTabState extends State<AttendanceWhatIfTab> {
     required ColorScheme cs,
     required String label,
     required VoidCallback onTap,
-    Color? accentColor,
+    required Color accentColor,
     bool isSelected = false,
   }) {
-    final pillAccent = accentColor ?? (_isClassic ? U.primary : cs.primary);
     return Material(
-      color: _isClassic
-          ? (isSelected
-              ? pillAccent.withValues(alpha: 0.22)
-              : U.surfaceContainerHigh.withValues(alpha: 0.6))
-          : (isSelected
-              ? pillAccent.withValues(alpha: 0.16)
-              : cs.surfaceContainerHigh),
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(_isClassic ? 8 : 10),
-        side: _isClassic
-            ? BorderSide(
-                color: isSelected
-                    ? pillAccent.withValues(alpha: 0.65)
-                    : U.outlineVariant.withValues(alpha: 0.3),
-                width: isSelected ? 1.1 : 0.8,
-              )
-            : BorderSide.none,
-      ),
+      color: isSelected
+          ? accentColor.withValues(alpha: 0.16)
+          : cs.surfaceContainerHigh,
+      borderRadius: BorderRadius.circular(10),
       child: InkWell(
         onTap: onTap,
-        borderRadius: BorderRadius.circular(_isClassic ? 8 : 10),
+        borderRadius: BorderRadius.circular(10),
         child: Padding(
-          padding: EdgeInsets.symmetric(
-            horizontal: _isClassic ? 9 : 10,
-            vertical: _isClassic ? 4.5 : 6,
-          ),
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
           child: Text(
             label,
             style: _uiFont(
-              fontSize: _isClassic ? 11 : 11.5,
-              fontWeight: _isClassic
-                  ? (isSelected ? FontWeight.w800 : FontWeight.w600)
-                  : FontWeight.w600,
+              fontSize: 11.5,
+              fontWeight: FontWeight.w600,
               color: isSelected
-                  ? pillAccent
+                  ? accentColor
                   : (_isClassic ? U.text : cs.onSurfaceVariant),
             ),
           ),
@@ -1870,17 +1577,34 @@ class _AttendanceWhatIfTabState extends State<AttendanceWhatIfTab> {
     );
   }
 
-  void _showSubjectPickerSheet({
+  Future<void> _showCustomTargetDialog(int currentTargetInt) async {
+    _haptic();
+    final applied = await showDialog<int>(
+      context: context,
+      builder: (_) => _CustomTargetDialog(
+        initialTarget: currentTargetInt,
+        isClassic: _isClassic,
+      ),
+    );
+    if (applied != null && mounted) {
+      setState(() => _customTargetPct = applied);
+    }
+  }
+
+  void _showScopePickerSheet({
     required BuildContext context,
     required List<Map<String, dynamic>> subjects,
+    required double targetPct,
+    required int fallbackAttended,
+    required int fallbackHeld,
   }) {
     final cs = Theme.of(context).colorScheme;
     final overallHeld =
         (widget.attendanceData?['totalClasses'] as num?)?.toInt() ??
-            _fallbackHeld;
+            fallbackHeld;
     final overallAttended =
         (widget.attendanceData?['totalAttended'] as num?)?.toInt() ??
-            _fallbackAttended;
+            fallbackAttended;
     final overallPct =
         overallHeld > 0 ? (overallAttended / overallHeld) * 100.0 : 0.0;
 
@@ -1904,15 +1628,9 @@ class _AttendanceWhatIfTabState extends State<AttendanceWhatIfTab> {
               ),
               decoration: BoxDecoration(
                 color: _isClassic ? U.card : cs.surfaceContainer,
-                borderRadius: BorderRadius.vertical(
-                  top: Radius.circular(_isClassic ? 26 : 28),
+                borderRadius: const BorderRadius.vertical(
+                  top: Radius.circular(28),
                 ),
-                border: _isClassic
-                    ? Border.all(
-                        color: U.border.withValues(alpha: 0.8),
-                        width: 1.0,
-                      )
-                    : null,
               ),
               child: SafeArea(
                 top: false,
@@ -1937,11 +1655,9 @@ class _AttendanceWhatIfTabState extends State<AttendanceWhatIfTab> {
                       child: Row(
                         children: [
                           Text(
-                            _isClassic
-                                ? 'Select Attendance Scope'
-                                : 'Select scope',
+                            'Select scope',
                             style: _uiFont(
-                              fontSize: _isClassic ? 16 : 18,
+                              fontSize: 17,
                               fontWeight: FontWeight.w700,
                               color: _isClassic ? U.text : cs.onSurface,
                             ),
@@ -1960,26 +1676,16 @@ class _AttendanceWhatIfTabState extends State<AttendanceWhatIfTab> {
                         padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
                         child: Container(
                           height: 44,
-                          padding: EdgeInsets.symmetric(
-                            horizontal: _isClassic ? 12 : 14,
-                          ),
+                          padding: const EdgeInsets.symmetric(horizontal: 14),
                           decoration: BoxDecoration(
                             color: cs.surfaceContainerHigh,
-                            borderRadius: BorderRadius.circular(
-                              _isClassic ? 12 : 22,
-                            ),
-                            border: _isClassic
-                                ? Border.all(
-                                    color: U.outlineVariant
-                                        .withValues(alpha: 0.3),
-                                  )
-                                : null,
+                            borderRadius: BorderRadius.circular(22),
                           ),
                           child: TextField(
                             onChanged: (val) =>
                                 setSheetState(() => searchQuery = val),
                             style: _uiFont(
-                              fontSize: _isClassic ? 13 : 14,
+                              fontSize: 14,
                               color: _isClassic ? U.text : cs.onSurface,
                             ),
                             decoration: InputDecoration(
@@ -1988,11 +1694,9 @@ class _AttendanceWhatIfTabState extends State<AttendanceWhatIfTab> {
                                 size: 18,
                                 color: _isClassic ? U.sub : cs.onSurfaceVariant,
                               ),
-                              hintText: _isClassic
-                                  ? 'Search subjects...'
-                                  : 'Search subjects',
+                              hintText: 'Search subjects',
                               hintStyle: _uiFont(
-                                fontSize: _isClassic ? 13 : 14,
+                                fontSize: 14,
                                 color: (_isClassic
                                         ? U.sub
                                         : cs.onSurfaceVariant)
@@ -2003,8 +1707,9 @@ class _AttendanceWhatIfTabState extends State<AttendanceWhatIfTab> {
                               focusedBorder: InputBorder.none,
                               filled: false,
                               isDense: true,
-                              contentPadding:
-                                  const EdgeInsets.symmetric(vertical: 11),
+                              contentPadding: const EdgeInsets.symmetric(
+                                vertical: 11,
+                              ),
                             ),
                           ),
                         ),
@@ -2016,40 +1721,61 @@ class _AttendanceWhatIfTabState extends State<AttendanceWhatIfTab> {
                         children: [
                           _buildPickerOption(
                             cs: cs,
-                            title: 'Overall Attendance',
-                            subtitle: _isClassic
-                                ? '$overallAttended / $overallHeld total classes'
-                                : '$overallAttended / $overallHeld classes',
+                            title: 'Overall',
+                            subtitle: '$overallAttended / $overallHeld classes',
                             percentage: overallPct,
-                            icon: _isClassic
-                                ? Icons.pie_chart_rounded
-                                : Icons.pie_chart_outline_rounded,
-                            isSelected: _selectedScope == '__overall__',
+                            targetPct: targetPct,
+                            icon: Icons.pie_chart_outline_rounded,
+                            isSelected: _selectedScope == _overallScope,
                             onTap: () {
                               _haptic();
                               setState(() {
-                                _selectedScope = '__overall__';
+                                _selectedScope = _overallScope;
                                 _bunkCount = 0;
                                 _attendCount = 0;
                               });
+                              _setControllerText(_bunkController, 0);
+                              _setControllerText(_attendController, 0);
                               Navigator.pop(ctx);
+                            },
+                          ),
+                          const SizedBox(height: 6),
+                          _buildPickerOption(
+                            cs: cs,
+                            title: 'Custom numbers',
+                            subtitle: 'Enter your own attended & total',
+                            percentage: _customHeld > 0
+                                ? ((_customAttended.clamp(0, _customHeld)) /
+                                        _customHeld) *
+                                    100.0
+                                : 0.0,
+                            targetPct: targetPct,
+                            icon: Icons.tune_rounded,
+                            isSelected: _selectedScope == _customScope,
+                            onTap: () {
+                              Navigator.pop(ctx);
+                              _enterCustomScope(
+                                seedAttended: _customScope == _selectedScope
+                                    ? _customAttended
+                                    : overallAttended,
+                                seedHeld: _customScope == _selectedScope
+                                    ? _customHeld
+                                    : (overallHeld > 0
+                                        ? overallHeld
+                                        : _fallbackHeld),
+                              );
                             },
                           ),
                           if (filteredSubjects.isNotEmpty) ...[
                             Padding(
-                              padding:
-                                  const EdgeInsets.fromLTRB(6, 14, 6, 8),
+                              padding: const EdgeInsets.fromLTRB(6, 14, 6, 8),
                               child: Text(
-                                _isClassic ? 'SUBJECTS' : 'Subjects',
+                                'Subjects',
                                 style: _uiFont(
-                                  fontSize: _isClassic ? 9.5 : 12.5,
-                                  fontWeight: _isClassic
-                                      ? FontWeight.w700
-                                      : FontWeight.w600,
-                                  letterSpacing: _isClassic ? 1.0 : null,
-                                  color: _isClassic
-                                      ? U.sub
-                                      : cs.onSurfaceVariant,
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w600,
+                                  color:
+                                      _isClassic ? U.sub : cs.onSurfaceVariant,
                                 ),
                               ),
                             ),
@@ -2072,13 +1798,10 @@ class _AttendanceWhatIfTabState extends State<AttendanceWhatIfTab> {
                                 child: _buildPickerOption(
                                   cs: cs,
                                   title: name,
-                                  subtitle: _isClassic
-                                      ? '$attended / $held attended'
-                                      : '$attended / $held classes',
+                                  subtitle: '$attended / $held classes',
                                   percentage: pct,
-                                  icon: _isClassic
-                                      ? Icons.menu_book_rounded
-                                      : Icons.menu_book_outlined,
+                                  targetPct: targetPct,
+                                  icon: Icons.menu_book_outlined,
                                   isSelected: _selectedScope == name,
                                   onTap: () {
                                     _haptic();
@@ -2087,6 +1810,8 @@ class _AttendanceWhatIfTabState extends State<AttendanceWhatIfTab> {
                                       _bunkCount = 0;
                                       _attendCount = 0;
                                     });
+                                    _setControllerText(_bunkController, 0);
+                                    _setControllerText(_attendController, 0);
                                     Navigator.pop(ctx);
                                   },
                                 ),
@@ -2111,56 +1836,27 @@ class _AttendanceWhatIfTabState extends State<AttendanceWhatIfTab> {
     required String title,
     required String subtitle,
     required double percentage,
+    required double targetPct,
     required IconData icon,
     required bool isSelected,
     required VoidCallback onTap,
   }) {
-    final Color col = _statusColor(percentage);
+    final Color col = _statusColor(percentage, targetPct);
 
     return Material(
-      color: _isClassic
-          ? (isSelected
-              ? U.primary.withValues(alpha: 0.12)
-              : U.surfaceContainerHigh.withValues(alpha: 0.4))
-          : (isSelected
-              ? cs.primaryContainer.withValues(alpha: 0.5)
-              : cs.surfaceContainerHigh),
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(14),
-        side: _isClassic
-            ? BorderSide(
-                color: isSelected
-                    ? U.primary.withValues(alpha: 0.5)
-                    : U.outlineVariant.withValues(alpha: 0.25),
-                width: isSelected ? 1.2 : 0.8,
-              )
-            : BorderSide.none,
-      ),
+      color: isSelected
+          ? cs.primaryContainer.withValues(alpha: 0.5)
+          : cs.surfaceContainerHigh,
+      borderRadius: BorderRadius.circular(14),
       child: InkWell(
         onTap: onTap,
         borderRadius: BorderRadius.circular(14),
         child: Padding(
-          padding: EdgeInsets.symmetric(
-            horizontal: _isClassic ? 12 : 14,
-            vertical: _isClassic ? 10 : 12,
-          ),
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
           child: Row(
             children: [
-              if (_isClassic) ...[
-                Container(
-                  width: 32,
-                  height: 32,
-                  decoration: BoxDecoration(
-                    color: col.withValues(alpha: 0.14),
-                    borderRadius: BorderRadius.circular(9),
-                  ),
-                  child: Icon(icon, size: 16, color: col),
-                ),
-                const SizedBox(width: 10),
-              ] else ...[
-                Icon(icon, size: 18, color: col),
-                const SizedBox(width: 12),
-              ],
+              Icon(icon, size: 18, color: col),
+              const SizedBox(width: 12),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -2170,19 +1866,15 @@ class _AttendanceWhatIfTabState extends State<AttendanceWhatIfTab> {
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: _uiFont(
-                        fontSize: _isClassic ? 13 : 14,
-                        fontWeight: _isClassic
-                            ? (isSelected ? FontWeight.w700 : FontWeight.w600)
-                            : (isSelected ? FontWeight.w600 : FontWeight.w500),
-                        color: _isClassic
-                            ? (isSelected ? U.primary : U.text)
-                            : cs.onSurface,
+                        fontSize: 14,
+                        fontWeight: isSelected ? FontWeight.w600 : FontWeight.w500,
+                        color: _isClassic ? U.text : cs.onSurface,
                       ),
                     ),
                     Text(
                       subtitle,
                       style: _uiFont(
-                        fontSize: _isClassic ? 11 : 12,
+                        fontSize: 12,
                         color: _isClassic ? U.sub : cs.onSurfaceVariant,
                       ),
                     ),
@@ -2190,39 +1882,19 @@ class _AttendanceWhatIfTabState extends State<AttendanceWhatIfTab> {
                 ),
               ),
               const SizedBox(width: 8),
-              if (_isClassic)
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 7,
-                    vertical: 3,
-                  ),
-                  decoration: BoxDecoration(
-                    color: col.withValues(alpha: 0.14),
-                    borderRadius: BorderRadius.circular(7),
-                  ),
-                  child: Text(
-                    '${percentage.toStringAsFixed(0)}%',
-                    style: GoogleFonts.robotoFlex(
-                      fontSize: 11.5,
-                      fontWeight: FontWeight.w700,
-                      color: col,
-                    ),
-                  ),
-                )
-              else
-                Text(
-                  '${percentage.toStringAsFixed(0)}%',
-                  style: GoogleFonts.inter(
-                    fontSize: 13.5,
-                    fontWeight: FontWeight.w700,
-                    color: col,
-                  ),
+              Text(
+                '${percentage.toStringAsFixed(0)}%',
+                style: _uiFont(
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w700,
+                  color: col,
                 ),
+              ),
               if (isSelected) ...[
-                SizedBox(width: _isClassic ? 6 : 8),
+                const SizedBox(width: 8),
                 Icon(
                   Icons.check_rounded,
-                  size: _isClassic ? 16 : 18,
+                  size: 18,
                   color: _isClassic ? U.primary : cs.primary,
                 ),
               ],
@@ -2232,4 +1904,137 @@ class _AttendanceWhatIfTabState extends State<AttendanceWhatIfTab> {
       ),
     );
   }
+}
+
+class _CustomTargetDialog extends StatefulWidget {
+  const _CustomTargetDialog({
+    required this.initialTarget,
+    required this.isClassic,
+  });
+
+  final int initialTarget;
+  final bool isClassic;
+
+  @override
+  State<_CustomTargetDialog> createState() => _CustomTargetDialogState();
+}
+
+class _CustomTargetDialogState extends State<_CustomTargetDialog> {
+  late final TextEditingController _controller;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = TextEditingController(text: '${widget.initialTarget}');
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  TextStyle _font({
+    double? fontSize,
+    FontWeight? fontWeight,
+    Color? color,
+  }) =>
+      widget.isClassic
+          ? GoogleFonts.outfit(
+              fontSize: fontSize,
+              fontWeight: fontWeight,
+              color: color,
+            )
+          : GoogleFonts.inter(
+              fontSize: fontSize,
+              fontWeight: fontWeight,
+              color: color,
+            );
+
+  void _submit() {
+    final parsed = int.tryParse(_controller.text.trim());
+    if (parsed == null || parsed < 1 || parsed > 99) return;
+    Navigator.pop(context, parsed);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final fg = widget.isClassic ? U.text : cs.onSurface;
+    return AlertDialog(
+      backgroundColor: widget.isClassic ? U.card : cs.surfaceContainer,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
+      title: Text(
+        'Custom target %',
+        style: _font(fontSize: 17, fontWeight: FontWeight.w700, color: fg),
+      ),
+      content: SizedBox(
+        width: 260,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            TextField(
+              controller: _controller,
+              autofocus: true,
+              keyboardType: TextInputType.number,
+              textAlign: TextAlign.center,
+              onSubmitted: (_) => _submit(),
+              inputFormatters: [
+                FilteringTextInputFormatter.digitsOnly,
+                LengthLimitingTextInputFormatter(2),
+              ],
+              style: _font(fontSize: 22, fontWeight: FontWeight.w700, color: fg),
+              decoration: InputDecoration(
+                suffixText: '%',
+                filled: true,
+                fillColor: cs.surfaceContainerHigh,
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(14),
+                  borderSide: BorderSide.none,
+                ),
+              ),
+            ),
+            const SizedBox(height: 12),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              alignment: WrapAlignment.center,
+              children: [
+                for (final preset in const [60, 70, 80, 85, 90])
+                  ActionChip(
+                    label: Text('$preset%'),
+                    onPressed: () => Navigator.pop(context, preset),
+                  ),
+              ],
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          onPressed: _submit,
+          child: const Text('Apply'),
+        ),
+      ],
+    );
+  }
+}
+
+class _QuickChipSpec {
+  const _QuickChipSpec({
+    required this.label,
+    required this.onTap,
+    this.accentColor,
+    this.isSelected = false,
+  });
+
+  final String label;
+  final VoidCallback onTap;
+  final Color? accentColor;
+  final bool isSelected;
 }

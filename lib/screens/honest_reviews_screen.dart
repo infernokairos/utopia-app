@@ -119,7 +119,7 @@ class _HonestReviewsScreenState extends State<HonestReviewsScreen> {
                   child: Column(
                     mainAxisAlignment: MainAxisAlignment.center,
                     children: [
-                      const M3ExpressiveShapeLoader(size: 48),
+                      const M3ExpressiveShapeLoader(size: 64),
                       const SizedBox(height: 12),
                       Text('Loading reviews...', style: GoogleFonts.robotoFlex(color: U.sub, fontSize: 13)),
                     ],

@@ -61,6 +61,7 @@ class _UniChatScreenState extends State<UniChatScreen> {
   final ImagePicker _imagePicker = ImagePicker();
 
   bool _sending = false;
+  bool _isAnonymous = false;
   DateTime? _lastSent;
   String? _editingMessageId;
   Map<String, dynamic>? _replyingToMessage;
@@ -157,16 +158,14 @@ class _UniChatScreenState extends State<UniChatScreen> {
     return palette[hash % palette.length];
   }
 
-  bool _isAiMessage(Map<String, dynamic> data) {
-    final senderId = (data['senderId'] ?? '').toString();
-    return data['isLuna'] == true || data['isAi'] == true || senderId == 'luna_ai';
-  }
+  bool _isAiMessage(Map<String, dynamic> data) =>
+      UniChatService.isAiMessage(data);
 
   void _ensureSenderProfilesLoaded(List<QueryDocumentSnapshot> docs) {
     final missing = <String>{};
     for (final doc in docs) {
       final data = doc.data() as Map<String, dynamic>? ?? const {};
-      if (_isAiMessage(data)) continue;
+      if (_isAiMessage(data) || UniChatService.isAnonymousMessage(data)) continue;
       final uid = (data['senderId'] ?? '').toString().trim();
       if (uid.isEmpty ||
           _fetchedUserUids.contains(uid) ||
@@ -483,34 +482,22 @@ class _UniChatScreenState extends State<UniChatScreen> {
 
     setState(() => _sending = true);
     try {
-      Map<String, dynamic>? replyPayload;
-      if (_replyingToMessage != null) {
-        replyPayload = {
-          'id': _replyingToMessage!['id'],
-          'text': _replyingToMessage!['text'],
-          'senderName': _replyingToMessage!['senderName'],
-          'senderId': _replyingToMessage!['senderId'] ?? '',
-          if (_replyingToMessage!['mediaUrl'] != null)
-            'mediaUrl': _replyingToMessage!['mediaUrl'],
-          if (_replyingToMessage!['mediaType'] != null)
-            'mediaType': _replyingToMessage!['mediaType'],
-          if (_replyingToMessage!['fileName'] != null)
-            'fileName': _replyingToMessage!['fileName'],
-        };
-      }
+      final replyPayload = _replyingToMessage != null
+          ? UniChatService.buildReplyPayload(
+              targetMessageId: (_replyingToMessage!['id'] ?? '').toString(),
+              targetData: _replyingToMessage!,
+            )
+          : null;
 
       final currentPhotoUrl = FirebaseAuth.instance.currentUser?.photoURL;
-      final basePayload = <String, dynamic>{
-        'senderId': _currentUid,
-        'senderName': _currentName,
-        'senderEmail': _currentEmail,
-        if (currentPhotoUrl != null && currentPhotoUrl.isNotEmpty)
-          'senderPhotoUrl': currentPhotoUrl,
-        'timestamp': FieldValue.serverTimestamp(),
-        'views': [_currentUid],
-        'viewCount': 1,
-        'replyTo': ?replyPayload,
-      };
+      final basePayload = UniChatService.buildMessageBasePayload(
+        senderId: _currentUid,
+        senderName: _currentName,
+        senderEmail: _currentEmail,
+        senderPhotoUrl: currentPhotoUrl,
+        isAnonymous: _isAnonymous,
+        replyTo: replyPayload,
+      );
 
       if (pendingAttachment != null) {
         final uploadedUrl = await FileUploadService().uploadFile(
@@ -619,35 +606,27 @@ class _UniChatScreenState extends State<UniChatScreen> {
 
     setState(() => _sending = true);
     try {
+      final replyPayload = _replyingToMessage != null
+          ? UniChatService.buildReplyPayload(
+              targetMessageId: (_replyingToMessage!['id'] ?? '').toString(),
+              targetData: _replyingToMessage!,
+            )
+          : null;
       final currentPhotoUrl = FirebaseAuth.instance.currentUser?.photoURL;
+      final basePayload = UniChatService.buildMessageBasePayload(
+        senderId: _currentUid,
+        senderName: _currentName,
+        senderEmail: _currentEmail,
+        senderPhotoUrl: currentPhotoUrl,
+        isAnonymous: _isAnonymous,
+        replyTo: replyPayload,
+      );
       final payload = <String, dynamic>{
+        ...basePayload,
         'text': mediaType == 'gif' ? '👾 GIF' : '🎨 Sticker',
         'mediaUrl': mediaUrl,
         'mediaType': mediaType,
-        'senderId': _currentUid,
-        'senderName': _currentName,
-        'senderEmail': _currentEmail,
-        if (currentPhotoUrl != null && currentPhotoUrl.isNotEmpty)
-          'senderPhotoUrl': currentPhotoUrl,
-        'timestamp': FieldValue.serverTimestamp(),
-        'views': [_currentUid],
-        'viewCount': 1,
       };
-
-      if (_replyingToMessage != null) {
-        payload['replyTo'] = {
-          'id': _replyingToMessage!['id'],
-          'text': _replyingToMessage!['text'],
-          'senderName': _replyingToMessage!['senderName'],
-          'senderId': _replyingToMessage!['senderId'] ?? '',
-          if (_replyingToMessage!['mediaUrl'] != null)
-            'mediaUrl': _replyingToMessage!['mediaUrl'],
-          if (_replyingToMessage!['mediaType'] != null)
-            'mediaType': _replyingToMessage!['mediaType'],
-          if (_replyingToMessage!['fileName'] != null)
-            'fileName': _replyingToMessage!['fileName'],
-        };
-      }
 
       await FirebaseFirestore.instance
           .collection('uni_chats')
@@ -1078,7 +1057,7 @@ class _UniChatScreenState extends State<UniChatScreen> {
                     fit: BoxFit.contain,
                     placeholder: (c, _) => const Center(
                       child: M3ExpressiveShapeLoader(
-                        size: 32,
+                        size: 52,
                         showContainer: false,
                         color: Colors.white,
                       ),
@@ -1129,15 +1108,10 @@ class _UniChatScreenState extends State<UniChatScreen> {
     HapticFeedback.lightImpact();
     setState(() {
       _editingMessageId = null;
-      _replyingToMessage = {
-        'id': messageId,
-        'text': data['text'] ?? '',
-        'senderName': data['senderName'] ?? 'Student',
-        'senderId': data['senderId'] ?? '',
-        'mediaUrl': data['mediaUrl'],
-        'mediaType': data['mediaType'],
-        'fileName': data['fileName'],
-      };
+      _replyingToMessage = UniChatService.buildReplyPayload(
+        targetMessageId: messageId,
+        targetData: data,
+      );
     });
     _focusNode.requestFocus();
   }
@@ -1973,9 +1947,17 @@ class _UniChatScreenState extends State<UniChatScreen> {
     final b = docs[bIndex].data() as Map<String, dynamic>? ?? const {};
     if (_isAiMessage(a) != _isAiMessage(b)) return false;
 
+    final anonA = UniChatService.isAnonymousMessage(a);
+    final anonB = UniChatService.isAnonymousMessage(b);
+    if (anonA != anonB) return false;
+
     final senderA = (a['senderId'] ?? '').toString();
     final senderB = (b['senderId'] ?? '').toString();
     if (senderA.isEmpty || senderA != senderB) return false;
+
+    // Never group consecutive anonymous messages from other senders together so
+    // viewers cannot infer that multiple anonymous messages share the same author.
+    if (anonA && senderA != _currentUid) return false;
 
     final tsA = a['timestamp'] as Timestamp?;
     final tsB = b['timestamp'] as Timestamp?;
@@ -2191,7 +2173,7 @@ class _UniChatScreenState extends State<UniChatScreen> {
                     }
 
                     if (snapshot.connectionState == ConnectionState.waiting && !snapshot.hasData) {
-                      return const Center(child: M3ExpressiveShapeLoader(size: 48));
+                      return const Center(child: M3ExpressiveShapeLoader(size: 64));
                     }
                     final allDocs = snapshot.data?.docs ?? [];
                     // Hide reported messages immediately once reports reach 5+ (never delete).
@@ -2472,7 +2454,9 @@ class _UniChatScreenState extends State<UniChatScreen> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          'Replying to ${UtopiaApp.sanitizeDisplayName((_replyingToMessage!['senderName'] ?? 'Student').toString())}',
+                          _replyingToMessage!['isAnonymous'] == true
+                              ? 'Replying to ${UniChatService.anonymousDisplayName}'
+                              : 'Replying to ${UtopiaApp.sanitizeDisplayName((_replyingToMessage!['senderName'] ?? 'Student').toString())}',
                           style: GoogleFonts.inter(
                             color: cs.primary,
                             fontSize: 12,
@@ -2654,6 +2638,69 @@ class _UniChatScreenState extends State<UniChatScreen> {
               ),
             ),
 
+          // Anonymous Mode Banner
+          if (!_moderationState.isCampusChatRestricted &&
+              _isAnonymous &&
+              _editingMessageId == null)
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 7),
+              decoration: BoxDecoration(
+                color: cs.tertiaryContainer.withValues(alpha: 0.45),
+                border: Border(
+                  top: BorderSide(
+                    color: cs.tertiary.withValues(alpha: 0.25),
+                    width: 0.6,
+                  ),
+                ),
+              ),
+              child: Center(
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(
+                    maxWidth: isDesktop ? 880 : double.infinity,
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(
+                        Icons.visibility_off_rounded,
+                        size: 16,
+                        color: cs.tertiary,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'Sending anonymously • Name & photo hidden',
+                          style: GoogleFonts.inter(
+                            color: cs.onSurface,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      GestureDetector(
+                        onTap: _sending
+                            ? null
+                            : () {
+                                HapticFeedback.selectionClick();
+                                setState(() => _isAnonymous = false);
+                              },
+                        child: Text(
+                          'Turn off',
+                          style: GoogleFonts.inter(
+                            color: cs.tertiary,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+
           // Composer Bar (or Restricted Banner if banned from Campus Chat)
           if (_moderationState.isCampusChatRestricted)
             Container(
@@ -2736,7 +2783,7 @@ class _UniChatScreenState extends State<UniChatScreen> {
                   children: [
                     // File & Image Attachment Button
                     Padding(
-                      padding: const EdgeInsets.only(bottom: 2, right: 8),
+                      padding: const EdgeInsets.only(bottom: 2, right: 6),
                       child: Material(
                         color: Colors.transparent,
                         child: InkWell(
@@ -2760,6 +2807,59 @@ class _UniChatScreenState extends State<UniChatScreen> {
                         ),
                       ),
                     ),
+
+                    // Anonymous Mode Toggle Button
+                    if (_editingMessageId == null)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 2, right: 6),
+                        child: Tooltip(
+                          message: _isAnonymous
+                              ? 'Anonymous mode on (tap to disable)'
+                              : 'Send anonymously',
+                          child: Material(
+                            color: Colors.transparent,
+                            child: InkWell(
+                              onTap: _sending
+                                  ? null
+                                  : () {
+                                      HapticFeedback.selectionClick();
+                                      setState(
+                                          () => _isAnonymous = !_isAnonymous);
+                                    },
+                              customBorder: const CircleBorder(),
+                              child: AnimatedContainer(
+                                duration: const Duration(milliseconds: 180),
+                                width: 42,
+                                height: 42,
+                                decoration: BoxDecoration(
+                                  color: _isAnonymous
+                                      ? cs.tertiaryContainer
+                                      : cs.surfaceContainer,
+                                  shape: BoxShape.circle,
+                                  border: _isAnonymous
+                                      ? Border.all(
+                                          color: cs.tertiary
+                                              .withValues(alpha: 0.45),
+                                          width: 1.2,
+                                        )
+                                      : null,
+                                ),
+                                child: Center(
+                                  child: Icon(
+                                    _isAnonymous
+                                        ? Icons.visibility_off_rounded
+                                        : Icons.visibility_off_outlined,
+                                    color: _isAnonymous
+                                        ? cs.onTertiaryContainer
+                                        : cs.onSurfaceVariant,
+                                    size: 20,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
 
                     // Clean stroke-free input pill with quick GIF button
                     Expanded(
@@ -2797,9 +2897,13 @@ class _UniChatScreenState extends State<UniChatScreen> {
                                   ? 'Edit message...'
                                   : (_pendingAttachment != null
                                       ? 'Add a caption (optional)...'
-                                      : (isDesktop
-                                          ? 'Message campus (Enter to send)...'
-                                          : 'Message campus...')),
+                                      : (_isAnonymous
+                                          ? (isDesktop
+                                              ? 'Message anonymously (Enter to send)...'
+                                              : 'Message anonymously...')
+                                          : (isDesktop
+                                              ? 'Message campus (Enter to send)...'
+                                              : 'Message campus...'))),
                               hintStyle: GoogleFonts.inter(
                                 color: cs.onSurfaceVariant
                                     .withValues(alpha: 0.65),
@@ -2847,7 +2951,9 @@ class _UniChatScreenState extends State<UniChatScreen> {
                             width: 42,
                             height: 42,
                             decoration: BoxDecoration(
-                              color: cs.primary,
+                              color: (_isAnonymous && _editingMessageId == null)
+                                  ? cs.tertiary
+                                  : cs.primary,
                               shape: BoxShape.circle,
                             ),
                             child: Center(
@@ -2855,13 +2961,19 @@ class _UniChatScreenState extends State<UniChatScreen> {
                                   ? M3ExpressiveShapeLoader(
                                       size: 18,
                                       showContainer: false,
-                                      color: cs.onPrimary,
+                                      color: (_isAnonymous &&
+                                              _editingMessageId == null)
+                                          ? cs.onTertiary
+                                          : cs.onPrimary,
                                     )
                                   : Icon(
                                       _editingMessageId != null
                                           ? Icons.check_rounded
                                           : Icons.arrow_upward_rounded,
-                                      color: cs.onPrimary,
+                                      color: (_isAnonymous &&
+                                              _editingMessageId == null)
+                                          ? cs.onTertiary
+                                          : cs.onPrimary,
                                       size: 20,
                                     ),
                             ),
@@ -2949,6 +3061,7 @@ class _UniChatScreenState extends State<UniChatScreen> {
     final isOnlyEmojiMsg = mediaUrl == null && _isOnlyEmoji(rawText);
     final isTouched = _touchedMessageIds.contains(messageId);
     final viewCount = _getViewCount(data);
+    final isAnonymousMsg = UniChatService.isAnonymousMessage(data);
     final showSenderIdentity = !isMe && !isGroupedAbove;
     final bottomGap = isGroupedBelow ? 3.0 : 10.0;
 
@@ -2998,12 +3111,35 @@ class _UniChatScreenState extends State<UniChatScreen> {
     }
 
     Widget buildTimestampText({bool insideSentBubble = false, bool isEdited = false}) {
+      final tsColor = insideSentBubble
+          ? sentSubColor
+          : cs.onSurfaceVariant.withValues(alpha: 0.72);
+      final tsText = '${_formatTime(ts)}${isEdited ? ' • edited' : ''}';
+      if (isMe && isAnonymousMsg) {
+        return Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              Icons.visibility_off_rounded,
+              size: 11,
+              color: tsColor,
+            ),
+            const SizedBox(width: 4),
+            Text(
+              'Anonymous • $tsText',
+              style: GoogleFonts.inter(
+                color: tsColor,
+                fontSize: 10.5,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+          ],
+        );
+      }
       return Text(
-        '${_formatTime(ts)}${isEdited ? ' • edited' : ''}',
+        tsText,
         style: GoogleFonts.inter(
-          color: insideSentBubble
-              ? sentSubColor
-              : cs.onSurfaceVariant.withValues(alpha: 0.72),
+          color: tsColor,
           fontSize: 10.5,
           fontWeight: FontWeight.w500,
         ),
@@ -3216,7 +3352,7 @@ class _UniChatScreenState extends State<UniChatScreen> {
                   fit: BoxFit.contain,
                   placeholder: (context, _) => Center(
                     child: M3ExpressiveShapeLoader(
-                      size: 24,
+                      size: 36,
                       showContainer: false,
                       color: cs.primary,
                     ),
@@ -3268,7 +3404,7 @@ class _UniChatScreenState extends State<UniChatScreen> {
                     color: cs.surfaceContainer,
                     child: Center(
                       child: M3ExpressiveShapeLoader(
-                        size: 24,
+                        size: 36,
                         showContainer: false,
                         color: cs.primary,
                       ),
@@ -3338,7 +3474,7 @@ class _UniChatScreenState extends State<UniChatScreen> {
                         color: cs.surfaceContainerHigh,
                         child: Center(
                           child: M3ExpressiveShapeLoader(
-                            size: 22,
+                            size: 36,
                             showContainer: false,
                             color: cs.primary,
                           ),
@@ -3632,9 +3768,23 @@ class _UniChatScreenState extends State<UniChatScreen> {
     Map<String, dynamic>? userData,
     Color color,
     bool isAi,
+    bool isAnonymous,
   }) _resolveSenderInfo(Map<String, dynamic> data, bool isDarkTheme) {
-    final senderId = (data['senderId'] ?? '').toString().trim();
     final isAi = _isAiMessage(data);
+    final isAnonymous = UniChatService.isAnonymousMessage(data);
+    if (isAnonymous) {
+      return (
+        senderId: '',
+        displayName: UniChatService.anonymousDisplayName,
+        email: '',
+        photoUrl: null,
+        userData: null,
+        color: Theme.of(context).colorScheme.tertiary,
+        isAi: false,
+        isAnonymous: true,
+      );
+    }
+    final senderId = (data['senderId'] ?? '').toString().trim();
     final userData = senderId.isNotEmpty ? _userProfilesByUid[senderId] : null;
     final rawName = (userData?['displayName'] ?? data['senderName'] ?? 'Student').toString();
     final cleanName = isAi ? 'Luna AI' : UtopiaApp.sanitizeDisplayName(rawName);
@@ -3652,12 +3802,13 @@ class _UniChatScreenState extends State<UniChatScreen> {
       userData: userData,
       color: color,
       isAi: isAi,
+      isAnonymous: false,
     );
   }
 
   void _openSenderProfile(Map<String, dynamic> data, bool isDarkTheme) {
     final info = _resolveSenderInfo(data, isDarkTheme);
-    if (info.isAi || info.senderId.isEmpty) return;
+    if (info.isAi || info.isAnonymous || info.senderId.isEmpty) return;
     HapticFeedback.selectionClick();
     Navigator.of(context).push(
       buildForwardRoute(
@@ -3675,6 +3826,22 @@ class _UniChatScreenState extends State<UniChatScreen> {
     final cs = Theme.of(context).colorScheme;
     final info = _resolveSenderInfo(data, isDarkTheme);
     final initial = info.displayName.isNotEmpty ? info.displayName[0].toUpperCase() : 'S';
+
+    if (info.isAnonymous) {
+      return Container(
+        width: 32,
+        height: 32,
+        decoration: BoxDecoration(
+          color: cs.tertiaryContainer.withValues(alpha: 0.7),
+          shape: BoxShape.circle,
+        ),
+        child: Icon(
+          Icons.visibility_off_rounded,
+          size: 16,
+          color: cs.onTertiaryContainer,
+        ),
+      );
+    }
 
     if (info.isAi) {
       return Container(
@@ -3718,6 +3885,32 @@ class _UniChatScreenState extends State<UniChatScreen> {
   Widget _buildSenderNameRow(Map<String, dynamic> data, bool isDarkTheme) {
     final cs = Theme.of(context).colorScheme;
     final info = _resolveSenderInfo(data, isDarkTheme);
+    if (info.isAnonymous) {
+      return Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(
+            Icons.visibility_off_rounded,
+            size: 12,
+            color: cs.tertiary,
+          ),
+          const SizedBox(width: 4),
+          Flexible(
+            child: Text(
+              info.displayName,
+              style: GoogleFonts.inter(
+                color: cs.tertiary,
+                fontSize: 12.5,
+                fontWeight: FontWeight.w600,
+                letterSpacing: -0.1,
+              ),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+        ],
+      );
+    }
     final badge = info.isAi
         ? const SizedBox.shrink()
         : RoleBadge.fromUserData(info.userData, size: 13);
@@ -3824,9 +4017,11 @@ class _UniChatScreenState extends State<UniChatScreen> {
     final sentTextColor = cs.onPrimaryContainer;
     final sentDimColor = cs.onPrimaryContainer.withValues(alpha: 0.72);
 
-    final sender = UtopiaApp.sanitizeDisplayName(
-      (replyData['senderName'] ?? 'Student').toString(),
-    );
+    final sender = replyData['isAnonymous'] == true
+        ? UniChatService.anonymousDisplayName
+        : UtopiaApp.sanitizeDisplayName(
+            (replyData['senderName'] ?? 'Student').toString(),
+          );
     final text = _replyPreviewText(Map<String, dynamic>.from(replyData));
     final mediaUrl = replyData['mediaUrl'] as String?;
     final mediaType = (replyData['mediaType'] ?? '').toString();

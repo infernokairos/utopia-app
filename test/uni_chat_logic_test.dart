@@ -35,6 +35,116 @@ void main() {
         UniChatService.isOwnMessage({'senderId': 'luna_ai'}, 'luna_ai'),
         isFalse,
       );
+      expect(
+        UniChatService.isOwnMessage(
+          {'senderId': 'user_1', 'isAnonymous': true},
+          'user_1',
+        ),
+        isTrue,
+      );
+    });
+  });
+
+  group('UniChatService anonymous messaging rules', () {
+    test('detects anonymous human messages and excludes AI messages', () {
+      expect(
+        UniChatService.isAnonymousMessage({'isAnonymous': true, 'senderId': 'u1'}),
+        isTrue,
+      );
+      expect(
+        UniChatService.isAnonymousMessage({'isAnonymous': false, 'senderId': 'u1'}),
+        isFalse,
+      );
+      expect(
+        UniChatService.isAnonymousMessage({'senderId': 'u1'}),
+        isFalse,
+      );
+      expect(
+        UniChatService.isAnonymousMessage(
+          {'isAnonymous': true, 'isLuna': true, 'senderId': 'u1'},
+        ),
+        isFalse,
+      );
+      expect(
+        UniChatService.isAnonymousMessage(
+          {'isAnonymous': true, 'isAi': true, 'senderId': 'u1'},
+        ),
+        isFalse,
+      );
+      expect(
+        UniChatService.isAnonymousMessage(
+          {'isAnonymous': true, 'senderId': 'luna_ai'},
+        ),
+        isFalse,
+      );
+    });
+
+    test('builds anonymous message payload without leaking name, email, or photo', () {
+      final payload = UniChatService.buildMessageBasePayload(
+        senderId: 'uid_secret',
+        senderName: 'John Doe',
+        senderEmail: 'john@campus.edu',
+        senderPhotoUrl: 'https://example.com/avatar.png',
+        isAnonymous: true,
+      );
+
+      expect(payload['senderId'], 'uid_secret');
+      expect(payload['senderName'], UniChatService.anonymousDisplayName);
+      expect(payload['isAnonymous'], isTrue);
+      expect(payload.containsKey('senderEmail'), isFalse);
+      expect(payload.containsKey('senderPhotoUrl'), isFalse);
+      expect(payload['views'], ['uid_secret']);
+      expect(payload['viewCount'], 1);
+    });
+
+    test('builds public message payload with sender metadata intact', () {
+      final payload = UniChatService.buildMessageBasePayload(
+        senderId: 'uid_1',
+        senderName: 'Jane Doe',
+        senderEmail: 'jane@campus.edu',
+        senderPhotoUrl: 'https://example.com/jane.png',
+        isAnonymous: false,
+      );
+
+      expect(payload['senderId'], 'uid_1');
+      expect(payload['senderName'], 'Jane Doe');
+      expect(payload['senderEmail'], 'jane@campus.edu');
+      expect(payload['senderPhotoUrl'], 'https://example.com/jane.png');
+      expect(payload.containsKey('isAnonymous'), isFalse);
+    });
+
+    test('redacts target sender name and id when replying to an anonymous message', () {
+      final reply = UniChatService.buildReplyPayload(
+        targetMessageId: 'msg_99',
+        targetData: {
+          'senderId': 'uid_hidden',
+          'senderName': 'Should Not Leak',
+          'isAnonymous': true,
+          'text': 'Anonymous thought',
+        },
+      );
+
+      expect(reply['id'], 'msg_99');
+      expect(reply['senderName'], UniChatService.anonymousDisplayName);
+      expect(reply['senderId'], '');
+      expect(reply['isAnonymous'], isTrue);
+      expect(reply['text'], 'Anonymous thought');
+    });
+
+    test('preserves sender name and id when replying to a public message', () {
+      final reply = UniChatService.buildReplyPayload(
+        targetMessageId: 'msg_100',
+        targetData: {
+          'senderId': 'uid_public',
+          'senderName': 'Alex',
+          'text': 'Hello!',
+        },
+      );
+
+      expect(reply['id'], 'msg_100');
+      expect(reply['senderName'], 'Alex');
+      expect(reply['senderId'], 'uid_public');
+      expect(reply.containsKey('isAnonymous'), isFalse);
     });
   });
 

@@ -1058,7 +1058,7 @@ class _CloudinaryFileBlockWidgetState extends State<CloudinaryFileBlockWidget> {
                       color: U.surface,
                       alignment: Alignment.center,
                       child: M3ExpressiveShapeLoader(
-                        size: 36,
+                        size: 48,
                         showContainer: false,
                         color: U.primary,
                       ),

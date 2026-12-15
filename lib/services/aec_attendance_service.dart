@@ -9,27 +9,90 @@ import 'package:flutter/foundation.dart';
 import 'attendance_cache_service.dart';
 import 'attendance_service.dart';
 
+class _AecRoutes {
+  const _AecRoutes(this.prefix);
+
+  final String prefix;
+
+  String get loginPath => '$prefix/default.aspx';
+  String get studentMasterPath => '$prefix/StudentMaster.aspx';
+  String get attendancePagePath =>
+      '$prefix/Academics/StudentAttendance.aspx?scrid=3&showtype=SA';
+  String get attendancePath =>
+      '$prefix/Academics/studentattendance.aspx/ShowAttendance';
+  String get ajaxJsPath => '$prefix/JSFiles/AjaxMethods.js';
+  String get authCheckPath => '$prefix/authcheck.aspx';
+  String get marksPath => '$prefix/Academics/StudentMarksReport.aspx?scrid=15';
+  String get collegeCode => prefix == '/aec' ? 'aec' : 'acet';
+}
+
+class _CachedAecSession {
+  const _CachedAecSession({
+    required this.key,
+    required this.rollNumber,
+    required this.cookies,
+    required this.authenticatedAt,
+  });
+
+  final String key;
+  final String rollNumber;
+  final Map<String, String> cookies;
+  final DateTime authenticatedAt;
+
+  bool get isFresh =>
+      DateTime.now().difference(authenticatedAt) < const Duration(minutes: 10);
+}
+
 class AecAttendanceService {
   static const String _portalHost = 'info.aec.edu.in';
   static const String _aesSecret = '8701661282118308';
-  static String _prefix = '/acet';
-  static String get _loginPath => '$_prefix/default.aspx';
-  static String get _studentMasterPath => '$_prefix/StudentMaster.aspx';
-  static String get _attendancePagePath =>
-      '$_prefix/Academics/StudentAttendance.aspx?scrid=3&showtype=SA';
-  static String get _attendancePath =>
-      '$_prefix/Academics/studentattendance.aspx/ShowAttendance';
-  static String get _ajaxJsPath => '$_prefix/JSFiles/AjaxMethods.js';
-  static String get _authCheckPath => '$_prefix/authcheck.aspx';
-  static String get _marksPath =>
-      '$_prefix/Academics/StudentMarksReport.aspx?scrid=15';
 
   static const Duration _timeout = Duration(seconds: 20);
-  static String _userAgent =
+  static const String _userAgent =
       'Mozilla/5.0 (Linux; Android 14; vivo I2305) '
       'AppleWebKit/537.36 (KHTML, like Gecko) '
       'Chrome/123.0.0.0 Mobile Safari/537.36';
   static const bool _isReleaseBuild = kReleaseMode;
+
+  static final Map<String, _CachedAecSession> _sessionCache = {};
+  static final Map<String, Future<Map<String, String>>> _inFlightLogins = {};
+  static int _sessionEpoch = 0;
+
+  static _AecRoutes _routesFor(String college) {
+    final prefix = (college.toLowerCase() == 'aec') ? '/aec' : '/acet';
+    return _AecRoutes(prefix);
+  }
+
+  static void _emit(
+    AttendanceStatusCallback? onStatus,
+    AttendanceFetchStage stage,
+    String message,
+    String rollNumber,
+    String college,
+  ) {
+    if (onStatus == null) return;
+    onStatus(
+      AttendanceFetchStatus(
+        stage: stage,
+        message: message,
+        rollNumber: rollNumber,
+        college: college,
+        timestamp: DateTime.now(),
+      ),
+    );
+  }
+
+  /// Clears cached in-memory ACET/AEC session cookies.
+  static void clearSessionCache({String? rollNumber}) {
+    _sessionEpoch += 1;
+    if (rollNumber == null || rollNumber.trim().isEmpty) {
+      _sessionCache.clear();
+      _inFlightLogins.clear();
+      return;
+    }
+    final normalized = rollNumber.trim().toUpperCase();
+    _sessionCache.removeWhere((_, session) => session.rollNumber == normalized);
+  }
 
   static String formatPortalDate(DateTime dt) {
     final day = dt.day.toString().padLeft(2, '0');
@@ -260,9 +323,7 @@ class AecAttendanceService {
           lower.contains('id') ||
           lower.contains('roll') ||
           lower.contains('login')) {
-        if (userFieldName == null) {
-          userFieldName = fieldName;
-        }
+        userFieldName ??= fieldName;
       }
     }
 
@@ -286,9 +347,7 @@ class AecAttendanceService {
       if (lower.contains('pwd') ||
           lower.contains('password') ||
           lower.contains('pass')) {
-        if (passwordFieldName == null) {
-          passwordFieldName = fieldName;
-        }
+        passwordFieldName ??= fieldName;
       }
     }
 
@@ -702,13 +761,24 @@ class AecAttendanceService {
     HttpClient client,
     Map<String, String> cookies,
     String traceId,
+    _AecRoutes routes,
+    String rollNumber,
+    AttendanceStatusCallback? onStatus,
   ) async {
     final sw = Stopwatch()..start();
+
+    _emit(
+      onStatus,
+      AttendanceFetchStage.loadingPage,
+      'Opening login page',
+      rollNumber,
+      routes.collegeCode,
+    );
 
     final initial = await _sendRequest(
       client,
       method: 'GET',
-      path: _loginPath,
+      path: routes.loginPath,
       cookies: cookies,
       followRedirects: true,
       traceId: traceId,
@@ -721,7 +791,7 @@ class AecAttendanceService {
       traceId: traceId,
       step: 'GET default.aspx (initial)',
       method: 'GET',
-      path: _loginPath,
+      path: routes.loginPath,
       statusCode: initial.statusCode,
       location: initial.location,
       cookies: cookies,
@@ -743,11 +813,19 @@ class AecAttendanceService {
       return initial.body;
     }
 
+    _emit(
+      onStatus,
+      AttendanceFetchStage.solvingCaptcha,
+      'Verifying portal gate',
+      rollNumber,
+      routes.collegeCode,
+    );
+
     var swAuthCheck = Stopwatch()..start();
     final authCheck = await _sendRequest(
       client,
       method: 'GET',
-      path: _authCheckPath,
+      path: routes.authCheckPath,
       cookies: cookies,
       followRedirects: true,
       traceId: traceId,
@@ -759,7 +837,7 @@ class AecAttendanceService {
       traceId: traceId,
       step: 'GET authcheck.aspx',
       method: 'GET',
-      path: _authCheckPath,
+      path: routes.authCheckPath,
       statusCode: authCheck.statusCode,
       location: authCheck.location,
       cookies: cookies,
@@ -777,7 +855,7 @@ class AecAttendanceService {
     final retry = await _sendRequest(
       client,
       method: 'GET',
-      path: _loginPath,
+      path: routes.loginPath,
       cookies: cookies,
       followRedirects: true,
       traceId: traceId,
@@ -796,7 +874,7 @@ class AecAttendanceService {
       traceId: traceId,
       step: 'GET default.aspx (retry)',
       method: 'GET',
-      path: _loginPath,
+      path: routes.loginPath,
       statusCode: retry.statusCode,
       location: retry.location,
       cookies: cookies,
@@ -814,6 +892,16 @@ class AecAttendanceService {
       body: retry.body,
     );
 
+    if (retry.body.contains('__VIEWSTATE')) {
+      _emit(
+        onStatus,
+        AttendanceFetchStage.captchaSolved,
+        'Portal gate verified',
+        rollNumber,
+        routes.collegeCode,
+      );
+    }
+
     return retry.body;
   }
 
@@ -821,12 +909,18 @@ class AecAttendanceService {
     HttpClient client,
     Map<String, String> cookies,
     String traceId,
+    _AecRoutes routes,
+    String rollNumber,
+    AttendanceStatusCallback? onStatus,
   ) async {
     var sw = Stopwatch()..start();
     final html = await _getLoginPageHtmlWithGateHandling(
       client,
       cookies,
       traceId,
+      routes,
+      rollNumber,
+      onStatus,
     );
     sw.stop();
 
@@ -863,17 +957,90 @@ class AecAttendanceService {
     );
   }
 
+  static Future<Map<String, String>> _ensureSessionCookies(
+    HttpClient client,
+    String rollNumber,
+    String password,
+    String traceId,
+    _AecRoutes routes, {
+    bool forceRefresh = false,
+    AttendanceStatusCallback? onStatus,
+  }) async {
+    final normalizedRoll = rollNumber.trim().toUpperCase();
+    final sessionKey = '${routes.prefix}|$normalizedRoll|${password.hashCode}';
+
+    final cached = _sessionCache[sessionKey];
+    if (!forceRefresh && cached != null && cached.isFresh) {
+      _emit(
+        onStatus,
+        AttendanceFetchStage.loginSuccess,
+        'Using active session',
+        normalizedRoll,
+        routes.collegeCode,
+      );
+      return Map<String, String>.from(cached.cookies);
+    }
+
+    final existing = _inFlightLogins[sessionKey];
+    if (!forceRefresh && existing != null) {
+      final shared = await existing;
+      return Map<String, String>.from(shared);
+    }
+
+    final epochAtStart = _sessionEpoch;
+    final Future<Map<String, String>> task = () async {
+      final cookies = <String, String>{};
+      await _login(
+        client,
+        rollNumber,
+        password,
+        cookies,
+        traceId,
+        routes: routes,
+        onStatus: onStatus,
+      );
+      if (epochAtStart == _sessionEpoch) {
+        _sessionCache[sessionKey] = _CachedAecSession(
+          key: sessionKey,
+          rollNumber: normalizedRoll,
+          cookies: Map<String, String>.from(cookies),
+          authenticatedAt: DateTime.now(),
+        );
+      }
+      return cookies;
+    }();
+
+    _inFlightLogins[sessionKey] = task;
+    unawaited(
+      task.whenComplete(() {
+        if (identical(_inFlightLogins[sessionKey], task)) {
+          _inFlightLogins.remove(sessionKey);
+        }
+      }),
+    );
+    return Map<String, String>.from(await task);
+  }
+
   static Future<void> _login(
     HttpClient client,
     String rollNumber,
     String password,
     Map<String, String> cookies,
     String traceId, {
+    required _AecRoutes routes,
     bool debugNoRedirect = false,
+    AttendanceStatusCallback? onStatus,
   }) async {
     try {
       final tokensSw = Stopwatch()..start();
-      final pageData = await _getLoginPageData(client, cookies, traceId);
+      final pageData = await _getLoginPageData(
+        client,
+        cookies,
+        traceId,
+        routes,
+        rollNumber,
+        onStatus,
+      );
       tokensSw.stop();
 
       _debugStep(
@@ -881,6 +1048,11 @@ class AecAttendanceService {
         step: '_getLoginPageData',
         elapsedMs: tokensSw.elapsedMilliseconds,
       );
+
+      if (!_looksLikeLoginPage(pageData.html) &&
+          !pageData.hiddenFields.containsKey('__VIEWSTATE')) {
+        throw Exception('Could not reach the college portal login page');
+      }
 
       final encSw = Stopwatch()..start();
       final encryptedPassword = await _encryptPassword(password);
@@ -950,13 +1122,21 @@ class AecAttendanceService {
         );
       }
 
+      _emit(
+        onStatus,
+        AttendanceFetchStage.signingIn,
+        'Signing in',
+        rollNumber,
+        routes.collegeCode,
+      );
+
       final followRedirectsLogin = !debugNoRedirect;
 
       final postSw = Stopwatch()..start();
       final response = await _sendRequest(
         client,
         method: 'POST',
-        path: _loginPath,
+        path: routes.loginPath,
         cookies: cookies,
         followRedirects: followRedirectsLogin,
         contentType: 'application/x-www-form-urlencoded',
@@ -966,7 +1146,7 @@ class AecAttendanceService {
             .join('&'),
         extraHeaders: {
           'origin': 'https://$_portalHost',
-          HttpHeaders.refererHeader: 'https://$_portalHost$_loginPath',
+          HttpHeaders.refererHeader: 'https://$_portalHost${routes.loginPath}',
           HttpHeaders.acceptHeader:
               'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
         },
@@ -983,7 +1163,7 @@ class AecAttendanceService {
         traceId: traceId,
         step: 'POST default.aspx (login)',
         expectedStatus: 302,
-        expectedLocation: '$_prefix/StudentMaster.aspx',
+        expectedLocation: '${routes.prefix}/StudentMaster.aspx',
         expectedSetsFrmAuth: true,
         gotStatus: response.statusCode,
         gotLocation: response.location,
@@ -995,7 +1175,7 @@ class AecAttendanceService {
         traceId: traceId,
         step: 'POST default.aspx (login)',
         method: 'POST',
-        path: _loginPath,
+        path: routes.loginPath,
         statusCode: response.statusCode,
         location: response.location,
         cookies: cookies,
@@ -1023,11 +1203,11 @@ class AecAttendanceService {
       final studentMaster = await _sendRequest(
         client,
         method: 'GET',
-        path: _studentMasterPath,
+        path: routes.studentMasterPath,
         cookies: cookies,
         followRedirects: true,
         extraHeaders: {
-          HttpHeaders.refererHeader: 'https://$_portalHost$_loginPath',
+          HttpHeaders.refererHeader: 'https://$_portalHost${routes.loginPath}',
         },
         traceId: traceId,
         stepName: 'GET StudentMaster.aspx',
@@ -1064,6 +1244,14 @@ class AecAttendanceService {
         throw Exception('Invalid credentials');
       }
 
+      _emit(
+        onStatus,
+        AttendanceFetchStage.loginSuccess,
+        'Login successful',
+        rollNumber,
+        routes.collegeCode,
+      );
+
       final prevSessionId = sessionId;
       _debugCookieChange(
         traceId: traceId,
@@ -1076,7 +1264,7 @@ class AecAttendanceService {
         traceId: traceId,
         step: 'GET StudentMaster.aspx',
         method: 'GET',
-        path: _studentMasterPath,
+        path: routes.studentMasterPath,
         statusCode: studentMaster.statusCode,
         location: studentMaster.location,
         cookies: cookies,
@@ -1091,7 +1279,9 @@ class AecAttendanceService {
     } on FormatException {
       rethrow;
     } catch (e) {
-      if (e is Exception && e.toString().contains('Invalid credentials')) {
+      if (e is Exception &&
+          (e.toString().contains('Invalid credentials') ||
+              e.toString().contains('Could not reach'))) {
         rethrow;
       }
       throw Exception('Could not sign in to the college portal');
@@ -1105,11 +1295,12 @@ class AecAttendanceService {
     String fromDate = '',
     String toDate = '',
     AttendanceRangeMode mode = AttendanceRangeMode.period,
+    AttendanceStatusCallback? onStatus,
   }) async {
-    _prefix = (college.toLowerCase() == 'aec') ? '/aec' : '/acet';
+    final routes = _routesFor(college);
     final traceId = _generateTraceId();
     final client = HttpClient()..connectionTimeout = _timeout;
-    final cookies = <String, String>{};
+    var cookies = <String, String>{};
     final overallSw = Stopwatch()..start();
 
     if (!_isReleaseBuild) {
@@ -1119,7 +1310,14 @@ class AecAttendanceService {
 
     try {
       final loginSw = Stopwatch()..start();
-      await _login(client, rollNumber, password, cookies, traceId);
+      cookies = await _ensureSessionCookies(
+        client,
+        rollNumber,
+        password,
+        traceId,
+        routes,
+        onStatus: onStatus,
+      );
       loginSw.stop();
       _debugStep(
         traceId: traceId,
@@ -1128,21 +1326,51 @@ class AecAttendanceService {
       );
 
       final sm1Sw = Stopwatch()..start();
-      final sm1 = await _sendRequest(
+      var sm1 = await _sendRequest(
         client,
         method: 'GET',
-        path: _studentMasterPath,
+        path: routes.studentMasterPath,
         cookies: cookies,
         followRedirects: true,
         traceId: traceId,
         stepName: 'GET StudentMaster.aspx (post-login)',
       );
       sm1Sw.stop();
+
+      if (sm1.statusCode == HttpStatus.unauthorized ||
+          _looksLikeLoginPage(sm1.body)) {
+        _emit(
+          onStatus,
+          AttendanceFetchStage.recovering,
+          'Session expired, refreshing',
+          rollNumber,
+          routes.collegeCode,
+        );
+        cookies = await _ensureSessionCookies(
+          client,
+          rollNumber,
+          password,
+          traceId,
+          routes,
+          forceRefresh: true,
+          onStatus: onStatus,
+        );
+        sm1 = await _sendRequest(
+          client,
+          method: 'GET',
+          path: routes.studentMasterPath,
+          cookies: cookies,
+          followRedirects: true,
+          traceId: traceId,
+          stepName: 'GET StudentMaster.aspx (refreshed)',
+        );
+      }
+
       _debugPortalHop(
         traceId: traceId,
         step: 'GET StudentMaster.aspx (post-login)',
         method: 'GET',
-        path: _studentMasterPath,
+        path: routes.studentMasterPath,
         statusCode: sm1.statusCode,
         location: sm1.location,
         cookies: cookies,
@@ -1157,7 +1385,19 @@ class AecAttendanceService {
 
       Map<String, dynamic>? academicInsights;
       try {
-        academicInsights = await _fetchAndParseMarks(client, cookies, traceId);
+        _emit(
+          onStatus,
+          AttendanceFetchStage.fetchingMarks,
+          'Fetching marks',
+          rollNumber,
+          routes.collegeCode,
+        );
+        academicInsights = await _fetchAndParseMarks(
+          client,
+          cookies,
+          traceId,
+          routes,
+        );
         if (academicInsights != null) {
           unawaited(AttendanceCacheService.saveAcademicInsights(
             rollNumber: rollNumber,
@@ -1171,11 +1411,19 @@ class AecAttendanceService {
         }
       }
 
+      _emit(
+        onStatus,
+        AttendanceFetchStage.fetchingAttendance,
+        'Fetching attendance',
+        rollNumber,
+        routes.collegeCode,
+      );
+
       final attPageSw = Stopwatch()..start();
       final attendancePageResponse = await _sendRequest(
         client,
         method: 'GET',
-        path: _attendancePagePath,
+        path: routes.attendancePagePath,
         cookies: cookies,
         followRedirects: true,
         traceId: traceId,
@@ -1187,7 +1435,7 @@ class AecAttendanceService {
         traceId: traceId,
         step: 'GET StudentAttendance.aspx',
         method: 'GET',
-        path: _attendancePagePath,
+        path: routes.attendancePagePath,
         statusCode: attendancePageResponse.statusCode,
         location: attendancePageResponse.location,
         cookies: cookies,
@@ -1235,7 +1483,7 @@ class AecAttendanceService {
       await _sendRequest(
         client,
         method: 'GET',
-        path: _ajaxJsPath,
+        path: routes.ajaxJsPath,
         cookies: cookies,
         followRedirects: true,
         traceId: traceId,
@@ -1301,7 +1549,8 @@ class AecAttendanceService {
 
       final extraHeaders = <String, String>{
         'origin': 'https://$_portalHost',
-        HttpHeaders.refererHeader: 'https://$_portalHost$_attendancePagePath',
+        HttpHeaders.refererHeader:
+            'https://$_portalHost${routes.attendancePagePath}',
         'x-requested-with': 'XMLHttpRequest',
         HttpHeaders.acceptHeader: 'application/json, text/javascript, */*',
         'cache-control': 'no-cache',
@@ -1316,7 +1565,7 @@ class AecAttendanceService {
         print(
           '[$traceId][BUILD] ShowAttendance headers: '
           'origin=https://$_portalHost, '
-          'referer=https://$_portalHost$_attendancePagePath, '
+          'referer=https://$_portalHost${routes.attendancePagePath}, '
           'x-requested-with=XMLHttpRequest, '
           'accept=application/json..., '
           'cache-control=no-cache, pragma=no-cache, '
@@ -1329,7 +1578,7 @@ class AecAttendanceService {
       final response = await _sendRequest(
         client,
         method: 'POST',
-        path: _attendancePath,
+        path: routes.attendancePath,
         cookies: cookies,
         followRedirects: false,
         contentType: 'application/json; charset=UTF-8',
@@ -1392,6 +1641,14 @@ class AecAttendanceService {
         throw Exception('Could not fetch attendance right now');
       }
 
+      _emit(
+        onStatus,
+        AttendanceFetchStage.parsing,
+        'Parsing records',
+        rollNumber,
+        routes.collegeCode,
+      );
+
       String attendanceHtml;
       try {
         final decoded = jsonDecode(response.body) as Map<String, dynamic>;
@@ -1404,6 +1661,19 @@ class AecAttendanceService {
       final parseSw = Stopwatch()..start();
       final parsed = _parseAttendanceHtml(attendanceHtml);
       parseSw.stop();
+
+      if ((parsed['subjects'] as List).isNotEmpty ||
+          (parsed['hasReport'] as bool? ?? false)) {
+        final normalizedRoll = rollNumber.trim().toUpperCase();
+        final sessionKey =
+            '${routes.prefix}|$normalizedRoll|${password.hashCode}';
+        _sessionCache[sessionKey] = _CachedAecSession(
+          key: sessionKey,
+          rollNumber: normalizedRoll,
+          cookies: Map<String, String>.from(cookies),
+          authenticatedAt: DateTime.now(),
+        );
+      }
 
       _debugCookieChange(
         traceId: traceId,
@@ -1491,6 +1761,7 @@ class AecAttendanceService {
     } catch (e) {
       if (e is Exception &&
           (e.toString().contains('Invalid credentials') ||
+              e.toString().contains('Could not reach') ||
               e.toString().contains('Attendance data was not found') ||
               e.toString().contains('Could not fetch attendance') ||
               e.toString().contains(
@@ -2155,15 +2426,78 @@ class AecAttendanceService {
     String rollNumber,
     String password, {
     String college = 'acet',
+    AttendanceStatusCallback? onStatus,
   }) async {
-    _prefix = (college.toLowerCase() == 'aec') ? '/aec' : '/acet';
+    final routes = _routesFor(college);
     final traceId = _generateTraceId();
     final client = HttpClient()..connectionTimeout = _timeout;
-    final cookies = <String, String>{};
 
     try {
-      await _login(client, rollNumber, password, cookies, traceId);
-      final academicInsights = await _fetchAndParseMarks(client, cookies, traceId);
+      var cookies = await _ensureSessionCookies(
+        client,
+        rollNumber,
+        password,
+        traceId,
+        routes,
+        onStatus: onStatus,
+      );
+      _emit(
+        onStatus,
+        AttendanceFetchStage.fetchingMarks,
+        'Fetching marks',
+        rollNumber,
+        routes.collegeCode,
+      );
+      var academicInsights = await _fetchAndParseMarks(
+        client,
+        cookies,
+        traceId,
+        routes,
+      );
+      if (academicInsights == null) {
+        // Auto-refresh once if session might have expired
+        final smCheck = await _sendRequest(
+          client,
+          method: 'GET',
+          path: routes.studentMasterPath,
+          cookies: cookies,
+          followRedirects: true,
+          traceId: traceId,
+          stepName: 'GET StudentMaster.aspx (marks session check)',
+        );
+        if (smCheck.statusCode == HttpStatus.unauthorized ||
+            _looksLikeLoginPage(smCheck.body)) {
+          _emit(
+            onStatus,
+            AttendanceFetchStage.recovering,
+            'Session expired, refreshing',
+            rollNumber,
+            routes.collegeCode,
+          );
+          cookies = await _ensureSessionCookies(
+            client,
+            rollNumber,
+            password,
+            traceId,
+            routes,
+            forceRefresh: true,
+            onStatus: onStatus,
+          );
+          _emit(
+            onStatus,
+            AttendanceFetchStage.fetchingMarks,
+            'Fetching marks',
+            rollNumber,
+            routes.collegeCode,
+          );
+          academicInsights = await _fetchAndParseMarks(
+            client,
+            cookies,
+            traceId,
+            routes,
+          );
+        }
+      }
       if (academicInsights != null) {
         await AttendanceCacheService.saveAcademicInsights(
           rollNumber: rollNumber,
@@ -2180,21 +2514,25 @@ class AecAttendanceService {
     HttpClient client,
     Map<String, String> cookies,
     String? traceId,
+    _AecRoutes routes,
   ) async {
     final marksResponse = await _sendRequest(
       client,
       method: 'GET',
-      path: _marksPath,
+      path: routes.marksPath,
       cookies: cookies,
       followRedirects: true,
       extraHeaders: {
-        HttpHeaders.refererHeader: 'https://$_portalHost$_studentMasterPath',
+        HttpHeaders.refererHeader:
+            'https://$_portalHost${routes.studentMasterPath}',
       },
       traceId: traceId,
       stepName: 'GET StudentMarksReport.aspx',
     );
 
-    if (marksResponse.statusCode != 200 || marksResponse.body.isEmpty) {
+    if (marksResponse.statusCode != 200 ||
+        marksResponse.body.isEmpty ||
+        _looksLikeLoginPage(marksResponse.body)) {
       return null;
     }
 
@@ -2207,9 +2545,11 @@ class AecAttendanceService {
     String ashxPath;
     if (ashxMatch != null) {
       final matched = ashxMatch.group(1)!;
-      ashxPath = matched.startsWith('/') ? matched : '$_prefix/ajax/$matched';
+      ashxPath =
+          matched.startsWith('/') ? matched : '${routes.prefix}/ajax/$matched';
     } else {
-      ashxPath = '$_prefix/ajax/Academics_StudentMarksReport,App_Web_studentmarksreport.aspx.a2a1b31c.ashx';
+      ashxPath =
+          '${routes.prefix}/ajax/Academics_StudentMarksReport,App_Web_studentmarksreport.aspx.a2a1b31c.ashx';
     }
 
     final rpcPath = '$ashxPath?_method=ShowMarks&_session=rw';
@@ -2227,7 +2567,7 @@ class AecAttendanceService {
         'X-AjaxPro-Method': 'ShowMarks',
         'Ajax-Method': 'ShowMarks',
         'origin': 'https://$_portalHost',
-        HttpHeaders.refererHeader: 'https://$_portalHost$_marksPath',
+        HttpHeaders.refererHeader: 'https://$_portalHost${routes.marksPath}',
       },
       traceId: traceId,
       stepName: 'POST ShowMarks (AjaxPro RPC)',
@@ -2247,7 +2587,7 @@ class AecAttendanceService {
           'X-AjaxPro-Method': 'ShowMarks',
           'Ajax-Method': 'ShowMarks',
           'origin': 'https://$_portalHost',
-          HttpHeaders.refererHeader: 'https://$_portalHost$_marksPath',
+          HttpHeaders.refererHeader: 'https://$_portalHost${routes.marksPath}',
         },
         traceId: traceId,
         stepName: 'POST ShowMarks (AjaxPro RPC {})',
@@ -2259,14 +2599,14 @@ class AecAttendanceService {
       showMarksRes = await _sendRequest(
         client,
         method: 'POST',
-        path: '$_prefix/Academics/StudentMarksReport.aspx/ShowMarks',
+        path: '${routes.prefix}/Academics/StudentMarksReport.aspx/ShowMarks',
         cookies: cookies,
         followRedirects: false,
         contentType: 'application/json; charset=UTF-8',
         body: '{}',
         extraHeaders: {
           'origin': 'https://$_portalHost',
-          HttpHeaders.refererHeader: 'https://$_portalHost$_marksPath',
+          HttpHeaders.refererHeader: 'https://$_portalHost${routes.marksPath}',
           'X-Requested-With': 'XMLHttpRequest',
         },
         traceId: traceId,

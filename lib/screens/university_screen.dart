@@ -492,7 +492,7 @@ class _UniversityScreenState extends State<UniversityScreen> {
             if (_isLoading)
               const Expanded(
                 child: Center(
-                  child: M3ExpressiveShapeLoader(size: 48),
+                  child: M3ExpressiveShapeLoader(size: 64),
                 ),
               )
             else

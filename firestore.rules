@@ -467,6 +467,34 @@ service cloud.firestore {
         request.resource.data.status == 'pending';
       allow update, delete: if false;
     }
+
+    // ── Quick Login Username Registry (Strict Uniqueness) ────────────────
+    match /usernames/{username} {
+      allow get: if isSignedIn();
+      allow list: if false;
+      allow create: if isSignedIn() &&
+        request.resource.data.uid == request.auth.uid &&
+        !exists(/databases/$(database)/documents/usernames/$(username));
+      allow update: if false;
+      allow delete: if isSignedIn() &&
+        resource.data.uid == request.auth.uid;
+    }
+
+    // ── Public Timetables ─────────────────────────────────────────────────
+    match /public_timetables/{timetableId} {
+      allow read: if isSignedIn();
+      allow create: if isSignedIn() &&
+        !isAccountBlocked() &&
+        request.resource.data.authorUid == request.auth.uid;
+      allow update: if isSignedIn() && (
+        request.auth.uid == resource.data.authorUid ||
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['useCount', 'updatedAt'])
+      );
+      allow delete: if isSignedIn() && (
+        request.auth.uid == resource.data.authorUid ||
+        isAdminOrAbove()
+      );
+    }
   }
 }
 
