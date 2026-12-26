@@ -882,6 +882,11 @@ class _QuickLoginSheetState extends State<_QuickLoginSheet> {
       return;
     }
 
+    if (_isJoinMode) {
+      final confirmed = await _confirmTempQuickAccount();
+      if (!confirmed || !mounted) return;
+    }
+
     setState(() {
       _loading = true;
       _error = null;
@@ -910,6 +915,66 @@ class _QuickLoginSheetState extends State<_QuickLoginSheet> {
         _error = clean.isEmpty ? 'Authentication failed. Please try again.' : clean;
       });
     }
+  }
+
+  Future<bool> _confirmTempQuickAccount() async {
+    final cs = Theme.of(context).colorScheme;
+    final res = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: cs.surfaceContainerHigh,
+        surfaceTintColor: Colors.transparent,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+        title: Row(
+          children: [
+            Icon(Icons.timer_outlined, color: cs.error, size: 22),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                'Temporary 24-hour account',
+                style: GoogleFonts.inter(
+                  fontSize: 17,
+                  fontWeight: FontWeight.w700,
+                  color: cs.onSurface,
+                ),
+              ),
+            ),
+          ],
+        ),
+        content: Text(
+          'New Quick Login accounts expire and are permanently deleted after 24 hours (including all saved data).\n\nLink a Google account inside Settings anytime before 24 hours to keep your account permanently.',
+          style: GoogleFonts.inter(
+            fontSize: 13.5,
+            height: 1.45,
+            color: cs.onSurfaceVariant,
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: Text(
+              'Cancel',
+              style: GoogleFonts.inter(fontWeight: FontWeight.w600),
+            ),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            style: FilledButton.styleFrom(
+              backgroundColor: cs.primary,
+              foregroundColor: cs.onPrimary,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(12),
+              ),
+            ),
+            child: Text(
+              'Create 24h account',
+              style: GoogleFonts.inter(fontWeight: FontWeight.w600),
+            ),
+          ),
+        ],
+      ),
+    );
+    return res == true;
   }
 
   @override
@@ -968,11 +1033,11 @@ class _QuickLoginSheetState extends State<_QuickLoginSheet> {
                               const SizedBox(height: 2),
                               Text(
                                 _isJoinMode
-                                    ? 'Create a unique username & password'
+                                    ? 'Temporary 24-hour account · Deleted after 24h'
                                     : 'Sign in quickly from any browser',
                                 style: GoogleFonts.inter(
                                   fontSize: 12.5,
-                                  color: cs.onSurfaceVariant,
+                                  color: _isJoinMode ? cs.error : cs.onSurfaceVariant,
                                 ),
                               ),
                             ],
@@ -1207,6 +1272,45 @@ class _QuickLoginSheetState extends State<_QuickLoginSheet> {
                               ),
                             ),
                     ),
+                    if (_isJoinMode) ...[
+                      const SizedBox(height: 14),
+                      Container(
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: cs.errorContainer.withValues(alpha: 0.65),
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(
+                            color: cs.error.withValues(alpha: 0.28),
+                          ),
+                        ),
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Padding(
+                              padding: const EdgeInsets.only(top: 1),
+                              child: Icon(
+                                Icons.warning_amber_rounded,
+                                size: 18,
+                                color: cs.onErrorContainer,
+                              ),
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Text(
+                                'Expires in 24 hours: New Quick Login accounts are permanently deleted after 24h. Link a Google account in Settings to keep your account.',
+                                style: GoogleFonts.inter(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w500,
+                                  height: 1.38,
+                                  color: cs.onErrorContainer,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+
                     const SizedBox(height: 18),
 
                     FilledButton(

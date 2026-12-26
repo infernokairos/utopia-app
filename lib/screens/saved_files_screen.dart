@@ -1,4 +1,7 @@
+import 'dart:async';
+
 import 'package:cached_network_image/cached_network_image.dart';
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -16,28 +19,68 @@ import '../widgets/academics_widgets.dart'
     show formatRelativeTimeShort, iconForFileExtension;
 import '../widgets/m3_expressive_shape_loader.dart';
 import '../widgets/minimal_media_viewers.dart';
+import '../widgets/saved_files_sheets.dart';
 import '../widgets/utopia_snackbar.dart';
 
-/// Simple, cross-device Saved Files vault for sending files and quick notes
-/// between phones and college lab PCs / web browsers.
+/// Simple, cross-device Saved Files vault (with Google Drive-style folders,
+/// rename, move, and direct friend chat sharing).
 class SavedFilesScreen extends StatefulWidget {
   const SavedFilesScreen({
     super.key,
     this.initialItemsOverride,
+    this.onRefreshOverride,
+    this.onRegisterBackHandler,
+    this.onCreateFolderOverride,
+    this.onRenameItemOverride,
+    this.onMoveItemOverride,
+    this.onDeleteItemOverride,
+    this.friendsStreamOverride,
+    this.onSendToFriendOverride,
   });
 
   /// Optional test override to render deterministically without Firebase.
   final List<SavedFileItem>? initialItemsOverride;
 
+  /// Optional test override for manual/pull-to-refresh reload.
+  final Future<List<SavedFileItem>> Function()? onRefreshOverride;
+
+  /// Optional back-handler registration for desktop shell navigation.
+  final void Function(bool Function()?)? onRegisterBackHandler;
+
+  /// Optional test overrides for folder/item mutations & friend sharing.
+  final Future<SavedFileItem> Function(String name, String? parentId)?
+      onCreateFolderOverride;
+  final Future<void> Function(SavedFileItem item, String newName)?
+      onRenameItemOverride;
+  final Future<void> Function(SavedFileItem item, String? targetFolderId)?
+      onMoveItemOverride;
+  final Future<void> Function(SavedFileItem item)? onDeleteItemOverride;
+  final Stream<List<Map<String, dynamic>>>? friendsStreamOverride;
+  final Future<void> Function(
+    String otherUid,
+    String otherName,
+    List<SavedFileItem> items,
+  )? onSendToFriendOverride;
+
   @override
   State<SavedFilesScreen> createState() => _SavedFilesScreenState();
 }
 
-class _SavedFilesScreenState extends State<SavedFilesScreen> {
+class _SavedFilesScreenState extends State<SavedFilesScreen>
+    with WidgetsBindingObserver {
   final _service = SavedFilesService.instance;
   final _downloadService = DeviceDownloadService.instance;
   final _searchController = TextEditingController();
 
+  List<SavedFileItem> _items = const [];
+  StreamSubscription<List<SavedFileItem>>? _streamSub;
+  bool _isInitialLoading = true;
+  bool _isRefreshing = false;
+  bool _hasReceivedData = false;
+  String? _loadError;
+  int _syncEpoch = 0;
+
+  String? _currentFolderId;
   bool _isUploading = false;
   double _uploadProgress = 0.0;
   String _uploadingName = '';
@@ -47,17 +90,184 @@ class _SavedFilesScreenState extends State<SavedFilesScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    widget.onRegisterBackHandler?.call(_handleBackStep);
     _searchController.addListener(() {
       if (mounted) {
         setState(() => _query = _searchController.text.trim().toLowerCase());
       }
     });
+
+    if (widget.initialItemsOverride != null) {
+      _items = SavedFilesService.sortDriveItems(widget.initialItemsOverride!);
+      _isInitialLoading = false;
+      _hasReceivedData = true;
+    } else {
+      _subscribeToFiles();
+      unawaited(_syncFromServer(silent: true));
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant SavedFilesScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.onRegisterBackHandler != oldWidget.onRegisterBackHandler) {
+      oldWidget.onRegisterBackHandler?.call(null);
+      widget.onRegisterBackHandler?.call(_handleBackStep);
+    }
+    if (widget.initialItemsOverride != oldWidget.initialItemsOverride) {
+      if (widget.initialItemsOverride != null) {
+        _streamSub?.cancel();
+        _streamSub = null;
+        setState(() {
+          _items = SavedFilesService.sortDriveItems(
+            widget.initialItemsOverride!,
+          );
+          _isInitialLoading = false;
+          _hasReceivedData = true;
+          _loadError = null;
+        });
+      } else if (_streamSub == null) {
+        setState(() {
+          _isInitialLoading = true;
+          _hasReceivedData = false;
+          _loadError = null;
+        });
+        _subscribeToFiles();
+        unawaited(_syncFromServer(silent: true));
+      }
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed &&
+        widget.initialItemsOverride == null) {
+      unawaited(_syncFromServer(silent: true));
+    }
   }
 
   @override
   void dispose() {
+    widget.onRegisterBackHandler?.call(null);
+    WidgetsBinding.instance.removeObserver(this);
+    _streamSub?.cancel();
     _searchController.dispose();
     super.dispose();
+  }
+
+  bool _handleBackStep() {
+    if (_currentFolderId == null) return false;
+    final crumbs = SavedFilesService.breadcrumbsFor(_currentFolderId, _items);
+    setState(() {
+      _currentFolderId =
+          crumbs.length > 1 ? crumbs[crumbs.length - 2].id : null;
+    });
+    return true;
+  }
+
+  void _subscribeToFiles() {
+    _streamSub?.cancel();
+    _streamSub = _service.streamSavedFiles().listen(
+      (items) {
+        if (!mounted) return;
+        setState(() {
+          _items = items;
+          _ensureValidCurrentFolder();
+          _isInitialLoading = false;
+          _hasReceivedData = true;
+          _loadError = null;
+        });
+      },
+      onError: (Object error, StackTrace _) {
+        if (!mounted) return;
+        setState(() {
+          _isInitialLoading = false;
+          if (!_hasReceivedData) {
+            _loadError = _friendlyError(error);
+          }
+        });
+      },
+    );
+  }
+
+  void _ensureValidCurrentFolder() {
+    if (_currentFolderId == null) return;
+    final exists = _items.any(
+      (e) => e.isFolder && e.id == _currentFolderId,
+    );
+    if (!exists) {
+      _currentFolderId = null;
+    }
+  }
+
+  Future<void> _syncFromServer({bool silent = false}) async {
+    final epoch = ++_syncEpoch;
+    if (!silent) {
+      HapticFeedback.lightImpact();
+      if (mounted) {
+        setState(() {
+          _isRefreshing = true;
+          _loadError = null;
+        });
+      }
+      if (widget.initialItemsOverride == null) {
+        _subscribeToFiles();
+      }
+    }
+
+    try {
+      final freshItems = widget.onRefreshOverride != null
+          ? await widget.onRefreshOverride!()
+          : await _service.fetchSavedFiles(forceServer: true);
+      if (!mounted || epoch != _syncEpoch) return;
+      setState(() {
+        _items = SavedFilesService.sortDriveItems(freshItems);
+        _ensureValidCurrentFolder();
+        _isInitialLoading = false;
+        _hasReceivedData = true;
+        _loadError = null;
+      });
+    } catch (e) {
+      if (!mounted || epoch != _syncEpoch) return;
+      final msg = _friendlyError(e);
+      if (!silent) {
+        setState(() {
+          _isInitialLoading = false;
+          if (_items.isEmpty) {
+            _loadError = msg;
+          }
+        });
+        showUtopiaSnackBar(
+          context,
+          message: 'Could not reload: $msg',
+          tone: UtopiaSnackBarTone.error,
+        );
+      }
+    } finally {
+      if (mounted && epoch == _syncEpoch && _isRefreshing) {
+        setState(() => _isRefreshing = false);
+      }
+    }
+  }
+
+  String _friendlyError(Object error) {
+    if (error is TimeoutException) {
+      return 'Connection timed out. Pull down to try again.';
+    }
+    if (error is FirebaseException) {
+      if (error.code == 'unavailable') {
+        return 'No internet connection. Pull down to retry.';
+      }
+      if (error.code == 'permission-denied' ||
+          error.code == 'unauthenticated') {
+        return 'Session expired. Pull down to retry or sign in again.';
+      }
+      return error.message?.trim().isNotEmpty == true
+          ? error.message!.trim()
+          : 'Sync failed (${error.code}).';
+    }
+    return error.toString().replaceFirst('Exception: ', '');
   }
 
   Future<void> _pickAndUpload() async {
@@ -72,8 +282,9 @@ class _SavedFilesScreenState extends State<SavedFilesScreen> {
         _uploadingName = picked.fileName;
       });
 
-      await _service.uploadPickedFile(
+      final uploaded = await _service.uploadPickedFile(
         picked,
+        parentId: _currentFolderId,
         onProgress: (p) {
           if (mounted) setState(() => _uploadProgress = p);
         },
@@ -83,6 +294,11 @@ class _SavedFilesScreenState extends State<SavedFilesScreen> {
       setState(() {
         _isUploading = false;
         _uploadingName = '';
+        if (!_items.any((e) => e.id == uploaded.id)) {
+          _items = SavedFilesService.sortDriveItems([uploaded, ..._items]);
+        }
+        _hasReceivedData = true;
+        _loadError = null;
       });
       showUtopiaSnackBar(
         context,
@@ -109,7 +325,7 @@ class _SavedFilesScreenState extends State<SavedFilesScreen> {
   Future<void> _openAddNoteDialog() async {
     final textController = TextEditingController();
     final titleController = TextEditingController();
-    final saved = await showDialog<bool>(
+    final savedItem = await showDialog<SavedFileItem?>(
       context: context,
       builder: (ctx) {
         final cs = Theme.of(ctx).colorScheme;
@@ -163,17 +379,18 @@ class _SavedFilesScreenState extends State<SavedFilesScreen> {
           ),
           actions: [
             TextButton(
-              onPressed: () => Navigator.pop(ctx, false),
+              onPressed: () => Navigator.pop(ctx),
               child: const Text('Cancel'),
             ),
             FilledButton(
               onPressed: () async {
                 if (textController.text.trim().isEmpty) return;
-                await _service.saveQuickNote(
+                final item = await _service.saveQuickNote(
                   text: textController.text,
                   title: titleController.text,
+                  parentId: _currentFolderId,
                 );
-                if (ctx.mounted) Navigator.pop(ctx, true);
+                if (ctx.mounted) Navigator.pop(ctx, item);
               },
               child: const Text('Save'),
             ),
@@ -184,7 +401,14 @@ class _SavedFilesScreenState extends State<SavedFilesScreen> {
     textController.dispose();
     titleController.dispose();
 
-    if (saved == true && mounted) {
+    if (savedItem != null && mounted) {
+      setState(() {
+        if (!_items.any((e) => e.id == savedItem.id)) {
+          _items = SavedFilesService.sortDriveItems([savedItem, ..._items]);
+        }
+        _hasReceivedData = true;
+        _loadError = null;
+      });
       showUtopiaSnackBar(
         context,
         message: 'Saved across your devices',
@@ -193,7 +417,358 @@ class _SavedFilesScreenState extends State<SavedFilesScreen> {
     }
   }
 
-  Future<void> _downloadToDevice(SavedFileItem item, {bool openAfter = false}) async {
+  Future<SavedFileItem> _createFolderInternal(
+    String name,
+    String? parentId,
+  ) async {
+    final created = widget.onCreateFolderOverride != null
+        ? await widget.onCreateFolderOverride!(name, parentId)
+        : await _service.createFolder(name: name, parentId: parentId);
+    if (mounted) {
+      setState(() {
+        if (!_items.any((e) => e.id == created.id)) {
+          _items = SavedFilesService.sortDriveItems([created, ..._items]);
+        }
+        _hasReceivedData = true;
+        _loadError = null;
+      });
+    }
+    return created;
+  }
+
+  Future<void> _openCreateFolderDialog() async {
+    final name = await showSavedItemNameDialog(
+      context,
+      title: 'New folder',
+      confirmLabel: 'Create',
+      hintText: 'Folder name',
+    );
+    if (name == null || name.isEmpty || !mounted) return;
+    try {
+      await _createFolderInternal(name, _currentFolderId);
+      if (mounted) {
+        showUtopiaSnackBar(
+          context,
+          message: 'Created folder "$name"',
+          tone: UtopiaSnackBarTone.success,
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        showUtopiaSnackBar(
+          context,
+          message: _friendlyError(e),
+          tone: UtopiaSnackBarTone.error,
+        );
+      }
+    }
+  }
+
+  Future<void> _openRenameDialog(SavedFileItem item) async {
+    final newName = await showSavedItemNameDialog(
+      context,
+      title: item.isFolder ? 'Rename folder' : 'Rename',
+      confirmLabel: 'Save',
+      initialValue: item.name,
+      hintText: 'Enter new name',
+      selectBaseName: !item.isFolder && !item.isNote,
+    );
+    if (newName == null ||
+        newName.isEmpty ||
+        newName == item.name ||
+        !mounted) {
+      return;
+    }
+
+    try {
+      if (widget.onRenameItemOverride != null) {
+        await widget.onRenameItemOverride!(item, newName);
+      } else {
+        await _service.renameItem(id: item.id, newName: newName);
+      }
+      if (!mounted) return;
+      setState(() {
+        _items = SavedFilesService.sortDriveItems(
+          _items
+              .map((e) => e.id == item.id ? e.copyWith(name: newName) : e)
+              .toList(),
+        );
+      });
+      showUtopiaSnackBar(
+        context,
+        message: 'Renamed to "$newName"',
+        tone: UtopiaSnackBarTone.success,
+      );
+    } catch (e) {
+      if (mounted) {
+        showUtopiaSnackBar(
+          context,
+          message: _friendlyError(e),
+          tone: UtopiaSnackBarTone.error,
+        );
+      }
+    }
+  }
+
+  Future<void> _openMoveSheet(SavedFileItem item) async {
+    await showMoveSavedItemSheet(
+      context: context,
+      item: item,
+      allItems: _items,
+      onCreateFolder: _createFolderInternal,
+      onMove: (targetFolderId) async {
+        try {
+          if (widget.onMoveItemOverride != null) {
+            await widget.onMoveItemOverride!(item, targetFolderId);
+          } else {
+            await _service.moveItem(
+              id: item.id,
+              targetFolderId: targetFolderId,
+              knownItems: _items,
+            );
+          }
+          if (!mounted) return;
+          setState(() {
+            _items = SavedFilesService.sortDriveItems(
+              _items.map((e) {
+                if (e.id != item.id) return e;
+                return targetFolderId == null
+                    ? e.copyWith(clearParentId: true)
+                    : e.copyWith(parentId: targetFolderId);
+              }).toList(),
+            );
+          });
+          final targetName = targetFolderId == null
+              ? 'My Files'
+              : (_items
+                      .where((e) => e.id == targetFolderId)
+                      .firstOrNull
+                      ?.name ??
+                  'folder');
+          showUtopiaSnackBar(
+            context,
+            message: 'Moved "${item.name}" to $targetName',
+            tone: UtopiaSnackBarTone.success,
+          );
+        } catch (e) {
+          if (mounted) {
+            showUtopiaSnackBar(
+              context,
+              message: _friendlyError(e),
+              tone: UtopiaSnackBarTone.error,
+            );
+          }
+          rethrow;
+        }
+      },
+    );
+  }
+
+  Future<void> _openShareSheet(SavedFileItem item) async {
+    HapticFeedback.selectionClick();
+    await showShareSavedItemSheet(
+      context: context,
+      item: item,
+      allItems: _items,
+      friendsStreamOverride: widget.friendsStreamOverride,
+      onSendToFriendOverride: widget.onSendToFriendOverride,
+    );
+  }
+
+  Future<void> _openItemActionsSheet(SavedFileItem item) async {
+    HapticFeedback.selectionClick();
+    final cs = Theme.of(context).colorScheme;
+    final folderChildCount = item.isFolder
+        ? _items.where((e) => e.parentId == item.id).length
+        : 0;
+
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) {
+        Widget actionTile({
+          required IconData icon,
+          required String label,
+          required VoidCallback onTap,
+          Color? color,
+        }) {
+          final resolvedColor = color ?? cs.onSurface;
+          return ListTile(
+            dense: true,
+            leading: Icon(icon, color: resolvedColor, size: 22),
+            title: Text(
+              label,
+              style: GoogleFonts.inter(
+                fontSize: 14.5,
+                fontWeight: FontWeight.w600,
+                color: resolvedColor,
+              ),
+            ),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(14),
+            ),
+            onTap: () {
+              Navigator.pop(ctx);
+              onTap();
+            },
+          );
+        }
+
+        return Center(
+          heightFactor: 1.0,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxWidth: 520,
+              maxHeight: MediaQuery.sizeOf(ctx).height * 0.85,
+            ),
+            child: Material(
+              color: cs.surfaceContainerLow,
+              borderRadius: const BorderRadius.vertical(
+                top: Radius.circular(28),
+              ),
+              clipBehavior: Clip.antiAlias,
+              child: Padding(
+                padding: EdgeInsets.fromLTRB(
+                  12,
+                  10,
+                  12,
+                  MediaQuery.viewPaddingOf(ctx).bottom + 14,
+                ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Container(
+                      width: 36,
+                      height: 4,
+                      decoration: BoxDecoration(
+                        color: cs.outlineVariant.withValues(alpha: 0.7),
+                        borderRadius: M3Shapes.fullRadius,
+                      ),
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(12, 14, 12, 8),
+                      child: Row(
+                        children: [
+                          Icon(
+                            item.isFolder
+                                ? Icons.folder_rounded
+                                : (item.isNote
+                                    ? Icons.notes_rounded
+                                    : iconForFileExtension(item.fileExtension)),
+                            color: cs.primary,
+                            size: 22,
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  item.name,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: GoogleFonts.inter(
+                                    fontSize: 15,
+                                    fontWeight: FontWeight.w700,
+                                    color: cs.onSurface,
+                                  ),
+                                ),
+                                Text(
+                                  item.isFolder
+                                      ? '$folderChildCount ${folderChildCount == 1 ? 'item' : 'items'}'
+                                      : [
+                                          item.resolvedExtension,
+                                          if (item.formattedSize.isNotEmpty)
+                                            item.formattedSize,
+                                        ].join(' · '),
+                                  style: GoogleFonts.inter(
+                                    fontSize: 12,
+                                    color: cs.onSurfaceVariant,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const Divider(height: 8),
+                    Flexible(
+                      child: SingleChildScrollView(
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            actionTile(
+                              icon: item.isFolder
+                                  ? Icons.folder_open_rounded
+                                  : Icons.open_in_new_rounded,
+                              label: item.isFolder ? 'Open folder' : 'Open',
+                              onTap: () => _openItem(item),
+                            ),
+                            actionTile(
+                              icon: Icons.send_rounded,
+                              label: item.isFolder
+                                  ? 'Share contents to friend'
+                                  : 'Share to friend',
+                              onTap: () => _openShareSheet(item),
+                            ),
+                            actionTile(
+                              icon: Icons.drive_file_rename_outline_rounded,
+                              label: 'Rename',
+                              onTap: () => _openRenameDialog(item),
+                            ),
+                            actionTile(
+                              icon: Icons.drive_file_move_outlined,
+                              label: 'Move to folder',
+                              onTap: () => _openMoveSheet(item),
+                            ),
+                            if (item.hasFile)
+                              actionTile(
+                                icon: Icons.download_rounded,
+                                label: 'Download',
+                                onTap: () => _downloadToDevice(item),
+                              )
+                            else if (item.isNote)
+                              actionTile(
+                                icon: Icons.copy_rounded,
+                                label: 'Copy note',
+                                onTap: () => _copyNote(item),
+                              ),
+                            actionTile(
+                              icon: Icons.delete_outline_rounded,
+                              label: 'Delete',
+                              color: cs.error,
+                              onTap: () => _confirmDelete(item),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  void _copyNote(SavedFileItem item) {
+    HapticFeedback.selectionClick();
+    Clipboard.setData(ClipboardData(text: item.textContent));
+    showUtopiaSnackBar(
+      context,
+      message: 'Copied to clipboard',
+      tone: UtopiaSnackBarTone.info,
+    );
+  }
+
+  Future<void> _downloadToDevice(
+    SavedFileItem item, {
+    bool openAfter = false,
+  }) async {
     if (!item.hasFile || _downloadProgress.containsKey(item.id)) return;
     setState(() => _downloadProgress[item.id] = 0.05);
 
@@ -232,6 +807,18 @@ class _SavedFilesScreenState extends State<SavedFilesScreen> {
   }
 
   Future<void> _openItem(SavedFileItem item) async {
+    if (item.isFolder) {
+      HapticFeedback.selectionClick();
+      if (_query.isNotEmpty) {
+        _searchController.clear();
+      }
+      setState(() {
+        _query = '';
+        _currentFolderId = item.id;
+      });
+      return;
+    }
+
     if (item.isNote) {
       await Navigator.push(
         context,
@@ -297,11 +884,21 @@ class _SavedFilesScreenState extends State<SavedFilesScreen> {
 
   Future<void> _confirmDelete(SavedFileItem item) async {
     final cs = Theme.of(context).colorScheme;
+    final descendants = item.isFolder
+        ? SavedFilesService.collectDescendantIds(_items, item.id)
+        : const <String>{};
+    final descCount = descendants.length;
+    final prompt = item.isFolder
+        ? (descCount > 0
+            ? 'Delete folder "${item.name}" and its $descCount ${descCount == 1 ? 'item' : 'items'} inside?'
+            : 'Delete empty folder "${item.name}"?')
+        : 'Delete "${item.name}" from Saved Files?';
+
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Remove item?'),
-        content: Text('Delete "${item.name}" from Saved Files?'),
+        title: Text(item.isFolder ? 'Delete folder?' : 'Remove item?'),
+        content: Text(prompt),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx, false),
@@ -319,8 +916,21 @@ class _SavedFilesScreenState extends State<SavedFilesScreen> {
       ),
     );
     if (confirmed != true) return;
-    await _service.deleteItem(item.id);
+
+    if (widget.onDeleteItemOverride != null) {
+      await widget.onDeleteItemOverride!(item);
+    } else {
+      await _service.deleteItem(item.id, knownItems: _items);
+    }
+
     if (mounted) {
+      final idsToRemove = <String>{item.id, ...descendants};
+      setState(() {
+        _items = _items.where((e) => !idsToRemove.contains(e.id)).toList();
+        if (_currentFolderId != null && idsToRemove.contains(_currentFolderId)) {
+          _currentFolderId = null;
+        }
+      });
       showUtopiaSnackBar(
         context,
         message: 'Removed "${item.name}"',
@@ -329,34 +939,82 @@ class _SavedFilesScreenState extends State<SavedFilesScreen> {
     }
   }
 
+  String? _folderNameFor(String? folderId, Map<String, SavedFileItem> folderById) {
+    if (folderId == null || folderId.isEmpty) return null;
+    return folderById[folderId]?.name;
+  }
+
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
-    final stream = widget.initialItemsOverride != null
-        ? Stream<List<SavedFileItem>>.value(widget.initialItemsOverride!)
-        : _service.streamSavedFiles();
+    final items = _items;
+    final folderById = <String, SavedFileItem>{
+      for (final entry in items)
+        if (entry.isFolder) entry.id: entry,
+    };
+    final breadcrumbs =
+        SavedFilesService.breadcrumbsFor(_currentFolderId, items);
+    final activeFolder =
+        _currentFolderId != null ? folderById[_currentFolderId] : null;
 
-    return Scaffold(
-      backgroundColor: cs.surfaceContainerLowest,
-      body: SafeArea(
-        bottom: false,
-        child: Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 760),
-            child: StreamBuilder<List<SavedFileItem>>(
-              stream: stream,
-              builder: (context, snapshot) {
-                final items = snapshot.data ?? const <SavedFileItem>[];
-                final filtered = _query.isEmpty
-                    ? items
-                    : items.where((item) {
-                        return item.name.toLowerCase().contains(_query) ||
-                            item.textContent.toLowerCase().contains(_query) ||
-                            item.resolvedExtension.toLowerCase().contains(_query);
-                      }).toList();
+    final filtered = _query.isEmpty
+        ? SavedFilesService.sortDriveItems(
+            items.where((item) {
+              if (_currentFolderId == null) {
+                return item.parentId == null ||
+                    !folderById.containsKey(item.parentId);
+              }
+              return item.parentId == _currentFolderId;
+            }).toList(),
+          )
+        : SavedFilesService.sortDriveItems(
+            items.where((item) {
+              return item.name.toLowerCase().contains(_query) ||
+                  item.textContent.toLowerCase().contains(_query) ||
+                  item.resolvedExtension.toLowerCase().contains(_query);
+            }).toList(),
+          );
 
-                return CustomScrollView(
-                  physics: const BouncingScrollPhysics(),
+    final childCountsByFolder = <String, int>{};
+    for (final entry in items) {
+      final pid = entry.parentId;
+      if (pid != null && pid.isNotEmpty) {
+        childCountsByFolder[pid] = (childCountsByFolder[pid] ?? 0) + 1;
+      }
+    }
+
+    final canPopRoute = _currentFolderId == null;
+    final showHeaderBack =
+        _currentFolderId != null || Navigator.canPop(context);
+
+    final subtitleText = activeFolder != null
+        ? '${filtered.length} ${filtered.length == 1 ? 'item' : 'items'} in ${activeFolder.name}'
+        : (items.isEmpty
+            ? 'Send files & notes across your devices'
+            : '${items.length} ${items.length == 1 ? 'item' : 'items'} synced');
+
+    return PopScope(
+      canPop: canPopRoute,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) {
+          _handleBackStep();
+        }
+      },
+      child: Scaffold(
+        backgroundColor: cs.surfaceContainerLowest,
+        body: SafeArea(
+          bottom: false,
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 760),
+              child: RefreshIndicator(
+                onRefresh: () => _syncFromServer(silent: false),
+                color: cs.primary,
+                backgroundColor: cs.surfaceContainerHigh,
+                child: CustomScrollView(
+                  physics: const AlwaysScrollableScrollPhysics(
+                    parent: BouncingScrollPhysics(),
+                  ),
                   slivers: [
                     // Header
                     SliverToBoxAdapter(
@@ -368,9 +1026,17 @@ class _SavedFilesScreenState extends State<SavedFilesScreen> {
                             Row(
                               crossAxisAlignment: CrossAxisAlignment.center,
                               children: [
-                                if (Navigator.canPop(context)) ...[
+                                if (showHeaderBack) ...[
                                   IconButton(
-                                    onPressed: () => Navigator.pop(context),
+                                    onPressed: () {
+                                      if (!_handleBackStep() &&
+                                          Navigator.canPop(context)) {
+                                        Navigator.pop(context);
+                                      }
+                                    },
+                                    tooltip: _currentFolderId != null
+                                        ? 'Up a folder'
+                                        : 'Back',
                                     icon: const Icon(Icons.arrow_back_rounded),
                                     color: cs.onSurface,
                                     padding: EdgeInsets.zero,
@@ -380,7 +1046,8 @@ class _SavedFilesScreenState extends State<SavedFilesScreen> {
                                 ],
                                 Expanded(
                                   child: Column(
-                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
                                     children: [
                                       FittedBox(
                                         fit: BoxFit.scaleDown,
@@ -397,7 +1064,9 @@ class _SavedFilesScreenState extends State<SavedFilesScreen> {
                                             children: [
                                               TextSpan(
                                                 text: '.',
-                                                style: TextStyle(color: cs.primary),
+                                                style: TextStyle(
+                                                  color: cs.primary,
+                                                ),
                                               ),
                                             ],
                                           ),
@@ -406,9 +1075,7 @@ class _SavedFilesScreenState extends State<SavedFilesScreen> {
                                       ),
                                       const SizedBox(height: 2),
                                       Text(
-                                        items.isEmpty
-                                            ? 'Send files & notes across your devices'
-                                            : '${items.length} ${items.length == 1 ? 'item' : 'items'} synced',
+                                        subtitleText,
                                         maxLines: 1,
                                         overflow: TextOverflow.ellipsis,
                                         style: GoogleFonts.inter(
@@ -419,59 +1086,158 @@ class _SavedFilesScreenState extends State<SavedFilesScreen> {
                                     ],
                                   ),
                                 ),
+                                IconButton(
+                                  onPressed: _isRefreshing
+                                      ? null
+                                      : () => _syncFromServer(silent: false),
+                                  tooltip: 'Reload',
+                                  icon: _isRefreshing
+                                      ? SizedBox(
+                                          width: 18,
+                                          height: 18,
+                                          child: CircularProgressIndicator(
+                                            strokeWidth: 2,
+                                            color: cs.primary,
+                                          ),
+                                        )
+                                      : Icon(
+                                          Icons.refresh_rounded,
+                                          color: cs.onSurfaceVariant,
+                                        ),
+                                ),
                               ],
                             ),
                             const SizedBox(height: 14),
-                            Row(
-                              children: [
-                                Expanded(
-                                  child: FilledButton.icon(
-                                    onPressed: _isUploading ? null : _pickAndUpload,
-                                    icon: const Icon(Icons.upload_file_rounded, size: 18),
-                                    label: Text(
-                                      'Send File',
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: GoogleFonts.inter(
-                                        fontWeight: FontWeight.w600,
-                                        fontSize: 13.5,
+                            LayoutBuilder(
+                              builder: (context, constraints) {
+                                final showFolderLabel =
+                                    constraints.maxWidth >= 420;
+                                final horizontalBtnPad =
+                                    constraints.maxWidth < 360 ? 10.0 : 14.0;
+                                return Row(
+                                  children: [
+                                    Expanded(
+                                      child: FilledButton.icon(
+                                        onPressed: _isUploading
+                                            ? null
+                                            : _pickAndUpload,
+                                        icon: const Icon(
+                                          Icons.upload_file_rounded,
+                                          size: 18,
+                                        ),
+                                        label: FittedBox(
+                                          fit: BoxFit.scaleDown,
+                                          child: Text(
+                                            'Send File',
+                                            maxLines: 1,
+                                            style: GoogleFonts.inter(
+                                              fontWeight: FontWeight.w600,
+                                              fontSize: 13.5,
+                                            ),
+                                          ),
+                                        ),
+                                        style: FilledButton.styleFrom(
+                                          shape: RoundedRectangleBorder(
+                                            borderRadius: BorderRadius.circular(
+                                              14,
+                                            ),
+                                          ),
+                                          padding: EdgeInsets.symmetric(
+                                            horizontal: horizontalBtnPad,
+                                            vertical: 12,
+                                          ),
+                                        ),
                                       ),
                                     ),
-                                    style: FilledButton.styleFrom(
-                                      shape: RoundedRectangleBorder(
-                                        borderRadius: BorderRadius.circular(14),
+                                    const SizedBox(width: 8),
+                                    Expanded(
+                                      child: FilledButton.tonalIcon(
+                                        onPressed: _isUploading
+                                            ? null
+                                            : _openAddNoteDialog,
+                                        icon: const Icon(
+                                          Icons.note_add_outlined,
+                                          size: 18,
+                                        ),
+                                        label: FittedBox(
+                                          fit: BoxFit.scaleDown,
+                                          child: Text(
+                                            'Note / Link',
+                                            maxLines: 1,
+                                            style: GoogleFonts.inter(
+                                              fontWeight: FontWeight.w600,
+                                              fontSize: 13.5,
+                                            ),
+                                          ),
+                                        ),
+                                        style: FilledButton.styleFrom(
+                                          shape: RoundedRectangleBorder(
+                                            borderRadius: BorderRadius.circular(
+                                              14,
+                                            ),
+                                          ),
+                                          padding: EdgeInsets.symmetric(
+                                            horizontal: horizontalBtnPad,
+                                            vertical: 12,
+                                          ),
+                                        ),
                                       ),
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 16,
-                                        vertical: 12,
+                                    ),
+                                    const SizedBox(width: 8),
+                                    if (showFolderLabel)
+                                      Tooltip(
+                                        message: 'New folder',
+                                        child: FilledButton.tonalIcon(
+                                          onPressed: _isUploading
+                                              ? null
+                                              : _openCreateFolderDialog,
+                                          icon: const Icon(
+                                            Icons.create_new_folder_outlined,
+                                            size: 18,
+                                          ),
+                                          label: Text(
+                                            'Folder',
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: GoogleFonts.inter(
+                                              fontWeight: FontWeight.w600,
+                                              fontSize: 13.5,
+                                            ),
+                                          ),
+                                          style: FilledButton.styleFrom(
+                                            shape: RoundedRectangleBorder(
+                                              borderRadius:
+                                                  BorderRadius.circular(14),
+                                            ),
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 14,
+                                              vertical: 12,
+                                            ),
+                                          ),
+                                        ),
+                                      )
+                                    else
+                                      IconButton.filledTonal(
+                                        onPressed: _isUploading
+                                            ? null
+                                            : _openCreateFolderDialog,
+                                        tooltip: 'New folder',
+                                        style: IconButton.styleFrom(
+                                          shape: RoundedRectangleBorder(
+                                            borderRadius: BorderRadius.circular(
+                                              14,
+                                            ),
+                                          ),
+                                          minimumSize: const Size(44, 44),
+                                        ),
+                                        icon: const Icon(
+                                          Icons.create_new_folder_outlined,
+                                          size: 20,
+                                        ),
                                       ),
-                                    ),
-                                  ),
-                                ),
-                                const SizedBox(width: 10),
-                                FilledButton.tonalIcon(
-                                  onPressed: _isUploading ? null : _openAddNoteDialog,
-                                  icon: const Icon(Icons.note_add_outlined, size: 18),
-                                  label: Text(
-                                    'Note / Link',
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: GoogleFonts.inter(
-                                      fontWeight: FontWeight.w600,
-                                      fontSize: 13.5,
-                                    ),
-                                  ),
-                                  style: FilledButton.styleFrom(
-                                    shape: RoundedRectangleBorder(
-                                      borderRadius: BorderRadius.circular(14),
-                                    ),
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 14,
-                                      vertical: 12,
-                                    ),
-                                  ),
-                                ),
-                              ],
+                                  ],
+                                );
+                              },
                             ),
                           ],
                         ),
@@ -503,7 +1269,9 @@ class _SavedFilesScreenState extends State<SavedFilesScreen> {
                                   ),
                                 ),
                                 const SizedBox(height: 8),
-                                M3ExpressiveWavyProgress(progress: _uploadProgress),
+                                M3ExpressiveWavyProgress(
+                                  progress: _uploadProgress,
+                                ),
                               ],
                             ),
                           ),
@@ -514,7 +1282,7 @@ class _SavedFilesScreenState extends State<SavedFilesScreen> {
                     if (items.isNotEmpty)
                       SliverToBoxAdapter(
                         child: Padding(
-                          padding: const EdgeInsets.fromLTRB(20, 0, 20, 14),
+                          padding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
                           child: Container(
                             height: 46,
                             decoration: BoxDecoration(
@@ -540,7 +1308,9 @@ class _SavedFilesScreenState extends State<SavedFilesScreen> {
                                     decoration: InputDecoration(
                                       hintText: 'Search saved files...',
                                       hintStyle: GoogleFonts.inter(
-                                        color: cs.onSurfaceVariant.withValues(alpha: 0.7),
+                                        color: cs.onSurfaceVariant.withValues(
+                                          alpha: 0.7,
+                                        ),
                                         fontSize: 13.5,
                                       ),
                                       border: InputBorder.none,
@@ -567,13 +1337,108 @@ class _SavedFilesScreenState extends State<SavedFilesScreen> {
                         ),
                       ),
 
-                    if (snapshot.connectionState == ConnectionState.waiting &&
+                    // Drive-style folder breadcrumb trail
+                    if (_currentFolderId != null && _query.isEmpty)
+                      SliverToBoxAdapter(
+                        child: SingleChildScrollView(
+                          scrollDirection: Axis.horizontal,
+                          padding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
+                          child: Row(
+                            children: [
+                              _FolderCrumbChip(
+                                label: 'My Files',
+                                isCurrent: false,
+                                onTap: () =>
+                                    setState(() => _currentFolderId = null),
+                              ),
+                              for (var i = 0; i < breadcrumbs.length; i++) ...[
+                                Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 4,
+                                  ),
+                                  child: Icon(
+                                    Icons.chevron_right_rounded,
+                                    size: 16,
+                                    color: cs.onSurfaceVariant,
+                                  ),
+                                ),
+                                _FolderCrumbChip(
+                                  label: breadcrumbs[i].name,
+                                  isCurrent: i == breadcrumbs.length - 1,
+                                  onTap: i == breadcrumbs.length - 1
+                                      ? null
+                                      : () => setState(
+                                            () => _currentFolderId =
+                                                breadcrumbs[i].id,
+                                          ),
+                                ),
+                              ],
+                            ],
+                          ),
+                        ),
+                      ),
+
+                    if (_isInitialLoading &&
                         widget.initialItemsOverride == null &&
                         items.isEmpty)
                       const SliverFillRemaining(
                         hasScrollBody: false,
                         child: Center(
                           child: M3ExpressiveShapeLoader(size: 64),
+                        ),
+                      )
+                    else if (_loadError != null && items.isEmpty)
+                      SliverFillRemaining(
+                        hasScrollBody: false,
+                        child: Center(
+                          child: Padding(
+                            padding: const EdgeInsets.all(32),
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Container(
+                                  width: 64,
+                                  height: 64,
+                                  decoration: BoxDecoration(
+                                    color: cs.errorContainer,
+                                    borderRadius: BorderRadius.circular(20),
+                                  ),
+                                  child: Icon(
+                                    Icons.cloud_off_rounded,
+                                    size: 30,
+                                    color: cs.onErrorContainer,
+                                  ),
+                                ),
+                                const SizedBox(height: 16),
+                                Text(
+                                  'Could not sync saved files',
+                                  style: GoogleFonts.inter(
+                                    fontSize: 17,
+                                    fontWeight: FontWeight.w700,
+                                    color: cs.onSurface,
+                                  ),
+                                ),
+                                const SizedBox(height: 6),
+                                Text(
+                                  _loadError!,
+                                  textAlign: TextAlign.center,
+                                  style: GoogleFonts.inter(
+                                    fontSize: 13,
+                                    color: cs.onSurfaceVariant,
+                                    height: 1.45,
+                                  ),
+                                ),
+                                const SizedBox(height: 20),
+                                FilledButton.icon(
+                                  onPressed: _isRefreshing
+                                      ? null
+                                      : () => _syncFromServer(silent: false),
+                                  icon: const Icon(Icons.refresh_rounded, size: 18),
+                                  label: const Text('Retry'),
+                                ),
+                              ],
+                            ),
+                          ),
                         ),
                       )
                     else if (filtered.isEmpty)
@@ -593,16 +1458,20 @@ class _SavedFilesScreenState extends State<SavedFilesScreen> {
                                     borderRadius: BorderRadius.circular(20),
                                   ),
                                   child: Icon(
-                                    Icons.folder_copy_outlined,
+                                    _currentFolderId != null && _query.isEmpty
+                                        ? Icons.folder_open_rounded
+                                        : Icons.folder_copy_outlined,
                                     size: 30,
                                     color: cs.primary,
                                   ),
                                 ),
                                 const SizedBox(height: 16),
                                 Text(
-                                  items.isEmpty
-                                      ? 'No saved files yet'
-                                      : 'No matching files',
+                                  _query.isNotEmpty
+                                      ? 'No matching files'
+                                      : (_currentFolderId != null
+                                          ? 'Empty folder'
+                                          : 'No saved files yet'),
                                   style: GoogleFonts.inter(
                                     fontSize: 17,
                                     fontWeight: FontWeight.w700,
@@ -611,9 +1480,11 @@ class _SavedFilesScreenState extends State<SavedFilesScreen> {
                                 ),
                                 const SizedBox(height: 6),
                                 Text(
-                                  items.isEmpty
-                                      ? 'Upload a file here and access or download it from any phone or browser.'
-                                      : 'Try a different search term.',
+                                  _query.isNotEmpty
+                                      ? 'Try a different search term.'
+                                      : (_currentFolderId != null
+                                          ? 'Upload a file, add a note, or create a subfolder here.'
+                                          : 'Upload a file here and access or download it from any phone or browser.'),
                                   textAlign: TextAlign.center,
                                   style: GoogleFonts.inter(
                                     fontSize: 13,
@@ -621,12 +1492,34 @@ class _SavedFilesScreenState extends State<SavedFilesScreen> {
                                     height: 1.45,
                                   ),
                                 ),
-                                if (items.isEmpty) ...[
+                                if (_query.isEmpty) ...[
                                   const SizedBox(height: 20),
-                                  FilledButton.icon(
-                                    onPressed: _pickAndUpload,
-                                    icon: const Icon(Icons.upload_file_rounded, size: 18),
-                                    label: const Text('Send first file'),
+                                  Wrap(
+                                    spacing: 10,
+                                    runSpacing: 10,
+                                    alignment: WrapAlignment.center,
+                                    children: [
+                                      FilledButton.icon(
+                                        onPressed: _pickAndUpload,
+                                        icon: const Icon(
+                                          Icons.upload_file_rounded,
+                                          size: 18,
+                                        ),
+                                        label: Text(
+                                          _currentFolderId != null
+                                              ? 'Upload here'
+                                              : 'Send first file',
+                                        ),
+                                      ),
+                                      FilledButton.tonalIcon(
+                                        onPressed: _openCreateFolderDialog,
+                                        icon: const Icon(
+                                          Icons.create_new_folder_outlined,
+                                          size: 18,
+                                        ),
+                                        label: const Text('New folder'),
+                                      ),
+                                    ],
                                   ),
                                 ],
                               ],
@@ -643,34 +1536,68 @@ class _SavedFilesScreenState extends State<SavedFilesScreen> {
                           itemBuilder: (context, index) {
                             final item = filtered[index];
                             final dlProgress = _downloadProgress[item.id];
+                            final locationLabel = _query.isNotEmpty
+                                ? _folderNameFor(item.parentId, folderById)
+                                : null;
                             return _SavedFileTile(
                               item: item,
+                              folderItemCount: childCountsByFolder[item.id] ?? 0,
+                              locationLabel: locationLabel,
                               downloadProgress: dlProgress,
                               onTap: () => _openItem(item),
+                              onLongPress: () => _openItemActionsSheet(item),
+                              onMore: () => _openItemActionsSheet(item),
+                              onShare: () => _openShareSheet(item),
                               onDownload: item.hasFile
                                   ? () => _downloadToDevice(item)
                                   : null,
-                              onCopyNote: item.isNote
-                                  ? () {
-                                      HapticFeedback.selectionClick();
-                                      Clipboard.setData(
-                                        ClipboardData(text: item.textContent),
-                                      );
-                                      showUtopiaSnackBar(
-                                        context,
-                                        message: 'Copied to clipboard',
-                                        tone: UtopiaSnackBarTone.info,
-                                      );
-                                    }
-                                  : null,
-                              onDelete: () => _confirmDelete(item),
+                              onCopyNote:
+                                  item.isNote ? () => _copyNote(item) : null,
                             );
                           },
                         ),
                       ),
                   ],
-                );
-              },
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _FolderCrumbChip extends StatelessWidget {
+  const _FolderCrumbChip({
+    required this.label,
+    required this.isCurrent,
+    this.onTap,
+  });
+
+  final String label;
+  final bool isCurrent;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    return Material(
+      color: isCurrent ? cs.primaryContainer : cs.surfaceContainerHigh,
+      borderRadius: M3Shapes.fullRadius,
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+          child: Text(
+            label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: GoogleFonts.inter(
+              fontSize: 12.5,
+              fontWeight: isCurrent ? FontWeight.w700 : FontWeight.w500,
+              color: isCurrent ? cs.onPrimaryContainer : cs.onSurfaceVariant,
             ),
           ),
         ),
@@ -682,34 +1609,52 @@ class _SavedFilesScreenState extends State<SavedFilesScreen> {
 class _SavedFileTile extends StatelessWidget {
   const _SavedFileTile({
     required this.item,
+    required this.folderItemCount,
+    this.locationLabel,
     required this.downloadProgress,
     required this.onTap,
+    required this.onLongPress,
+    required this.onMore,
+    required this.onShare,
     required this.onDownload,
     required this.onCopyNote,
-    required this.onDelete,
   });
 
   final SavedFileItem item;
+  final int folderItemCount;
+  final String? locationLabel;
   final double? downloadProgress;
   final VoidCallback onTap;
+  final VoidCallback onLongPress;
+  final VoidCallback onMore;
+  final VoidCallback onShare;
   final VoidCallback? onDownload;
   final VoidCallback? onCopyNote;
-  final VoidCallback onDelete;
 
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
-    final metaParts = <String>[
-      item.resolvedExtension,
-      if (item.formattedSize.isNotEmpty) item.formattedSize,
-      if (item.sourceDevice.isNotEmpty) item.sourceDevice,
-      formatRelativeTimeShort(item.createdAt),
-    ];
+    final metaParts = item.isFolder
+        ? <String>[
+            folderItemCount == 0
+                ? 'Empty folder'
+                : '$folderItemCount ${folderItemCount == 1 ? 'item' : 'items'}',
+            if (locationLabel != null) 'in $locationLabel',
+            formatRelativeTimeShort(item.createdAt),
+          ]
+        : <String>[
+            item.resolvedExtension,
+            if (item.formattedSize.isNotEmpty) item.formattedSize,
+            if (locationLabel != null) 'in $locationLabel',
+            if (item.sourceDevice.isNotEmpty) item.sourceDevice,
+            formatRelativeTimeShort(item.createdAt),
+          ];
 
     return Material(
       color: Colors.transparent,
       child: InkWell(
         onTap: onTap,
+        onLongPress: onLongPress,
         borderRadius: BorderRadius.circular(18),
         child: Ink(
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
@@ -728,7 +1673,8 @@ class _SavedFileTile extends StatelessWidget {
                     child: CachedNetworkImage(
                       imageUrl: item.fileUrl!,
                       fit: BoxFit.cover,
-                      placeholder: (_, _) => Container(color: cs.surfaceContainerHigh),
+                      placeholder: (_, _) =>
+                          Container(color: cs.surfaceContainerHigh),
                       errorWidget: (_, _, _) => Container(
                         color: cs.tertiaryContainer,
                         child: Icon(
@@ -745,17 +1691,19 @@ class _SavedFileTile extends StatelessWidget {
                   width: 44,
                   height: 44,
                   decoration: BoxDecoration(
-                    color: item.isNote
+                    color: item.isFolder || item.isNote
                         ? cs.primaryContainer
                         : cs.secondaryContainer,
                     borderRadius: BorderRadius.circular(12),
                   ),
                   child: Icon(
-                    item.isNote
-                        ? Icons.notes_rounded
-                        : iconForFileExtension(item.fileExtension),
+                    item.isFolder
+                        ? Icons.folder_rounded
+                        : (item.isNote
+                            ? Icons.notes_rounded
+                            : iconForFileExtension(item.fileExtension)),
                     size: 21,
-                    color: item.isNote
+                    color: item.isFolder || item.isNote
                         ? cs.onPrimaryContainer
                         : cs.onSecondaryContainer,
                   ),
@@ -778,7 +1726,7 @@ class _SavedFileTile extends StatelessWidget {
                     const SizedBox(height: 2),
                     Text(
                       item.isNote && item.textContent.isNotEmpty
-                          ? '${item.textContent.replaceAll('\n', ' ')} · ${formatRelativeTimeShort(item.createdAt)}'
+                          ? '${item.textContent.replaceAll('\n', ' ')}${locationLabel != null ? ' · in $locationLabel' : ''} · ${formatRelativeTimeShort(item.createdAt)}'
                           : metaParts.join(' · '),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
@@ -790,7 +1738,7 @@ class _SavedFileTile extends StatelessWidget {
                   ],
                 ),
               ),
-              const SizedBox(width: 6),
+              const SizedBox(width: 4),
               if (downloadProgress != null)
                 Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 8),
@@ -808,7 +1756,7 @@ class _SavedFileTile extends StatelessWidget {
                 IconButton(
                   onPressed: onDownload,
                   visualDensity: VisualDensity.compact,
-                  constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+                  constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
                   padding: EdgeInsets.zero,
                   tooltip: kIsWeb ? 'Download' : 'Download to /Downloads/Utopia',
                   icon: Icon(
@@ -821,7 +1769,7 @@ class _SavedFileTile extends StatelessWidget {
                 IconButton(
                   onPressed: onCopyNote,
                   visualDensity: VisualDensity.compact,
-                  constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+                  constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
                   padding: EdgeInsets.zero,
                   tooltip: 'Copy note',
                   icon: Icon(
@@ -831,13 +1779,25 @@ class _SavedFileTile extends StatelessWidget {
                   ),
                 ),
               IconButton(
-                onPressed: onDelete,
+                onPressed: onShare,
                 visualDensity: VisualDensity.compact,
-                constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+                constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
                 padding: EdgeInsets.zero,
-                tooltip: 'Delete',
+                tooltip: 'Share to friend',
                 icon: Icon(
-                  Icons.delete_outline_rounded,
+                  Icons.send_rounded,
+                  size: 18,
+                  color: cs.onSurfaceVariant,
+                ),
+              ),
+              IconButton(
+                onPressed: onMore,
+                visualDensity: VisualDensity.compact,
+                constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
+                padding: EdgeInsets.zero,
+                tooltip: 'More actions',
+                icon: Icon(
+                  Icons.more_vert_rounded,
                   size: 20,
                   color: cs.onSurfaceVariant,
                 ),

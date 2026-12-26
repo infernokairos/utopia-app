@@ -6,12 +6,14 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../models/academic_resource_model.dart';
 import '../services/academics_offline_service.dart';
 import '../services/academics_service.dart';
 import '../services/file_upload_service.dart';
 import '../services/google_icon_service.dart';
+import '../services/link_metadata_service.dart';
 import '../theme/m3_expressive_theme.dart';
 import 'google_icon_picker.dart';
 import 'm3_expressive_shape_loader.dart';
@@ -169,6 +171,48 @@ class AcademicResourceCard extends StatelessWidget {
       );
     }
 
+    if (resource.type == AcademicResourceType.link &&
+        !isOfflineMode &&
+        resource.externalUrl != null &&
+        resource.externalUrl!.trim().isNotEmpty) {
+      final normalized =
+          LinkMetadataService.normalizeUrl(resource.externalUrl!) ??
+              resource.externalUrl!.trim();
+      final site = _resolveAcademicSiteMeta(normalized);
+      final cachedImg = LinkMetadataService.instance.getCached(normalized)?.imageUrl ??
+          LinkMetadataService.youtubeThumbnailFallback(normalized);
+      return ClipRRect(
+        borderRadius: BorderRadius.circular(12),
+        child: Container(
+          width: 44,
+          height: 44,
+          color: badgeBg,
+          child: cachedImg != null && cachedImg.isNotEmpty
+              ? CachedNetworkImage(
+                  imageUrl: cachedImg,
+                  fit: BoxFit.cover,
+                  placeholder: (_, _) => Center(
+                    child: Icon(site.icon, color: badgeFg, size: 20),
+                  ),
+                  errorWidget: (_, _, _) => _FaviconOrIcon(
+                    url: normalized,
+                    fallbackIcon: site.icon,
+                    fallbackColor: badgeFg,
+                    size: 20,
+                  ),
+                )
+              : Center(
+                  child: _FaviconOrIcon(
+                    url: normalized,
+                    fallbackIcon: site.icon,
+                    fallbackColor: badgeFg,
+                    size: 20,
+                  ),
+                ),
+        ),
+      );
+    }
+
     return Container(
       width: 44,
       height: 44,
@@ -194,6 +238,13 @@ class AcademicResourceCard extends StatelessWidget {
         resource.localFilePath != null &&
         resource.localFilePath!.isNotEmpty &&
         File(resource.localFilePath!).existsSync();
+    final hasExternalLink = resource.type == AcademicResourceType.link &&
+        resource.externalUrl != null &&
+        resource.externalUrl!.trim().isNotEmpty;
+    final normalizedLink = hasExternalLink
+        ? (LinkMetadataService.normalizeUrl(resource.externalUrl!) ??
+            resource.externalUrl!.trim())
+        : null;
 
     final subtitleParts = <String>[
       if (showSemesterBadge) 'Sem ${resource.semester}',
@@ -201,7 +252,9 @@ class AcademicResourceCard extends StatelessWidget {
       if (resource.subject.isNotEmpty) resource.subject,
       if (resource.tags.isNotEmpty)
         resource.tags.take(2).map((t) => '#$t').join(' '),
-      if (resource.formattedSize.isNotEmpty)
+      if (normalizedLink != null)
+        LinkMetadataService.displayHost(normalizedLink)
+      else if (resource.formattedSize.isNotEmpty)
         resource.formattedSize
       else
         resource.resolvedExtension,
@@ -319,73 +372,586 @@ class AcademicResourceCard extends StatelessWidget {
                 color: cs.surfaceContainer,
                 borderRadius: BorderRadius.circular(20),
               ),
-              child: Row(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  // ── Leading Icon or Compact Thumbnail ──
-                  _buildLeadingVisual(
-                    cs,
-                    badgeBg,
-                    badgeFg,
-                    hasLocalFile,
-                    effectiveIconId,
-                  ),
-                  const SizedBox(width: 14),
+                  Row(
+                    children: [
+                      // ── Leading Icon or Compact Thumbnail ──
+                      _buildLeadingVisual(
+                        cs,
+                        badgeBg,
+                        badgeFg,
+                        hasLocalFile,
+                        effectiveIconId,
+                      ),
+                      const SizedBox(width: 14),
 
-                  // ── Clean 2-Line Typographic Hierarchy ──
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          resource.title,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: GoogleFonts.inter(
-                            fontSize: 15.5,
-                            fontWeight: FontWeight.w600,
-                            letterSpacing: -0.25,
-                            color: cs.onSurface,
-                          ),
+                      // ── Clean 2-Line Typographic Hierarchy ──
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              resource.title,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: GoogleFonts.inter(
+                                fontSize: 15.5,
+                                fontWeight: FontWeight.w600,
+                                letterSpacing: -0.25,
+                                color: cs.onSurface,
+                              ),
+                            ),
+                            const SizedBox(height: 3),
+                            Text(
+                              subtitleParts.join(' • '),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: GoogleFonts.inter(
+                                fontSize: 12.5,
+                                color: cs.onSurfaceVariant.withValues(alpha: 0.78),
+                              ),
+                            ),
+                          ],
                         ),
-                        const SizedBox(height: 3),
-                        Text(
-                          subtitleParts.join(' • '),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: GoogleFonts.inter(
-                            fontSize: 12.5,
-                            color: cs.onSurfaceVariant.withValues(alpha: 0.78),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(width: 10),
+                      ),
+                      const SizedBox(width: 10),
 
-                  // ── Subtle Status & Affordance ──
-                  if (isDownloading)
-                    const M3ExpressiveShapeLoader(
-                      size: 20,
-                      showContainer: false,
-                    )
-                  else if (resource.isDownloadedLocally)
-                    Icon(
-                      Icons.offline_pin_rounded,
-                      size: 18,
-                      color: cs.primary,
-                    ),
-                  const SizedBox(width: 4),
-                  Icon(
-                    Icons.chevron_right_rounded,
-                    size: 20,
-                    color: cs.onSurfaceVariant.withValues(alpha: 0.55),
+                      // ── Subtle Status & Affordance ──
+                      if (isDownloading)
+                        const M3ExpressiveShapeLoader(
+                          size: 20,
+                          showContainer: false,
+                        )
+                      else if (resource.isDownloadedLocally)
+                        Icon(
+                          Icons.offline_pin_rounded,
+                          size: 18,
+                          color: cs.primary,
+                        ),
+                      const SizedBox(width: 4),
+                      Icon(
+                        Icons.chevron_right_rounded,
+                        size: 20,
+                        color: cs.onSurfaceVariant.withValues(alpha: 0.55),
+                      ),
+                    ],
                   ),
+                  if (normalizedLink != null && !isOfflineMode)
+                    _AcademicLinkCompactStrip(url: normalizedLink),
                 ],
               ),
             ),
           ),
         );
       },
+    );
+  }
+}
+
+// ── Neat URL Preview Helpers & Card ──────────────────────────────────────────
+
+({String label, IconData icon}) _resolveAcademicSiteMeta(String url) {
+  final host = LinkMetadataService.displayHost(url).toLowerCase();
+  if (host.contains('youtube.com') || host.contains('youtu.be')) {
+    return (label: 'YouTube', icon: Icons.play_circle_fill_rounded);
+  }
+  if (host.contains('drive.google.com')) {
+    return (label: 'Google Drive', icon: Icons.add_to_drive_rounded);
+  }
+  if (host.contains('docs.google.com')) {
+    return (label: 'Google Docs', icon: Icons.description_rounded);
+  }
+  if (host.contains('github.com')) {
+    return (label: 'GitHub', icon: Icons.code_rounded);
+  }
+  if (host.contains('notion.so') || host.contains('notion.site')) {
+    return (label: 'Notion', icon: Icons.article_rounded);
+  }
+  if (host.contains('nptel.ac.in')) {
+    return (label: 'NPTEL', icon: Icons.school_rounded);
+  }
+  return (label: host.isNotEmpty ? host : 'Link', icon: Icons.public_rounded);
+}
+
+class _FaviconOrIcon extends StatelessWidget {
+  final String url;
+  final IconData fallbackIcon;
+  final Color fallbackColor;
+  final double size;
+
+  const _FaviconOrIcon({
+    required this.url,
+    required this.fallbackIcon,
+    required this.fallbackColor,
+    this.size = 16,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final favicon = LinkMetadataService.faviconUrl(url, size: 64);
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(4),
+      child: CachedNetworkImage(
+        imageUrl: favicon,
+        width: size,
+        height: size,
+        fit: BoxFit.cover,
+        placeholder: (_, _) => Icon(fallbackIcon, size: size, color: fallbackColor),
+        errorWidget: (_, _, _) =>
+            Icon(fallbackIcon, size: size, color: fallbackColor),
+      ),
+    );
+  }
+}
+
+class _AcademicLinkCompactStrip extends StatefulWidget {
+  final String url;
+
+  const _AcademicLinkCompactStrip({required this.url});
+
+  @override
+  State<_AcademicLinkCompactStrip> createState() =>
+      _AcademicLinkCompactStripState();
+}
+
+class _AcademicLinkCompactStripState extends State<_AcademicLinkCompactStrip> {
+  LinkPreviewData? _data;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  @override
+  void didUpdateWidget(covariant _AcademicLinkCompactStrip oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.url != widget.url) _load();
+  }
+
+  void _load() {
+    final cached = LinkMetadataService.instance.getCached(widget.url);
+    if (cached != null) {
+      _data = cached;
+      return;
+    }
+    _data = LinkPreviewData(
+      url: widget.url,
+      host: LinkMetadataService.displayHost(widget.url),
+      imageUrl: LinkMetadataService.youtubeThumbnailFallback(widget.url),
+    );
+    LinkMetadataService.instance.fetchMetadata(widget.url).then((fetched) {
+      if (!mounted) return;
+      setState(() => _data = fetched);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final data = _data;
+    if (data == null) return const SizedBox.shrink();
+
+    final site = _resolveAcademicSiteMeta(widget.url);
+    final hasImage = data.imageUrl != null && data.imageUrl!.isNotEmpty;
+    final title = (data.title != null && data.title!.trim().isNotEmpty)
+        ? data.title!.trim()
+        : null;
+    final pathSummary = LinkMetadataService.displayPathSummary(widget.url);
+    final secondaryLine =
+        (data.description != null && data.description!.trim().isNotEmpty)
+            ? data.description!.trim()
+            : '${data.host}$pathSummary';
+
+    return AnimatedSize(
+      duration: const Duration(milliseconds: 200),
+      curve: Curves.easeOutCubic,
+      child: Padding(
+        padding: const EdgeInsets.only(top: 10),
+        child: Container(
+          padding: const EdgeInsets.all(10),
+          decoration: BoxDecoration(
+            color: cs.surfaceContainerLow,
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(
+              color: cs.outlineVariant.withValues(alpha: 0.16),
+            ),
+          ),
+          child: Row(
+            children: [
+              if (hasImage) ...[
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(10),
+                  child: SizedBox(
+                    width: 60,
+                    height: 44,
+                    child: CachedNetworkImage(
+                      imageUrl: data.imageUrl!,
+                      fit: BoxFit.cover,
+                      errorWidget: (_, _, _) => Container(
+                        color: cs.surfaceContainerHigh,
+                        alignment: Alignment.center,
+                        child: _FaviconOrIcon(
+                          url: widget.url,
+                          fallbackIcon: site.icon,
+                          fallbackColor: cs.primary,
+                          size: 18,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 10),
+              ],
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Row(
+                      children: [
+                        if (!hasImage) ...[
+                          _FaviconOrIcon(
+                            url: widget.url,
+                            fallbackIcon: site.icon,
+                            fallbackColor: cs.primary,
+                            size: 13,
+                          ),
+                          const SizedBox(width: 5),
+                        ],
+                        Flexible(
+                          child: Text(
+                            (data.siteName != null &&
+                                    data.siteName!.trim().isNotEmpty)
+                                ? data.siteName!.trim()
+                                : site.label,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: GoogleFonts.inter(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w700,
+                              color: cs.primary,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    if (title != null) ...[
+                      const SizedBox(height: 2),
+                      Text(
+                        title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: GoogleFonts.inter(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w600,
+                          color: cs.onSurface,
+                        ),
+                      ),
+                    ],
+                    if (secondaryLine.isNotEmpty) ...[
+                      const SizedBox(height: 1),
+                      Text(
+                        secondaryLine,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: GoogleFonts.inter(
+                          fontSize: 11.5,
+                          color: cs.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              const SizedBox(width: 6),
+              Icon(
+                Icons.arrow_outward_rounded,
+                size: 15,
+                color: cs.onSurfaceVariant.withValues(alpha: 0.7),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Rich, neat OpenGraph link preview card for Academics detail & composer screens.
+class AcademicLinkPreviewCard extends StatefulWidget {
+  final String url;
+  final bool compact;
+  final VoidCallback? onTap;
+  final VoidCallback? onCopy;
+  final bool showCopyAction;
+
+  const AcademicLinkPreviewCard({
+    super.key,
+    required this.url,
+    this.compact = false,
+    this.onTap,
+    this.onCopy,
+    this.showCopyAction = true,
+  });
+
+  @override
+  State<AcademicLinkPreviewCard> createState() =>
+      _AcademicLinkPreviewCardState();
+}
+
+class _AcademicLinkPreviewCardState extends State<AcademicLinkPreviewCard> {
+  String? _normalizedUrl;
+  LinkPreviewData? _data;
+
+  @override
+  void initState() {
+    super.initState();
+    _resolve();
+  }
+
+  @override
+  void didUpdateWidget(covariant AcademicLinkPreviewCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.url != widget.url) _resolve();
+  }
+
+  void _resolve() {
+    final normalized =
+        LinkMetadataService.normalizeUrl(widget.url) ?? widget.url.trim();
+    _normalizedUrl = normalized;
+    if (normalized.isEmpty) {
+      _data = null;
+      return;
+    }
+
+    final cached = LinkMetadataService.instance.getCached(normalized);
+    if (cached != null) {
+      _data = cached;
+      return;
+    }
+
+    _data = LinkPreviewData(
+      url: normalized,
+      host: LinkMetadataService.displayHost(normalized),
+      imageUrl: LinkMetadataService.youtubeThumbnailFallback(normalized),
+    );
+    LinkMetadataService.instance.fetchMetadata(normalized).then((fetched) {
+      if (!mounted || _normalizedUrl != normalized) return;
+      setState(() => _data = fetched);
+    });
+  }
+
+  Future<void> _defaultLaunch() async {
+    final target = _normalizedUrl;
+    if (target == null || target.isEmpty) return;
+    final uri = Uri.tryParse(target);
+    if (uri != null) {
+      await launchUrl(uri, mode: LaunchMode.externalApplication);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final url = _normalizedUrl;
+    if (url == null || url.isEmpty) return const SizedBox.shrink();
+
+    if (widget.compact) {
+      return Material(
+        color: Colors.transparent,
+        child: InkWell(
+          onTap: widget.onTap ?? _defaultLaunch,
+          borderRadius: BorderRadius.circular(14),
+          child: _AcademicLinkCompactStrip(url: url),
+        ),
+      );
+    }
+
+    final cs = Theme.of(context).colorScheme;
+    final data = _data ??
+        LinkPreviewData(
+          url: url,
+          host: LinkMetadataService.displayHost(url),
+          imageUrl: LinkMetadataService.youtubeThumbnailFallback(url),
+        );
+    final site = _resolveAcademicSiteMeta(url);
+    final siteLabel = (data.siteName != null && data.siteName!.trim().isNotEmpty)
+        ? data.siteName!.trim()
+        : site.label;
+    final hasImage = data.imageUrl != null && data.imageUrl!.trim().isNotEmpty;
+    final hasTitle = data.title != null && data.title!.trim().isNotEmpty;
+    final hasDescription =
+        data.description != null && data.description!.trim().isNotEmpty;
+    final pathSummary = LinkMetadataService.displayPathSummary(url);
+
+    return Container(
+      decoration: BoxDecoration(
+        color: cs.surfaceContainer,
+        borderRadius: BorderRadius.circular(24),
+        border: Border.all(
+          color: cs.outlineVariant.withValues(alpha: 0.16),
+        ),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          onTap: widget.onTap ?? _defaultLaunch,
+          child: AnimatedSize(
+            duration: const Duration(milliseconds: 220),
+            curve: Curves.easeOutCubic,
+            alignment: Alignment.topCenter,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (hasImage)
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxHeight: 210),
+                    child: AspectRatio(
+                      aspectRatio: 16 / 9,
+                      child: CachedNetworkImage(
+                        imageUrl: data.imageUrl!,
+                        fit: BoxFit.cover,
+                        placeholder: (_, _) => Container(
+                          color: cs.surfaceContainerLow,
+                        ),
+                        errorWidget: (_, _, _) => const SizedBox.shrink(),
+                      ),
+                    ),
+                  ),
+                Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Container(
+                            width: 28,
+                            height: 28,
+                            decoration: BoxDecoration(
+                              color: cs.surfaceContainerHigh,
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            alignment: Alignment.center,
+                            child: _FaviconOrIcon(
+                              url: url,
+                              fallbackIcon: site.icon,
+                              fallbackColor: cs.primary,
+                              size: 16,
+                            ),
+                          ),
+                          const SizedBox(width: 9),
+                          Expanded(
+                            child: Text(
+                              siteLabel,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: GoogleFonts.inter(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w700,
+                                color: cs.primary,
+                              ),
+                            ),
+                          ),
+                          if (widget.showCopyAction)
+                            IconButton(
+                              visualDensity: VisualDensity.compact,
+                              tooltip: 'Copy link',
+                              onPressed: widget.onCopy ??
+                                  () {
+                                    Clipboard.setData(ClipboardData(text: url));
+                                    showUtopiaSnackBar(
+                                      context,
+                                      message: 'Link copied to clipboard',
+                                      tone: UtopiaSnackBarTone.info,
+                                    );
+                                  },
+                              icon: Icon(
+                                Icons.copy_rounded,
+                                size: 17,
+                                color: cs.onSurfaceVariant,
+                              ),
+                            ),
+                          Icon(
+                            Icons.arrow_outward_rounded,
+                            size: 18,
+                            color: cs.onSurfaceVariant,
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 10),
+                      Text(
+                        hasTitle ? data.title!.trim() : '${data.host}$pathSummary',
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: GoogleFonts.inter(
+                          fontSize: 15.5,
+                          fontWeight: FontWeight.w700,
+                          height: 1.3,
+                          letterSpacing: -0.25,
+                          color: cs.onSurface,
+                        ),
+                      ),
+                      if (hasDescription) ...[
+                        const SizedBox(height: 5),
+                        Text(
+                          data.description!.trim(),
+                          maxLines: 3,
+                          overflow: TextOverflow.ellipsis,
+                          style: GoogleFonts.inter(
+                            fontSize: 13,
+                            height: 1.42,
+                            color: cs.onSurfaceVariant,
+                          ),
+                        ),
+                      ],
+                      const SizedBox(height: 10),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 6,
+                        ),
+                        decoration: BoxDecoration(
+                          color: cs.surfaceContainerLow,
+                          borderRadius: M3Shapes.fullRadius,
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              Icons.link_rounded,
+                              size: 13.5,
+                              color: cs.onSurfaceVariant,
+                            ),
+                            const SizedBox(width: 6),
+                            Flexible(
+                              child: Text(
+                                '${data.host}$pathSummary',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: GoogleFonts.inter(
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w500,
+                                  color: cs.onSurfaceVariant,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
     );
   }
 }
@@ -3353,49 +3919,64 @@ class _AcademicUploadComposerState extends State<AcademicUploadComposer> {
     // Link mode
     return Padding(
       padding: const EdgeInsets.only(top: 14),
-      child: Container(
-        decoration: BoxDecoration(
-          color: cs.surfaceContainer,
-          borderRadius: BorderRadius.circular(20),
-        ),
-        child: ValueListenableBuilder<TextEditingValue>(
-          valueListenable: _linkController,
-          builder: (context, value, _) {
-            final hasText = value.text.trim().isNotEmpty;
-            return TextField(
-              controller: _linkController,
-              enabled: !_isUploading,
-              onChanged: (_) => _clearError(),
-              keyboardType: TextInputType.url,
-              textInputAction: TextInputAction.next,
-              style: GoogleFonts.inter(
-                color: cs.onSurface,
-                fontSize: 14,
-                fontWeight: FontWeight.w500,
-              ),
-              decoration: _flatFieldDecoration(
-                cs: cs,
-                hint: 'https://drive.google.com/...',
-                prefixIcon: Icon(
-                  Icons.link_rounded,
-                  size: 20,
-                  color: cs.primary,
+      child: ValueListenableBuilder<TextEditingValue>(
+        valueListenable: _linkController,
+        builder: (context, value, _) {
+          final hasText = value.text.trim().isNotEmpty;
+          final normalizedPreview = LinkMetadataService.normalizeUrl(value.text);
+          return Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Container(
+                decoration: BoxDecoration(
+                  color: cs.surfaceContainer,
+                  borderRadius: BorderRadius.circular(20),
                 ),
-                suffixIcon: IconButton(
-                  onPressed: _isUploading
-                      ? null
-                      : (hasText ? _linkController.clear : _pasteLink),
-                  tooltip: hasText ? 'Clear URL' : 'Paste link',
-                  icon: Icon(
-                    hasText ? Icons.close_rounded : Icons.content_paste_rounded,
-                    size: 18,
-                    color: cs.onSurfaceVariant,
+                child: TextField(
+                  controller: _linkController,
+                  enabled: !_isUploading,
+                  onChanged: (_) => _clearError(),
+                  keyboardType: TextInputType.url,
+                  textInputAction: TextInputAction.next,
+                  style: GoogleFonts.inter(
+                    color: cs.onSurface,
+                    fontSize: 14,
+                    fontWeight: FontWeight.w500,
+                  ),
+                  decoration: _flatFieldDecoration(
+                    cs: cs,
+                    hint: 'https://drive.google.com/...',
+                    prefixIcon: Icon(
+                      Icons.link_rounded,
+                      size: 20,
+                      color: cs.primary,
+                    ),
+                    suffixIcon: IconButton(
+                      onPressed: _isUploading
+                          ? null
+                          : (hasText ? _linkController.clear : _pasteLink),
+                      tooltip: hasText ? 'Clear URL' : 'Paste link',
+                      icon: Icon(
+                        hasText
+                            ? Icons.close_rounded
+                            : Icons.content_paste_rounded,
+                        size: 18,
+                        color: cs.onSurfaceVariant,
+                      ),
+                    ),
                   ),
                 ),
               ),
-            );
-          },
-        ),
+              if (normalizedPreview != null)
+                AcademicLinkPreviewCard(
+                  url: normalizedPreview,
+                  compact: true,
+                  showCopyAction: false,
+                ),
+            ],
+          );
+        },
       ),
     );
   }

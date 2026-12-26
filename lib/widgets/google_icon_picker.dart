@@ -158,22 +158,24 @@ Future<String?> showGoogleIconPicker(
   return showModalBottomSheet<String?>(
     context: context,
     isScrollControlled: true,
-    useSafeArea: true,
     backgroundColor: Colors.transparent,
     builder: (ctx) => Padding(
       padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(ctx).bottom),
-      child: DraggableScrollableSheet(
-        initialChildSize: 0.84,
-        minChildSize: 0.55,
-        maxChildSize: 0.94,
-        expand: false,
-        builder: (_, _) => GoogleIconPickerSheet(
-          itemKey: itemKey,
-          itemLabel: itemLabel,
-          initialIconId: currentId,
-          persistSelection: persistSelection,
-          service: svc,
-          isDialog: false,
+      child: SafeArea(
+        bottom: false,
+        child: DraggableScrollableSheet(
+          initialChildSize: 0.84,
+          minChildSize: 0.55,
+          maxChildSize: 0.94,
+          expand: false,
+          builder: (_, _) => GoogleIconPickerSheet(
+            itemKey: itemKey,
+            itemLabel: itemLabel,
+            initialIconId: currentId,
+            persistSelection: persistSelection,
+            service: svc,
+            isDialog: false,
+          ),
         ),
       ),
     ),
@@ -637,7 +639,12 @@ class _GoogleIconPickerSheetState extends State<GoogleIconPickerSheet> {
             ? 6
             : (constraints.maxWidth >= 420 ? 5 : 4);
         return GridView.builder(
-          padding: const EdgeInsets.fromLTRB(20, 4, 20, 24),
+          padding: EdgeInsets.fromLTRB(
+            20,
+            4,
+            20,
+            24 + MediaQuery.paddingOf(context).bottom,
+          ),
           gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
             crossAxisCount: cols,
             crossAxisSpacing: 10,

@@ -5,10 +5,12 @@ import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../providers/delve_controller.dart';
 import '../services/notification_service.dart';
 import '../theme/m3_expressive_theme.dart';
 import '../widgets/desktop_shell_scope.dart';
 import '../widgets/m3_expressive_shape_loader.dart';
+import 'delve/delve_reminders_sheet.dart';
 
 class NotificationSettingsScreen extends StatefulWidget {
   const NotificationSettingsScreen({super.key});
@@ -275,6 +277,88 @@ class _NotificationSettingsScreenState extends State<NotificationSettingsScreen>
                                 _updatePreference('follows', val),
                           ),
                         ],
+                      ),
+                      const SizedBox(height: 22),
+
+                      // ── Study & Vocabulary ──
+                      const _SectionHeader('Study & Vocabulary'),
+                      ListenableBuilder(
+                        listenable: DelveController.instance,
+                        builder: (context, _) {
+                          final delveReminders =
+                              DelveController.instance.reminderPrefs;
+                          return _SettingsGroup(
+                            children: [
+                              Material(
+                                color: Colors.transparent,
+                                child: InkWell(
+                                  onTap: () => showDelveRemindersSheet(context),
+                                  child: Padding(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 16,
+                                      vertical: 14,
+                                    ),
+                                    child: Row(
+                                      children: [
+                                        SizedBox(
+                                          width: 38,
+                                          child: Center(
+                                            child: Icon(
+                                              delveReminders.enabled
+                                                  ? Icons
+                                                      .notifications_active_outlined
+                                                  : Icons.style_outlined,
+                                              size: 22,
+                                              color: delveReminders.enabled
+                                                  ? cs.primary
+                                                  : cs.onSurfaceVariant,
+                                            ),
+                                          ),
+                                        ),
+                                        const SizedBox(width: 14),
+                                        Expanded(
+                                          child: Column(
+                                            crossAxisAlignment:
+                                                CrossAxisAlignment.start,
+                                            mainAxisSize: MainAxisSize.min,
+                                            children: [
+                                              Text(
+                                                'Delve reminders',
+                                                style: GoogleFonts.inter(
+                                                  fontSize: 15.5,
+                                                  fontWeight: FontWeight.w500,
+                                                  letterSpacing: -0.2,
+                                                  color: cs.onSurface,
+                                                ),
+                                              ),
+                                              const SizedBox(height: 2),
+                                              Text(
+                                                delveReminders.summaryText(),
+                                                style: GoogleFonts.inter(
+                                                  fontSize: 12.5,
+                                                  height: 1.25,
+                                                  color: cs.onSurfaceVariant
+                                                      .withValues(alpha: 0.8),
+                                                ),
+                                                maxLines: 2,
+                                                overflow: TextOverflow.ellipsis,
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                        const SizedBox(width: 10),
+                                        Icon(
+                                          Icons.chevron_right_rounded,
+                                          color: cs.onSurfaceVariant,
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          );
+                        },
                       ),
                       const SizedBox(height: 28),
 

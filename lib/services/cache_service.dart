@@ -195,11 +195,13 @@ class CacheService {
     );
   }
 
+  static const String _webAppSettingPrefix = 'app_setting_';
+
   Future<void> saveAppSetting(String key, String value) async {
     if (kIsWeb) {
       try {
         final prefs = await SharedPreferences.getInstance();
-        await prefs.setString('app_setting_$key', value);
+        await prefs.setString('$_webAppSettingPrefix$key', value);
       } catch (_) {}
       return;
     }
@@ -215,7 +217,7 @@ class CacheService {
     if (kIsWeb) {
       try {
         final prefs = await SharedPreferences.getInstance();
-        return prefs.getString('app_setting_$key');
+        return prefs.getString('$_webAppSettingPrefix$key');
       } catch (_) {
         return null;
       }
@@ -234,6 +236,13 @@ class CacheService {
   }
 
   Future<void> deleteAppSetting(String key) async {
+    if (kIsWeb) {
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.remove('$_webAppSettingPrefix$key');
+      } catch (_) {}
+      return;
+    }
     final database = await db;
     await database.delete(
       'app_settings',
@@ -243,6 +252,20 @@ class CacheService {
   }
 
   Future<void> deleteAppSettingsByPrefix(String prefix) async {
+    if (kIsWeb) {
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        final fullPrefix = '$_webAppSettingPrefix$prefix';
+        final keys = prefs
+            .getKeys()
+            .where((key) => key.startsWith(fullPrefix))
+            .toList();
+        for (final key in keys) {
+          await prefs.remove(key);
+        }
+      } catch (_) {}
+      return;
+    }
     final database = await db;
     await database.delete(
       'app_settings',

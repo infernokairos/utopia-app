@@ -17,6 +17,8 @@ void main() {
       expect(parseTimetableMinutes('14:15'), 14 * 60 + 15);
       expect(formatMinutesAsClock(14 * 60 + 15), '2:15 PM');
       expect(formatMinutesAsClock(9 * 60, compact: true), '9a');
+      expect(formatMinutesPreciseCompact(10 * 60 + 20), '10:20a');
+      expect(formatMinutesPreciseCompact(12 * 60), '12:00p');
       expect(formatDurationCompact(50), '50m');
       expect(formatDurationCompact(100), '1h 40m');
     });
@@ -275,8 +277,20 @@ void main() {
 
       expect(find.text('NOW · DM · 30m left'), findsOneWidget);
       expect(find.text('9:50a'), findsOneWidget);
+      expect(find.text('9:30a'), findsOneWidget);
+      expect(find.text('10:20a'), findsOneWidget);
+      expect(find.text('11:10a'), findsOneWidget);
+      expect(find.text('11a'), findsNothing);
       expect(find.text('DM'), findsOneWidget);
       expect(find.text('OS'), findsOneWidget);
+
+      await tester.tap(find.text('OS'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Operating Systems'), findsOneWidget);
+      expect(find.text('Monday'), findsOneWidget);
+      expect(find.text('10:20 AM – 11:10 AM  ·  50m'), findsOneWidget);
+      expect(find.text('Nickname'), findsNothing);
     });
 
     testWidgets('TimetableWeekGrid renders nicknames and opens detail sheet on tap', (
@@ -320,7 +334,9 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('Database Management Systems'), findsOneWidget);
-      expect(find.text('9:30 AM – 10:20 AM'), findsOneWidget);
+      expect(find.text('Monday'), findsOneWidget);
+      expect(find.textContaining('9:30 AM – 10:20 AM'), findsOneWidget);
+      expect(find.text('Nickname'), findsNothing);
     });
   });
 
@@ -744,6 +760,172 @@ Here is your timetable:
       expect(find.text('P1'), findsOneWidget);
       expect(find.text('P2'), findsOneWidget);
       expect(find.text('2 periods merged'), findsNothing);
+    });
+
+    testWidgets('TimetableDayTimeline renders break gap pill and precise times on compact cards', (
+      tester,
+    ) async {
+      const timetable = UserTimetable(
+        periods: [
+          TimetablePeriod(period: 1, start: '09:30 AM', end: '09:50 AM'),
+          TimetablePeriod(period: 2, start: '10:20 AM', end: '11:10 AM'),
+        ],
+        week: [
+          TimetableDay(day: 'Mon', slots: ['Short Seminar', 'DBMS']),
+        ],
+      );
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: Scaffold(
+            body: TimetableDayTimeline(
+              timetable: timetable,
+              dayKey: 'Mon',
+              isToday: false,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('9:30a'), findsOneWidget);
+      expect(find.text('9:50a'), findsOneWidget);
+      expect(find.text('10:20a'), findsOneWidget);
+      expect(find.text('11:10a'), findsOneWidget);
+      expect(find.text('9:30a – 9:50a'), findsOneWidget);
+      expect(find.text('9:50a – 10:20a · 30m free'), findsOneWidget);
+    });
+
+    testWidgets('unconfirmed legacy timetable is not auto-selected and lets user choose or create', (
+      tester,
+    ) async {
+      SharedPreferences.setMockInitialValues({});
+      const legacy = UserTimetable(
+        title: 'Legacy Portal Schedule',
+        periods: [
+          TimetablePeriod(period: 1, start: '09:30 AM', end: '10:20 AM'),
+        ],
+        week: [
+          TimetableDay(day: 'Mon', slots: ['Discrete Mathematics']),
+        ],
+        userConfirmed: false,
+      );
+      await UserTimetableService.saveLocalTimetable(legacy);
+
+      final resolved = await UserTimetableService.resolveInitialState();
+      expect(resolved.active, isNull);
+      expect(resolved.saved.length, 1);
+      expect(resolved.saved.first.displayTitle, 'Legacy Portal Schedule');
+
+      await tester.pumpWidget(const MaterialApp(home: TimetableScreen()));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Choose Your Timetable'), findsOneWidget);
+      expect(find.text('Create Timetable'), findsOneWidget);
+      expect(find.text('Legacy Portal Schedule'), findsOneWidget);
+      expect(find.text('Use'), findsOneWidget);
+
+      await tester.ensureVisible(find.text('Use'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Use'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Legacy Portal Schedule'), findsOneWidget);
+      expect(find.text('New'), findsOneWidget);
+      await tester.tap(find.text('Mon'));
+      await tester.pumpAndSettle();
+      expect(find.text('Discrete Mathematics'), findsOneWidget);
+    });
+
+    testWidgets('CustomTimetableScreen createNew starts blank and does not auto-save without tapping Save', (
+      tester,
+    ) async {
+      SharedPreferences.setMockInitialValues({});
+      const existing = UserTimetable(
+        title: 'Confirmed Active',
+        userConfirmed: true,
+        periods: [
+          TimetablePeriod(period: 1, start: '09:30 AM', end: '10:20 AM'),
+        ],
+        week: [
+          TimetableDay(day: 'Mon', slots: ['Operating Systems']),
+        ],
+      );
+      await UserTimetableService.saveTimetable(existing);
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: CustomTimetableScreen(
+            createNew: true,
+            initialAttendanceSubjectsOverride: ['Compiler Design'],
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('0/8 filled'), findsOneWidget);
+      await tester.tap(find.text('Compiler Design'));
+      await tester.pumpAndSettle();
+      expect(find.text('1/8 filled'), findsOneWidget);
+
+      // Active confirmed timetable remains intact until user explicitly saves.
+      final activeAfterDraftTap = await UserTimetableService.getCachedTimetable();
+      expect(activeAfterDraftTap?.title, 'Confirmed Active');
+      expect(activeAfterDraftTap?.week.first.slots.first, 'Operating Systems');
+    });
+
+    test('adoptPublicTimetable updates local cache, saved list, and revision immediately', () async {
+      SharedPreferences.setMockInitialValues({});
+      final revBefore = UserTimetableService.timetableRevision.value;
+
+      final pub = PublicTimetable(
+        id: 'pub_fast_1',
+        title: 'CSE 3-A Official',
+        authorUid: 'author_9',
+        authorName: 'Aarav',
+        updatedAt: DateTime(2026, 12, 20),
+        timetable: const UserTimetable(
+          title: 'CSE 3-A Official',
+          publicId: 'pub_fast_1',
+          isPublic: true,
+          periods: [
+            TimetablePeriod(period: 1, start: '09:30 AM', end: '10:20 AM'),
+          ],
+          week: [
+            TimetableDay(day: 'Mon', slots: ['Computer Networks']),
+          ],
+        ),
+      );
+
+      final adopted = await UserTimetableService.adoptPublicTimetable(pub);
+      expect(adopted.title, 'CSE 3-A Official');
+      expect(adopted.isPublic, isFalse);
+      expect(adopted.publicId, isNull);
+      expect(adopted.forkedFromId, 'pub_fast_1');
+      expect(adopted.userConfirmed, isTrue);
+
+      final cached = await UserTimetableService.getCachedTimetable();
+      expect(cached?.title, 'CSE 3-A Official');
+      expect(cached?.week.first.slots.first, 'Computer Networks');
+
+      final saved = await UserTimetableService.getSavedTimetables();
+      expect(saved.any((e) => e.id == adopted.localId), isTrue);
+      expect(UserTimetableService.timetableRevision.value, greaterThan(revBefore));
+    });
+
+    testWidgets('TimetableScreen options sheet no longer includes timetable notification settings', (
+      tester,
+    ) async {
+      SharedPreferences.setMockInitialValues({});
+      await tester.pumpWidget(const MaterialApp(home: TimetableScreen()));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byTooltip('More'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Daily Reminder'), findsNothing);
+      expect(find.text('Reminder Time'), findsNothing);
+      expect(find.text('Choose / Switch Timetable'), findsOneWidget);
     });
   });
 }

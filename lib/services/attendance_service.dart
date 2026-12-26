@@ -1,11 +1,14 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'aec_attendance_service.dart';
 import 'attendance_cache_service.dart';
+import 'attendance_failure.dart';
 import 'aus_attendance_service.dart';
 
 export 'attendance_cache_service.dart' show CachedAttendance;
+export 'attendance_failure.dart';
 
 enum AttendanceRangeMode { period, tillNow }
 
@@ -32,6 +35,7 @@ class AttendanceFetchStatus {
     required this.message,
     this.rollNumber,
     this.college,
+    this.failure,
     required this.timestamp,
   });
 
@@ -39,6 +43,7 @@ class AttendanceFetchStatus {
   final String message;
   final String? rollNumber;
   final String? college;
+  final AttendanceFailure? failure;
   final DateTime timestamp;
 
   bool get isSuccessMilestone =>
@@ -71,8 +76,39 @@ typedef MarksOnlyFetcher = Future<Map<String, dynamic>?> Function(
 });
 
 class AttendanceService {
+  /// College attendance portal hostname allowed for TLS certificate fallback
+  /// if the portal certificate temporarily expires or has a chain error.
+  static const String portalHost = 'info.aec.edu.in';
+
+  /// Returns true only when [host] exactly matches [portalHost].
+  static bool isAllowedPortalCertificateHost(String host) =>
+      host.trim().toLowerCase() == portalHost;
+
+  /// Creates an [HttpClient] configured with [timeout] and a TLS certificate
+  /// fallback scoped strictly to [portalHost].
+  static HttpClient createPortalHttpClient({
+    Duration timeout = const Duration(seconds: 20),
+  }) {
+    return HttpClient()
+      ..connectionTimeout = timeout
+      ..badCertificateCallback =
+          (X509Certificate cert, String host, int port) {
+        final allowed = isAllowedPortalCertificateHost(host);
+        if (allowed) {
+          debugPrint(
+            '[AttendanceService] Allowing portal certificate fallback for '
+            '$host:$port (validUntil: ${cert.endValidity})',
+          );
+        }
+        return allowed;
+      };
+  }
+
   static final ValueNotifier<AttendanceFetchStatus?> liveStatusNotifier =
       ValueNotifier<AttendanceFetchStatus?>(null);
+  static final ValueNotifier<AttendanceFailure?> lastFailureNotifier =
+      ValueNotifier<AttendanceFailure?>(null);
+  static AttendanceFailure? get lastFailure => lastFailureNotifier.value;
 
   static final Map<String, Future<Map<String, dynamic>>> _inFlightFetches = {};
   static final Map<String, List<AttendanceStatusCallback>> _statusListeners =
@@ -155,6 +191,7 @@ class AttendanceService {
     AecAttendanceService.clearSessionCache(rollNumber: rollNumber);
     if (_inFlightFetches.isEmpty && _inFlightMarks.isEmpty) {
       liveStatusNotifier.value = null;
+      lastFailureNotifier.value = null;
     }
   }
 
@@ -256,7 +293,7 @@ class AttendanceService {
               _inFlightFetches.remove(key);
             }
             _statusListeners.remove(key);
-          }),
+          }).then<void>((_) {}, onError: (_) {}),
         );
       }
 
@@ -301,8 +338,17 @@ class AttendanceService {
     required String toDate,
     required AttendanceRangeMode mode,
   }) async {
-    void emit(AttendanceFetchStage stage, String message) {
+    var lastStage = AttendanceFetchStage.connecting;
+    void emit(
+      AttendanceFetchStage stage,
+      String message, {
+      AttendanceFailure? failure,
+    }) {
       if (_sessionEpoch != epochAtStart) return;
+      if (stage != AttendanceFetchStage.error &&
+          stage != AttendanceFetchStage.completed) {
+        lastStage = stage;
+      }
       _emitStatus(
         key,
         AttendanceFetchStatus(
@@ -310,9 +356,18 @@ class AttendanceService {
           message: message,
           rollNumber: rollNumber,
           college: college,
+          failure: failure,
           timestamp: DateTime.now(),
         ),
       );
+    }
+
+    void forwardStatus(AttendanceFetchStatus status) {
+      if (status.stage != AttendanceFetchStage.error &&
+          status.stage != AttendanceFetchStage.completed) {
+        lastStage = status.stage;
+      }
+      _emitStatus(key, status);
     }
 
     emit(AttendanceFetchStage.connecting, 'Opening portal');
@@ -328,7 +383,7 @@ class AttendanceService {
           fromDate: fromDate,
           toDate: toDate,
           mode: mode,
-          onStatus: (status) => _emitStatus(key, status),
+          onStatus: forwardStatus,
         );
       } else if (college == 'acet' || college == 'aec') {
         result = await AecAttendanceService.fetchAttendance(
@@ -338,7 +393,7 @@ class AttendanceService {
           fromDate: fromDate,
           toDate: toDate,
           mode: mode,
-          onStatus: (status) => _emitStatus(key, status),
+          onStatus: forwardStatus,
         );
       } else {
         result = await AusAttendanceService.fetchAttendance(
@@ -346,11 +401,12 @@ class AttendanceService {
           password,
           fromDate: fromDate,
           toDate: toDate,
-          onStatus: (status) => _emitStatus(key, status),
+          onStatus: forwardStatus,
         );
       }
 
       debugPrint('[AttendanceService] Success via In-App');
+      lastFailureNotifier.value = null;
       emit(AttendanceFetchStage.completed, 'Sync complete');
 
       if (_sessionEpoch == epochAtStart) {
@@ -372,8 +428,16 @@ class AttendanceService {
         'serverUsed': 'In-App',
       };
     } catch (e) {
-      emit(AttendanceFetchStage.error, 'Connection failed');
-      rethrow;
+      final classified = AttendanceFailureClassifier.classify(
+        e,
+        college: college,
+        stage: lastStage,
+      );
+      final enriched =
+          await AttendanceFailureClassifier.enrichWithNetwork(classified);
+      lastFailureNotifier.value = enriched;
+      emit(AttendanceFetchStage.error, enriched.title, failure: enriched);
+      Error.throwWithStackTrace(enriched, StackTrace.current);
     }
   }
 
@@ -435,7 +499,7 @@ class AttendanceService {
         if (identical(_inFlightMarks[marksKey], task)) {
           _inFlightMarks.remove(marksKey);
         }
-      }),
+      }).then<void>((_) {}, onError: (_) {}),
     );
     return task;
   }

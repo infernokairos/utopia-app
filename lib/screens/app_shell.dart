@@ -11,6 +11,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../main.dart';
 import '../services/app_update_service.dart';
+import '../services/appearance_prefs.dart';
 import '../services/follow_service.dart';
 import '../services/notification_service.dart';
 import '../services/quick_auth_service.dart';
@@ -18,14 +19,15 @@ import '../services/uni_chat_service.dart';
 import '../theme/m3_expressive_theme.dart';
 import '../widgets/app_motion.dart';
 import '../widgets/desktop_shell_scope.dart';
+import '../widgets/link_google_account_dialog.dart';
 import 'academics_screen.dart';
 import 'attendance_screen.dart';
+import 'delve/delve_shell.dart';
 import 'event_notifications_screen.dart';
 import 'focus_screen.dart';
 import 'friends_screen.dart';
 import 'people_screen.dart';
 import 'profile_screen.dart';
-import 'projects_feed_screen.dart';
 import 'saved_files_screen.dart';
 import 'timetable_screen.dart';
 import 'uni_chat_screen.dart';
@@ -56,6 +58,7 @@ class _AppShellState extends State<AppShell> {
   };
   final FollowService _followService = FollowService();
   bool Function()? _academicsBackHandler;
+  bool Function()? _savedFilesBackHandler;
 
   final List<Widget?> _screens = [
     const FocusScreen(),
@@ -95,13 +98,45 @@ class _AppShellState extends State<AppShell> {
     _syncCreatedAt(); // backfill join date for existing logged-in users
     unawaited(QuickAuthService.instance.ensureCredentialsForCurrentUser());
     WidgetsBinding.instance.addPostFrameCallback((_) async {
+      var shownDialog = false;
       if (mounted) {
-        await AppUpdateService.checkForUpdate(context);
+        shownDialog = await AppUpdateService.checkForUpdate(context);
       }
       if (mounted) {
-        _checkPopupEvent();
+        final shownLinkPopup = await _checkQuickLinkPopup();
+        if (mounted && !shownDialog && !shownLinkPopup) {
+          _checkPopupEvent();
+        }
       }
     });
+  }
+
+  Future<bool> _checkQuickLinkPopup() async {
+    try {
+      final user = FirebaseAuth.instance.currentUser;
+      if (user == null) return false;
+      final doc = await FirebaseFirestore.instance
+          .collection('users')
+          .doc(user.uid)
+          .get();
+      final userData = doc.data();
+      if (!QuickAuthService.isQuickOnlyAccount(user, userData)) {
+        return false;
+      }
+      if (QuickAuthService.isTempQuickAccountExpired(user, userData)) {
+        unawaited(QuickAuthService.instance.cleanupExpiredSelfAndSignOut());
+        return true;
+      }
+      if (!mounted) return false;
+      await LinkGoogleAccountDialog.show(
+        context,
+        isTempAccount: QuickAuthService.isTempQuickAccount(user, userData),
+        expiresAt: QuickAuthService.quickExpiresAt(userData),
+      );
+      return true;
+    } catch (_) {
+      return false;
+    }
   }
 
   /// Writes the real Firebase Auth account-creation date to Firestore once,
@@ -199,7 +234,11 @@ class _AppShellState extends State<AppShell> {
       DesktopTab.attendance => const AttendanceScreen(),
       DesktopTab.timetable => const TimetableScreen(),
       DesktopTab.campusChat => UniChatScreen(universityId: uniId),
-      DesktopTab.savedFiles => const SavedFilesScreen(),
+      DesktopTab.savedFiles => SavedFilesScreen(
+        onRegisterBackHandler: (handler) {
+          _savedFilesBackHandler = handler;
+        },
+      ),
       DesktopTab.academics => AcademicsScreen(
         universityId: uniId,
         onRegisterBackHandler: (handler) {
@@ -207,7 +246,7 @@ class _AppShellState extends State<AppShell> {
         },
       ),
       DesktopTab.friends => const FriendsScreen(),
-      DesktopTab.projects => const ProjectsFeedScreen(),
+      DesktopTab.delve => const DelveShell(),
       DesktopTab.people => const PeopleScreen(),
       DesktopTab.notifications => const EventNotificationsScreen(),
       DesktopTab.profile => const ProfileScreen(showBackButton: false),
@@ -266,21 +305,33 @@ class _AppShellState extends State<AppShell> {
                 backgroundColor:
                     Theme.of(context).colorScheme.surfaceContainerLowest,
                 extendBody: false,
-              body: PageView(
-                controller: _pageController,
-                onPageChanged: (index) {
-                  if (_index != index) {
-                    setState(() => _index = index);
-                  }
-                },
-                physics: const ClampingScrollPhysics(),
-                children: [
-                  wrapPage(_getScreen(0)),
-                  wrapPage(_getScreen(1)),
-                  wrapPage(_getScreen(2)),
-                  wrapPage(_getScreen(3)),
-                ],
-              ),
+                body: Column(
+                  children: [
+                    _QuickLinkStatusStrip(
+                      onLinkTap: () => unawaited(runLinkOrTransferGoogleFlow(context)),
+                    ),
+                    Expanded(
+                      child: PageView(
+                        controller: _pageController,
+                        onPageChanged: (index) {
+                          if (_index != index) {
+                            setState(() => _index = index);
+                          }
+                        },
+                        physics: const ClampingScrollPhysics(),
+                        children: [
+                          TickerMode(
+                            enabled: _index == 0,
+                            child: wrapPage(_getScreen(0)),
+                          ),
+                          wrapPage(_getScreen(1)),
+                          wrapPage(_getScreen(2)),
+                          wrapPage(_getScreen(3)),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
                 bottomNavigationBar: _SharpBottomNavBar(
                   currentIndex: _index,
                   onTap: _setIndex,
@@ -312,6 +363,10 @@ class _AppShellState extends State<AppShell> {
         }
         if (_desktopTab == DesktopTab.academics &&
             (_academicsBackHandler?.call() ?? false)) {
+          return;
+        }
+        if (_desktopTab == DesktopTab.savedFiles &&
+            (_savedFilesBackHandler?.call() ?? false)) {
           return;
         }
         if (_desktopTab != DesktopTab.home) {
@@ -381,22 +436,40 @@ class _AppShellState extends State<AppShell> {
                           followService: _followService,
                         ),
                         Expanded(
-                          child: IndexedStack(
-                            index: _desktopTab.index,
+                          child: Column(
                             children: [
-                              for (final tab in DesktopTab.values)
-                                _visitedDesktopTabs.contains(tab)
-                                    ? Navigator(
-                                        key: _desktopNavKeys[tab],
-                                        onGenerateRoute: (_) =>
-                                            MaterialPageRoute<void>(
-                                          builder: (_) => _buildDesktopTabRoot(
-                                            tab,
-                                            uniId,
-                                          ),
-                                        ),
-                                      )
-                                    : const SizedBox.shrink(),
+                              QuickLinkGoogleBanner(
+                                user: FirebaseAuth.instance.currentUser,
+                                userData: userData,
+                                onLinkTap: () => unawaited(
+                                  runLinkOrTransferGoogleFlow(context),
+                                ),
+                              ),
+                              Expanded(
+                                child: IndexedStack(
+                                  index: _desktopTab.index,
+                                  children: [
+                                    for (final tab in DesktopTab.values)
+                                      _visitedDesktopTabs.contains(tab)
+                                          ? TickerMode(
+                                              enabled:
+                                                  tab != DesktopTab.home ||
+                                                  _desktopTab == DesktopTab.home,
+                                              child: Navigator(
+                                                key: _desktopNavKeys[tab],
+                                                onGenerateRoute: (_) =>
+                                                    MaterialPageRoute<void>(
+                                                  builder: (_) => _buildDesktopTabRoot(
+                                                    tab,
+                                                    uniId,
+                                                  ),
+                                                ),
+                                              ),
+                                            )
+                                          : const SizedBox.shrink(),
+                                  ],
+                                ),
+                              ),
                             ],
                           ),
                         ),
@@ -646,12 +719,12 @@ class _DesktopSidebar extends StatelessWidget {
                     },
                   ),
                   _SidebarItem(
-                    label: 'Projects',
-                    icon: Icons.rocket_launch_outlined,
-                    activeIcon: Icons.rocket_launch_rounded,
-                    selected: activeTab == DesktopTab.projects,
+                    label: 'Delve',
+                    icon: Icons.style_outlined,
+                    activeIcon: Icons.style_rounded,
+                    selected: activeTab == DesktopTab.delve,
                     compact: compact,
-                    onTap: () => onSelectTab(DesktopTab.projects),
+                    onTap: () => onSelectTab(DesktopTab.delve),
                   ),
                   _SidebarItem(
                     label: 'People',
@@ -968,84 +1041,92 @@ class _SharpBottomNavBar extends StatelessWidget {
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
 
-    return Container(
-      decoration: BoxDecoration(
-        color: cs.surfaceContainerLow,
-        border: Border(
-          top: BorderSide(
-            color: cs.outlineVariant.withValues(alpha: 0.45),
-            width: 0.8,
+    return ValueListenableBuilder<bool>(
+      valueListenable: AppearancePrefs.compactNavBarNotifier,
+      builder: (context, isCompact, _) {
+        return Container(
+          decoration: BoxDecoration(
+            color: cs.surfaceContainerLow,
+            border: Border(
+              top: BorderSide(
+                color: cs.outlineVariant.withValues(alpha: 0.45),
+                width: 0.8,
+              ),
+            ),
           ),
-        ),
-      ),
-      child: SafeArea(
-        top: false,
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(minHeight: 66),
-          child: Row(
-            children: List.generate(_items.length, (i) {
-              final item = _items[i];
-              final isActive = i == currentIndex;
+          child: SafeArea(
+            top: false,
+            child: ConstrainedBox(
+              constraints: BoxConstraints(minHeight: isCompact ? 56 : 66),
+              child: Row(
+                children: List.generate(_items.length, (i) {
+                  final item = _items[i];
+                  final isActive = i == currentIndex;
 
-              return Expanded(
-                child: GestureDetector(
-                  behavior: HitTestBehavior.opaque,
-                  onTap: () => onTap(i),
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 2,
-                      vertical: 8,
-                    ),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        AnimatedContainer(
-                          duration: const Duration(milliseconds: 220),
-                          curve: Curves.easeOutCubic,
-                          width: isActive ? 54 : 36,
-                          height: 30,
-                          decoration: BoxDecoration(
-                            color: isActive
-                                ? cs.primaryContainer
-                                : Colors.transparent,
-                            borderRadius: BorderRadius.circular(15),
-                          ),
-                          child: Center(
-                            child: Icon(
-                              isActive ? item.activeIcon : item.icon,
-                              size: 21,
-                              color: isActive
-                                  ? cs.onPrimaryContainer
-                                  : cs.onSurfaceVariant,
-                            ),
-                          ),
+                  return Expanded(
+                    child: GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: () => onTap(i),
+                      child: Padding(
+                        padding: EdgeInsets.symmetric(
+                          horizontal: 2,
+                          vertical: isCompact ? 10 : 8,
                         ),
-                        const SizedBox(height: 4),
-                        FittedBox(
-                          fit: BoxFit.scaleDown,
-                          child: Text(
-                            item.label,
-                            maxLines: 1,
-                            style: GoogleFonts.inter(
-                              fontSize: 11,
-                              fontWeight:
-                                  isActive ? FontWeight.w600 : FontWeight.w500,
-                              color: isActive
-                                  ? cs.onSurface
-                                  : cs.onSurfaceVariant,
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            AnimatedContainer(
+                              duration: const Duration(milliseconds: 220),
+                              curve: Curves.easeOutCubic,
+                              width: isActive ? 54 : 36,
+                              height: 30,
+                              decoration: BoxDecoration(
+                                color: isActive
+                                    ? cs.primaryContainer
+                                    : Colors.transparent,
+                                borderRadius: BorderRadius.circular(15),
+                              ),
+                              child: Center(
+                                child: Icon(
+                                  isActive ? item.activeIcon : item.icon,
+                                  size: 21,
+                                  color: isActive
+                                      ? cs.onPrimaryContainer
+                                      : cs.onSurfaceVariant,
+                                ),
+                              ),
                             ),
-                          ),
+                            if (!isCompact) ...[
+                              const SizedBox(height: 4),
+                              FittedBox(
+                                fit: BoxFit.scaleDown,
+                                child: Text(
+                                  item.label,
+                                  maxLines: 1,
+                                  style: AppearancePrefs.uiStyle(
+                                    fontSize: 11,
+                                    fontWeight: isActive
+                                        ? FontWeight.w600
+                                        : FontWeight.w500,
+                                    color: isActive
+                                        ? cs.onSurface
+                                        : cs.onSurfaceVariant,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ],
                         ),
-                      ],
+                      ),
                     ),
-                  ),
-                ),
-              );
-            }),
+                  );
+                }),
+              ),
+            ),
           ),
-        ),
-      ),
+        );
+      },
     );
   }
 }
@@ -1323,6 +1404,39 @@ class _ShareUtopiaDialogState extends State<_ShareUtopiaDialog> {
               curve: M3Motion.emphasizedDecelerate,
             ),
       ),
+    );
+  }
+}
+
+class _QuickLinkStatusStrip extends StatelessWidget {
+  const _QuickLinkStatusStrip({required this.onLinkTap});
+
+  final VoidCallback onLinkTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final user = FirebaseAuth.instance.currentUser;
+    if (user == null) return const SizedBox.shrink();
+
+    return StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
+      stream: FirebaseFirestore.instance
+          .collection('users')
+          .doc(user.uid)
+          .snapshots(),
+      builder: (context, snapshot) {
+        final userData = snapshot.data?.data();
+        if (!QuickAuthService.isQuickOnlyAccount(user, userData)) {
+          return const SizedBox.shrink();
+        }
+        return SafeArea(
+          bottom: false,
+          child: QuickLinkGoogleBanner(
+            user: user,
+            userData: userData,
+            onLinkTap: onLinkTap,
+          ),
+        );
+      },
     );
   }
 }

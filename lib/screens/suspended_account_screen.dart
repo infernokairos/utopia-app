@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:firebase_auth/firebase_auth.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:google_sign_in/google_sign_in.dart';
@@ -11,6 +12,7 @@ import '../main.dart';
 import '../services/cache_service.dart';
 import '../services/email_service.dart';
 import '../services/moderation_service.dart';
+import '../services/platform_support.dart';
 import '../services/role_service.dart';
 import '../widgets/m3_expressive_shape_loader.dart';
 import '../widgets/utopia_snackbar.dart';
@@ -171,12 +173,17 @@ $body
     try {
       RoleService().clearCache();
       ModerationService.instance.clearCache();
-      await CacheService().deleteAppSetting('cached_university_id');
-      await CacheService().deleteAppSetting('cached_university_name');
-      AppShell.resetSession();
       try {
-        await GoogleSignIn.instance.signOut();
+        await CacheService().deleteAppSetting('cached_university_id');
+        await CacheService().deleteAppSetting('cached_university_name');
       } catch (_) {}
+      AppShell.resetSession();
+      U.clearCachedUniversity();
+      if (!kIsWeb && PlatformSupport.supportsGoogleSignIn) {
+        try {
+          await GoogleSignIn.instance.signOut();
+        } catch (_) {}
+      }
       await FirebaseAuth.instance.signOut();
     } finally {
       if (mounted) setState(() => _signingOut = false);

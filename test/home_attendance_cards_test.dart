@@ -6,7 +6,7 @@ import 'package:utopia_app/widgets/home_attendance_cards.dart';
 void main() {
   setUp(() {
     SharedPreferences.setMockInitialValues({});
-    HomeAttendancePrefs.variantNotifier.value = HomeAttendanceVariant.utopiaNative;
+    HomeAttendancePrefs.variantNotifier.value = HomeAttendanceVariant.gyroShip;
     HomeAttendancePrefs.colorByPercentageNotifier.value = true;
   });
 
@@ -84,10 +84,10 @@ void main() {
     );
   });
 
-  testWidgets('switches cleanly across all 15 variants on desktop and mobile', (
+  testWidgets('switches cleanly across all 20 variants on desktop and mobile', (
     tester,
   ) async {
-    expect(HomeAttendanceVariant.values.length, 15);
+    expect(HomeAttendanceVariant.values.length, 20);
 
     for (final size in const [Size(1120, 720), Size(360, 760)]) {
       tester.view.physicalSize = size;
@@ -194,18 +194,49 @@ void main() {
       expect(find.text('Can skip 22'), findsOneWidget);
       await tester.pump(const Duration(milliseconds: 450));
 
+      // 16 · Dunes [gyro desert dunes & caravan]
+      await selectTab('16 · Dunes');
+      expect(find.text('Can skip 22'), findsOneWidget);
+      await tester.pump(const Duration(milliseconds: 250));
+
+      // 17 · Orbit [parallax starfield & orbiting comet]
+      await selectTab('17 · Orbit');
+      expect(find.text('Can skip 22'), findsOneWidget);
+      await tester.pump(const Duration(milliseconds: 250));
+
+      // 18 · Aurora [northern lights & fireflies]
+      await selectTab('18 · Aurora');
+      expect(find.text('Can skip 22'), findsOneWidget);
+      await tester.pump(const Duration(milliseconds: 250));
+
+      // 19 · Skies [floating clouds & hot air balloon]
+      await selectTab('19 · Skies');
+      expect(find.text('Can skip 22'), findsOneWidget);
+      await tester.pump(const Duration(milliseconds: 250));
+
+      // 20 · Pond [rippling zen pond & swimming koi]
+      await selectTab('20 · Pond');
+      expect(find.text('Can skip 22'), findsOneWidget);
+      await tester.pump(const Duration(milliseconds: 250));
+
+      // Tap Pond to spawn extra pellet + ripple and pump multiple frames
+      await tester.tap(find.text('Attendance'));
+      for (int i = 0; i < 10; i++) {
+        await tester.pump(const Duration(milliseconds: 120));
+      }
+
       expect(tester.takeException(), isNull);
     }
   });
 
-  test('defaults to utopiaNative and percentage colors', () async {
+  test('defaults to gyroShip and percentage colors', () async {
     SharedPreferences.setMockInitialValues({});
     await HomeAttendancePrefs.load(force: true);
-    expect(HomeAttendancePrefs.variantNotifier.value, HomeAttendanceVariant.utopiaNative);
+    expect(HomeAttendancePrefs.variantNotifier.value, HomeAttendanceVariant.gyroShip);
     expect(HomeAttendancePrefs.colorByPercentageNotifier.value, isTrue);
   });
 
-  testWidgets('Settings style sheet hides color toggle & selects from 15', (
+  testWidgets('Settings style sheet hides color toggle & selects from 20', (
     tester,
   ) async {
     tester.view.physicalSize = const Size(400, 820);
@@ -239,7 +270,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
 
     expect(find.text('Attendance card style'), findsOneWidget);
-    expect(find.text('15 styles · updates Home card live'), findsOneWidget);
+    expect(find.text('20 styles · updates Home card live'), findsOneWidget);
     expect(find.text('Color by attendance %'), findsNothing);
 
     final listFinder = find.byType(Scrollable).last;
@@ -318,4 +349,54 @@ void main() {
     await tester.pump();
     expect(find.text('Connect portal'), findsOneWidget);
   });
+
+  testWidgets(
+    'showAttendanceCardStyleSheet anchors flush to bottom under edge-to-edge padding',
+    (tester) async {
+      tester.view.physicalSize = const Size(400, 820);
+      tester.view.devicePixelRatio = 1.0;
+      tester.view.viewPadding = const FakeViewPadding(top: 44, bottom: 34);
+      tester.view.padding = const FakeViewPadding(top: 44, bottom: 34);
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+        tester.view.resetViewPadding();
+        tester.view.resetPadding();
+      });
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: ThemeData.dark(useMaterial3: true),
+          home: Scaffold(
+            body: Builder(
+              builder: (context) => Center(
+                child: FilledButton(
+                  onPressed: () => showAttendanceCardStyleSheet(
+                    context,
+                    previewSnapshot: sampleSnapshot,
+                  ),
+                  child: const Text('Open Picker'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      await tester.tap(find.text('Open Picker'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+
+      final sheetFinder = find.ancestor(
+        of: find.text('Attendance card style'),
+        matching: find.byType(Material),
+      ).first;
+      final sheetRect = tester.getRect(sheetFinder);
+      expect(sheetRect.bottom, closeTo(820.0, 0.5));
+      expect(sheetRect.top, greaterThanOrEqualTo(44.0));
+
+      await tester.tap(find.byIcon(Icons.close_rounded));
+      await tester.pumpAndSettle();
+    },
+  );
 }

@@ -17,12 +17,14 @@ import '../services/academics_service.dart';
 import '../services/chat_service.dart';
 import '../services/file_cache_service.dart';
 import '../services/file_upload_service.dart';
+import '../services/link_metadata_service.dart';
 import '../services/notification_service.dart';
 import '../widgets/app_motion.dart';
 import '../widgets/chat_media_picker.dart';
-import '../widgets/desktop_shell_scope.dart';
+import '../widgets/chat_media_viewer.dart';
+import '../widgets/chat_rich_content.dart';
+import '../widgets/saved_files_sheets.dart';
 import '../widgets/superuser_badge.dart';
-import '../widgets/unread_indicator_dot.dart';
 import '../widgets/m3_expressive_shape_loader.dart';
 import '../widgets/utopia_snackbar.dart';
 import 'note_viewer_screen.dart';
@@ -113,6 +115,8 @@ class _ChatScreenState extends State<ChatScreen> {
   bool _searchActive = false;
   String _searchQuery = '';
   String? _activeReactionMessageId;
+  List<QueryDocumentSnapshot<Map<String, dynamic>>> _latestVisibleDocs =
+      const [];
 
   static const List<String> _quickReactions = [
     '❤️',
@@ -312,15 +316,6 @@ class _ChatScreenState extends State<ChatScreen> {
       r'(\u00a9|\u00ae|[\u2000-\u3300]|\ud83c[\ud000-\udfff]|\ud83d[\ud000-\udfff]|\ud83e[\ud000-\udfff])',
     );
     return emojiRegex.allMatches(text.trim()).length;
-  }
-
-  String? _extractFirstUrl(String text) {
-    final urlRegex = RegExp(
-      r'(https?:\/\/[^\s]+)',
-      caseSensitive: false,
-    );
-    final match = urlRegex.firstMatch(text);
-    return match?.group(0);
   }
 
   String _formatFileSize(int bytes) {
@@ -792,6 +787,26 @@ class _ChatScreenState extends State<ChatScreen> {
     setState(() => _pendingAttachment = null);
   }
 
+  Future<void> _pickFromSavedFiles() async {
+    final picked = await showPickSavedFileSheet(context: context);
+    if (picked == null || !mounted) return;
+    try {
+      await _chatService.sendSavedFileItem(
+        otherUserId: widget.otherUserId,
+        item: picked,
+      );
+      HapticFeedback.lightImpact();
+    } catch (e) {
+      if (mounted) {
+        showUtopiaSnackBar(
+          context,
+          message: 'Could not send "${picked.name}": $e',
+          tone: UtopiaSnackBarTone.error,
+        );
+      }
+    }
+  }
+
   void _showAttachmentSheet() {
     if (_editingMessageId != null) {
       showUtopiaSnackBar(
@@ -830,27 +845,29 @@ class _ChatScreenState extends State<ChatScreen> {
                 },
                 child: Padding(
                   padding: const EdgeInsets.symmetric(
-                    vertical: 18,
-                    horizontal: 8,
+                    vertical: 16,
+                    horizontal: 4,
                   ),
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       Container(
-                        width: 44,
-                        height: 44,
+                        width: 42,
+                        height: 42,
                         decoration: BoxDecoration(
                           color: accent.withValues(alpha: 0.14),
                           shape: BoxShape.circle,
                         ),
-                        child: Icon(icon, color: accent, size: 22),
+                        child: Icon(icon, color: accent, size: 21),
                       ),
-                      const SizedBox(height: 10),
+                      const SizedBox(height: 8),
                       Text(
                         label,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                         style: GoogleFonts.inter(
                           color: cs.onSurface,
-                          fontSize: 13,
+                          fontSize: 12.5,
                           fontWeight: FontWeight.w600,
                         ),
                       ),
@@ -913,19 +930,26 @@ class _ChatScreenState extends State<ChatScreen> {
                       accent: cs.primary,
                       onTap: () => _pickImage(ImageSource.gallery),
                     ),
-                    const SizedBox(width: 10),
+                    const SizedBox(width: 8),
                     buildOption(
                       icon: Icons.photo_camera_rounded,
                       label: 'Camera',
                       accent: cs.tertiary,
                       onTap: () => _pickImage(ImageSource.camera),
                     ),
-                    const SizedBox(width: 10),
+                    const SizedBox(width: 8),
                     buildOption(
                       icon: Icons.insert_drive_file_rounded,
                       label: 'File',
                       accent: U.blue,
                       onTap: _pickDocumentFile,
+                    ),
+                    const SizedBox(width: 8),
+                    buildOption(
+                      icon: Icons.folder_copy_rounded,
+                      label: 'Saved',
+                      accent: cs.secondary,
+                      onTap: _pickFromSavedFiles,
                     ),
                   ],
                 ),
@@ -1056,91 +1080,78 @@ class _ChatScreenState extends State<ChatScreen> {
     );
   }
 
-  void _openMediaPreview(String url, {String? fileName}) {
-    showDialog(
-      context: context,
-      barrierColor: Colors.black.withValues(alpha: 0.9),
-      builder: (ctx) => Dialog(
-        backgroundColor: Colors.transparent,
-        insetPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 20),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Row(
-              mainAxisAlignment: MainAxisAlignment.end,
-              children: [
-                IconButton(
-                  tooltip: 'Open / Save',
-                  icon: const Icon(
-                    Icons.download_rounded,
-                    color: Colors.white,
-                    size: 24,
-                  ),
-                  onPressed: () async {
-                    final localPath = await FileCacheService().getOrDownload(url);
-                    if (localPath != null) {
-                      await OpenFilex.open(localPath);
-                    } else {
-                      final uri = Uri.tryParse(url);
-                      if (uri != null && await canLaunchUrl(uri)) {
-                        await launchUrl(
-                          uri,
-                          mode: LaunchMode.externalApplication,
-                        );
-                      }
-                    }
-                  },
-                ),
-                IconButton(
-                  tooltip: 'Close',
-                  icon: const Icon(
-                    Icons.close_rounded,
-                    color: Colors.white,
-                    size: 28,
-                  ),
-                  onPressed: () => Navigator.pop(ctx),
-                ),
-              ],
-            ),
-            Flexible(
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(20),
-                child: InteractiveViewer(
-                  minScale: 0.8,
-                  maxScale: 4.0,
-                  child: CachedNetworkImage(
-                    imageUrl: url,
-                    fit: BoxFit.contain,
-                    placeholder: (c, _) => const Center(
-                      child: M3ExpressiveShapeLoader(
-                        size: 52,
-                        showContainer: false,
-                        color: Colors.white,
-                      ),
-                    ),
-                    errorWidget: (c, _, error) => const Icon(
-                      Icons.broken_image_outlined,
-                      color: Colors.white70,
-                    ),
-                  ),
-                ),
-              ),
-            ),
-            if (fileName != null && fileName.isNotEmpty) ...[
-              const SizedBox(height: 10),
-              Text(
-                fileName,
-                style: GoogleFonts.inter(
-                  color: Colors.white70,
-                  fontSize: 12,
-                ),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-              ),
-            ],
-          ],
+  List<ChatMediaItem> _buildMediaGalleryItems({
+    List<QueryDocumentSnapshot<Map<String, dynamic>>>? sourceDocs,
+  }) {
+    final docsToScan = sourceDocs ?? _latestVisibleDocs;
+    final cleanPeerName = UtopiaApp.sanitizeDisplayName(widget.displayName);
+    final items = <ChatMediaItem>[];
+
+    for (final doc in docsToScan.reversed) {
+      final data = doc.data();
+      final url = (data['mediaUrl'] ?? '').toString();
+      if (url.isEmpty) continue;
+      final mediaType = (data['mediaType'] ?? '').toString();
+      final isGif = mediaType == 'gif' ||
+          (url.contains('.gif') &&
+              mediaType != 'sticker' &&
+              mediaType != 'file');
+      final isImage = mediaType == 'image';
+      if (!isImage && !isGif) continue;
+
+      final isMe = (data['senderId'] ?? '') == _currentUid;
+      final ts = data['timestamp'] as Timestamp?;
+      items.add(
+        ChatMediaItem(
+          id: doc.id,
+          url: url,
+          heroTag: 'dm_media_${doc.id}',
+          fileName: data['fileName'] as String?,
+          caption: (data['caption'] ?? '').toString().trim(),
+          senderName: isMe ? 'You' : cleanPeerName,
+          timestampLabel: ts != null ? _formatTime(ts) : null,
         ),
-      ),
+      );
+    }
+    return items;
+  }
+
+  void _openMediaPreview(
+    String url, {
+    String? fileName,
+    String? messageId,
+    String? caption,
+    String? senderName,
+    String? timestampLabel,
+    List<QueryDocumentSnapshot<Map<String, dynamic>>>? sourceDocs,
+  }) {
+    final gallery = _buildMediaGalleryItems(sourceDocs: sourceDocs);
+    final targetIndex = messageId != null
+        ? gallery.indexWhere((item) => item.id == messageId)
+        : gallery.indexWhere((item) => item.url == url);
+
+    if (gallery.isNotEmpty && targetIndex >= 0) {
+      ChatMediaViewerScreen.open(
+        context,
+        items: gallery,
+        initialIndex: targetIndex,
+      );
+      return;
+    }
+
+    ChatMediaViewerScreen.open(
+      context,
+      items: [
+        ChatMediaItem(
+          id: messageId ?? url,
+          url: url,
+          heroTag: messageId != null ? 'dm_media_$messageId' : 'dm_media_$url',
+          fileName: fileName,
+          caption: caption,
+          senderName: senderName,
+          timestampLabel: timestampLabel,
+        ),
+      ],
     );
   }
 
@@ -1345,12 +1356,16 @@ class _ChatScreenState extends State<ChatScreen> {
                               ),
                               itemCount: images.length,
                               itemBuilder: (_, i) {
-                                final d = images[i].data();
+                                final doc = images[i];
+                                final d = doc.data();
                                 final url = d['mediaUrl'].toString();
                                 return GestureDetector(
                                   onTap: () => _openMediaPreview(
                                     url,
                                     fileName: d['fileName'] as String?,
+                                    messageId: doc.id,
+                                    caption: (d['caption'] ?? '').toString().trim(),
+                                    sourceDocs: images,
                                   ),
                                   child: ClipRRect(
                                     borderRadius: BorderRadius.circular(12),
@@ -1576,6 +1591,8 @@ class _ChatScreenState extends State<ChatScreen> {
                       _openMediaPreview(
                         mediaUrl,
                         fileName: data['fileName'] as String?,
+                        messageId: messageId,
+                        caption: caption,
                       );
                     },
                   ),
@@ -1788,7 +1805,6 @@ class _ChatScreenState extends State<ChatScreen> {
     final cs = Theme.of(context).colorScheme;
     final isDarkTheme = Theme.of(context).brightness == Brightness.dark;
     final cleanPeerName = UtopiaApp.sanitizeDisplayName(widget.displayName);
-    final isDesktop = isDesktopLayout(context);
     final showBack = !widget.embedded && Navigator.canPop(context);
 
     return PopScope(
@@ -1808,14 +1824,14 @@ class _ChatScreenState extends State<ChatScreen> {
           elevation: 0,
           scrolledUnderElevation: 0,
           automaticallyImplyLeading: false,
-          titleSpacing: (_searchActive || showBack) ? 0 : 18,
+          titleSpacing: (_searchActive || showBack) ? 4 : 18,
           foregroundColor: cs.onSurface,
           bottom: PreferredSize(
-            preferredSize: const Size.fromHeight(0.6),
+            preferredSize: const Size.fromHeight(0.5),
             child: Divider(
-              height: 0.6,
-              thickness: 0.6,
-              color: cs.outlineVariant.withValues(alpha: 0.3),
+              height: 0.5,
+              thickness: 0.5,
+              color: cs.outlineVariant.withValues(alpha: 0.22),
             ),
           ),
           leading: _searchActive
@@ -1835,209 +1851,229 @@ class _ChatScreenState extends State<ChatScreen> {
                       onPressed: () => Navigator.pop(context),
                     )
                   : null),
-          title: _searchActive
-              ? Container(
-                  height: 40,
-                  margin: const EdgeInsets.only(right: 12),
-                  decoration: BoxDecoration(
-                    color: cs.surfaceContainerHigh,
-                    borderRadius: BorderRadius.circular(24),
-                  ),
-                  child: TextField(
-                    controller: _searchController,
-                    autofocus: true,
-                    style: GoogleFonts.inter(color: cs.onSurface, fontSize: 14),
-                    decoration: InputDecoration(
-                      hintText: 'Search messages or files...',
-                      hintStyle: GoogleFonts.inter(
-                        color: cs.onSurfaceVariant.withValues(alpha: 0.7),
-                        fontSize: 13.5,
-                      ),
-                      prefixIcon: Icon(
-                        Icons.search_rounded,
-                        size: 18,
-                        color: cs.onSurfaceVariant,
-                      ),
-                      suffixIcon: _searchQuery.isNotEmpty
-                          ? IconButton(
-                              onPressed: () {
-                                _searchController.clear();
-                                setState(() => _searchQuery = '');
-                              },
-                              icon: Icon(
-                                Icons.close_rounded,
-                                size: 16,
-                                color: cs.onSurfaceVariant,
-                              ),
-                            )
-                          : null,
-                      border: InputBorder.none,
-                      enabledBorder: InputBorder.none,
-                      focusedBorder: InputBorder.none,
-                      filled: false,
-                      contentPadding: const EdgeInsets.symmetric(
-                        vertical: 10,
-                        horizontal: 12,
-                      ),
+          title: AnimatedSwitcher(
+            duration: const Duration(milliseconds: 200),
+            switchInCurve: Curves.easeOutCubic,
+            switchOutCurve: Curves.easeInCubic,
+            child: _searchActive
+                ? Container(
+                    key: const ValueKey('dm_search_bar'),
+                    height: 40,
+                    margin: const EdgeInsets.only(right: 12),
+                    decoration: BoxDecoration(
+                      color: cs.surfaceContainerHigh,
+                      borderRadius: BorderRadius.circular(24),
                     ),
-                    onChanged: (val) =>
-                        setState(() => _searchQuery = val.trim()),
-                  ),
-                )
-              : StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
-                  stream: _chatStream,
-                  builder: (context, chatSnapshot) {
-                    return StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
-                      stream: _otherUserStream,
-                      builder: (context, userSnapshot) {
-                        final chatData = chatSnapshot.data?.data();
-                        final userData = userSnapshot.data?.data();
-                        final isOtherTyping = _isPeerTyping(chatData);
-                        final lastSeen = userData?['lastSeen'];
-                        final isOnline = lastSeen is Timestamp &&
-                            DateTime.now().difference(lastSeen.toDate()) <=
-                                const Duration(minutes: 5);
-                        final subtitle = isOtherTyping
-                            ? 'typing...'
-                            : (isOnline
-                                ? 'online'
-                                : _lastSeenLabel(
-                                    lastSeen,
-                                    fallback: 'tap for info',
-                                  ));
-                        final effectivePhoto =
-                            (userData?['photoUrl']?.toString().isNotEmpty ??
-                                    false)
-                                ? userData!['photoUrl'].toString()
-                                : widget.photoUrl;
-
-                        return GestureDetector(
-                          behavior: HitTestBehavior.opaque,
-                          onTap: () {
-                            Navigator.of(context).push(
-                              buildForwardRoute(
-                                UserProfileScreen(
-                                  uid: widget.otherUserId,
-                                  displayName: cleanPeerName,
-                                  email: widget.email,
-                                  photoUrl: effectivePhoto,
+                    child: TextField(
+                      controller: _searchController,
+                      autofocus: true,
+                      style: GoogleFonts.inter(color: cs.onSurface, fontSize: 14),
+                      decoration: InputDecoration(
+                        hintText: 'Search messages, links, or files...',
+                        hintStyle: GoogleFonts.inter(
+                          color: cs.onSurfaceVariant.withValues(alpha: 0.7),
+                          fontSize: 13.5,
+                        ),
+                        prefixIcon: Icon(
+                          Icons.search_rounded,
+                          size: 18,
+                          color: cs.onSurfaceVariant,
+                        ),
+                        suffixIcon: _searchQuery.isNotEmpty
+                            ? IconButton(
+                                onPressed: () {
+                                  _searchController.clear();
+                                  setState(() => _searchQuery = '');
+                                },
+                                icon: Icon(
+                                  Icons.close_rounded,
+                                  size: 16,
+                                  color: cs.onSurfaceVariant,
                                 ),
-                              ),
-                            );
-                          },
-                          child: Row(
-                            children: [
-                              Stack(
-                                clipBehavior: Clip.none,
-                                children: [
-                                  CircleAvatar(
-                                    radius: 19,
-                                    backgroundColor: cs.primaryContainer,
-                                    backgroundImage: effectivePhoto != null &&
-                                            effectivePhoto.isNotEmpty
-                                        ? CachedNetworkImageProvider(
-                                            effectivePhoto,
-                                          )
-                                        : null,
-                                    child: effectivePhoto == null ||
-                                            effectivePhoto.isEmpty
-                                        ? Text(
-                                            cleanPeerName.isEmpty
-                                                ? 'U'
-                                                : cleanPeerName[0].toUpperCase(),
-                                            style: GoogleFonts.inter(
-                                              color: cs.onPrimaryContainer,
-                                              fontSize: 15,
-                                              fontWeight: FontWeight.w700,
-                                            ),
-                                          )
-                                        : null,
+                              )
+                            : null,
+                        border: InputBorder.none,
+                        enabledBorder: InputBorder.none,
+                        focusedBorder: InputBorder.none,
+                        filled: false,
+                        contentPadding: const EdgeInsets.symmetric(
+                          vertical: 10,
+                          horizontal: 12,
+                        ),
+                      ),
+                      onChanged: (val) =>
+                          setState(() => _searchQuery = val.trim()),
+                    ),
+                  )
+                : StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
+                    key: const ValueKey('dm_peer_header'),
+                    stream: _chatStream,
+                    builder: (context, chatSnapshot) {
+                      return StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
+                        stream: _otherUserStream,
+                        builder: (context, userSnapshot) {
+                          final chatData = chatSnapshot.data?.data();
+                          final userData = userSnapshot.data?.data();
+                          final isOtherTyping = _isPeerTyping(chatData);
+                          final lastSeen = userData?['lastSeen'];
+                          final isOnline = lastSeen is Timestamp &&
+                              DateTime.now().difference(lastSeen.toDate()) <=
+                                  const Duration(minutes: 5);
+                          final subtitle = isOtherTyping
+                              ? 'typing...'
+                              : (isOnline
+                                  ? 'online'
+                                  : _lastSeenLabel(
+                                      lastSeen,
+                                      fallback: 'tap for info',
+                                    ));
+                          final effectivePhoto =
+                              (userData?['photoUrl']?.toString().isNotEmpty ??
+                                      false)
+                                  ? userData!['photoUrl'].toString()
+                                  : widget.photoUrl;
+
+                          return GestureDetector(
+                            behavior: HitTestBehavior.opaque,
+                            onTap: () {
+                              Navigator.of(context).push(
+                                buildForwardRoute(
+                                  UserProfileScreen(
+                                    uid: widget.otherUserId,
+                                    displayName: cleanPeerName,
+                                    email: widget.email,
+                                    photoUrl: effectivePhoto,
                                   ),
-                                  if (isOnline)
-                                    Positioned(
-                                      right: -1,
-                                      bottom: -1,
-                                      child: Container(
-                                        width: 11,
-                                        height: 11,
-                                        decoration: BoxDecoration(
-                                          color: const Color(0xFF22C55E),
-                                          shape: BoxShape.circle,
-                                          border: Border.all(
-                                            color: cs.surfaceContainerLowest,
-                                            width: 2,
-                                          ),
-                                        ),
-                                      ),
-                                    ),
-                                ],
-                              ),
-                              const SizedBox(width: 11),
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  mainAxisSize: MainAxisSize.min,
+                                ),
+                              );
+                            },
+                            child: Row(
+                              children: [
+                                Stack(
+                                  clipBehavior: Clip.none,
                                   children: [
-                                    Row(
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: [
-                                        Flexible(
-                                          child: Text(
-                                            cleanPeerName,
-                                            maxLines: 1,
-                                            overflow: TextOverflow.ellipsis,
-                                            style: GoogleFonts.inter(
-                                              color: cs.onSurface,
-                                              fontSize: 16,
-                                              fontWeight: FontWeight.w700,
-                                              letterSpacing: -0.3,
+                                    CircleAvatar(
+                                      radius: 18,
+                                      backgroundColor: cs.primaryContainer,
+                                      backgroundImage: effectivePhoto != null &&
+                                              effectivePhoto.isNotEmpty
+                                          ? CachedNetworkImageProvider(
+                                              effectivePhoto,
+                                            )
+                                          : null,
+                                      child: effectivePhoto == null ||
+                                              effectivePhoto.isEmpty
+                                          ? Text(
+                                              cleanPeerName.isEmpty
+                                                  ? 'U'
+                                                  : cleanPeerName[0].toUpperCase(),
+                                              style: GoogleFonts.inter(
+                                                color: cs.onPrimaryContainer,
+                                                fontSize: 14,
+                                                fontWeight: FontWeight.w700,
+                                              ),
+                                            )
+                                          : null,
+                                    ),
+                                    if (isOnline)
+                                      Positioned(
+                                        right: -1,
+                                        bottom: -1,
+                                        child: Container(
+                                          width: 10.5,
+                                          height: 10.5,
+                                          decoration: BoxDecoration(
+                                            color: const Color(0xFF22C55E),
+                                            shape: BoxShape.circle,
+                                            border: Border.all(
+                                              color: cs.surfaceContainerLowest,
+                                              width: 2,
                                             ),
                                           ),
                                         ),
-                                        if (RoleBadge.fromUserData(userData)
-                                            is! SizedBox) ...[
-                                          const SizedBox(width: 5),
-                                          RoleBadge.fromUserData(
-                                            userData,
-                                            size: 14,
-                                          ),
-                                        ],
-                                      ],
-                                    ),
-                                    const SizedBox(height: 1),
-                                    Text(
-                                      subtitle,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: GoogleFonts.inter(
-                                        color: isOtherTyping
-                                            ? cs.primary
-                                            : (isOnline
-                                                ? const Color(0xFF22C55E)
-                                                : cs.onSurfaceVariant),
-                                        fontSize: 11.5,
-                                        fontWeight: isOtherTyping || isOnline
-                                            ? FontWeight.w600
-                                            : FontWeight.w400,
                                       ),
-                                    ),
                                   ],
                                 ),
-                              ),
-                            ],
-                          ),
-                        );
-                      },
-                    );
-                  },
-                ),
+                                const SizedBox(width: 11),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Flexible(
+                                            child: Text(
+                                              cleanPeerName,
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: GoogleFonts.inter(
+                                                color: cs.onSurface,
+                                                fontSize: 15.5,
+                                                fontWeight: FontWeight.w700,
+                                                letterSpacing: -0.3,
+                                              ),
+                                            ),
+                                          ),
+                                          if (RoleBadge.fromUserData(userData)
+                                              is! SizedBox) ...[
+                                            const SizedBox(width: 5),
+                                            RoleBadge.fromUserData(
+                                              userData,
+                                              size: 14,
+                                            ),
+                                          ],
+                                        ],
+                                      ),
+                                      const SizedBox(height: 1),
+                                      AnimatedSwitcher(
+                                        duration: const Duration(milliseconds: 180),
+                                        layoutBuilder: (currentChild, previousChildren) {
+                                          return Stack(
+                                            alignment: Alignment.centerLeft,
+                                            children: [
+                                              ...previousChildren,
+                                              ?currentChild,
+                                            ],
+                                          );
+                                        },
+                                        child: Text(
+                                          subtitle,
+                                          key: ValueKey(subtitle),
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: GoogleFonts.inter(
+                                            color: isOtherTyping
+                                                ? cs.primary
+                                                : (isOnline
+                                                    ? const Color(0xFF22C55E)
+                                                    : cs.onSurfaceVariant),
+                                            fontSize: 11.5,
+                                            fontWeight: isOtherTyping || isOnline
+                                                ? FontWeight.w600
+                                                : FontWeight.w400,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ],
+                            ),
+                          );
+                        },
+                      );
+                    },
+                  ),
+          ),
           actions: [
             if (!_searchActive) ...[
               IconButton(
                 icon: Icon(
                   Icons.search_rounded,
                   color: cs.onSurfaceVariant,
-                  size: 22,
+                  size: 21,
                 ),
                 tooltip: 'Search chat',
                 onPressed: () => setState(() => _searchActive = true),
@@ -2046,7 +2082,7 @@ class _ChatScreenState extends State<ChatScreen> {
                 icon: Icon(
                   Icons.more_vert_rounded,
                   color: cs.onSurfaceVariant,
-                  size: 21,
+                  size: 20,
                 ),
                 color: cs.surfaceContainer,
                 shape: RoundedRectangleBorder(
@@ -2143,840 +2179,936 @@ class _ChatScreenState extends State<ChatScreen> {
             ],
           ],
         ),
-        body: GestureDetector(
-          onTap: () {
-            if (_activeReactionMessageId != null) {
-              setState(() => _activeReactionMessageId = null);
+        body: LayoutBuilder(
+          builder: (context, constraints) {
+            final metrics = ChatAdaptiveMetrics.fromConstraints(
+              context,
+              maxWidthOverride: constraints.maxWidth,
+            );
+            final isDesktop = metrics.isDesktop;
+
+            Widget constrainToContent(Widget child) {
+              if (!metrics.maxContentWidth.isFinite) return child;
+              return Center(
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(maxWidth: metrics.maxContentWidth),
+                  child: child,
+                ),
+              );
             }
-          },
-          child: Column(
-            children: [
-              Expanded(
-                child: Stack(
-                  children: [
-                    StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-                      stream: _messagesStream,
-                      builder: (context, snapshot) {
-                        if (snapshot.hasError) {
-                          return Center(
-                            child: Padding(
-                              padding: const EdgeInsets.all(24),
-                              child: Column(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Icon(
-                                    Icons.wifi_off_rounded,
-                                    color: cs.error,
-                                    size: 44,
+
+            return GestureDetector(
+              onTap: () {
+                if (_activeReactionMessageId != null) {
+                  setState(() => _activeReactionMessageId = null);
+                }
+              },
+              child: Column(
+                children: [
+                  Expanded(
+                    child: Stack(
+                      children: [
+                        StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+                          stream: _messagesStream,
+                          builder: (context, snapshot) {
+                            if (snapshot.hasError) {
+                              return Center(
+                                child: Padding(
+                                  padding: const EdgeInsets.all(24),
+                                  child: Column(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(
+                                        Icons.wifi_off_rounded,
+                                        color: cs.error,
+                                        size: 42,
+                                      ),
+                                      const SizedBox(height: 14),
+                                      Text(
+                                        'Couldn\'t load messages',
+                                        style: GoogleFonts.inter(
+                                          color: cs.onSurface,
+                                          fontSize: 16,
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                      ),
+                                      const SizedBox(height: 6),
+                                      Text(
+                                        '${snapshot.error}'.replaceFirst(
+                                          'Exception: ',
+                                          '',
+                                        ),
+                                        textAlign: TextAlign.center,
+                                        style: GoogleFonts.inter(
+                                          color: cs.onSurfaceVariant,
+                                          fontSize: 13,
+                                        ),
+                                      ),
+                                      const SizedBox(height: 16),
+                                      FilledButton.tonal(
+                                        onPressed: () {
+                                          setState(() => _initStreams());
+                                        },
+                                        child: const Text('Retry'),
+                                      ),
+                                    ],
                                   ),
-                                  const SizedBox(height: 14),
-                                  Text(
-                                    'Couldn\'t load messages',
-                                    style: GoogleFonts.inter(
-                                      color: cs.onSurface,
-                                      fontSize: 16,
-                                      fontWeight: FontWeight.w600,
-                                    ),
+                                ),
+                              );
+                            }
+
+                            if (snapshot.connectionState ==
+                                    ConnectionState.waiting &&
+                                !snapshot.hasData) {
+                              return const Center(
+                                child: M3ExpressiveShapeLoader(size: 64),
+                              );
+                            }
+
+                            final allDocs = (snapshot.data?.docs ??
+                                    const <
+                                        QueryDocumentSnapshot<
+                                            Map<String, dynamic>>>[])
+                                .where((doc) {
+                              final data = doc.data();
+                              return (data['deleted'] ?? false) != true;
+                            }).toList();
+                            _latestVisibleDocs = allDocs;
+
+                            if (allDocs.isEmpty && _pendingUploads.isEmpty) {
+                              return Center(
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 24,
                                   ),
-                                  const SizedBox(height: 6),
-                                  Text(
-                                    '${snapshot.error}'.replaceFirst(
-                                      'Exception: ',
-                                      '',
-                                    ),
-                                    textAlign: TextAlign.center,
-                                    style: GoogleFonts.inter(
+                                  child: Column(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Container(
+                                        width: 64,
+                                        height: 64,
+                                        decoration: BoxDecoration(
+                                          color: cs.surfaceContainer,
+                                          shape: BoxShape.circle,
+                                        ),
+                                        child: Icon(
+                                          Icons.forum_outlined,
+                                          color: cs.primary,
+                                          size: 28,
+                                        ),
+                                      ),
+                                      const SizedBox(height: 16),
+                                      Text(
+                                        'Say hello to $cleanPeerName',
+                                        textAlign: TextAlign.center,
+                                        style: GoogleFonts.inter(
+                                          color: cs.onSurface,
+                                          fontSize: 17,
+                                          fontWeight: FontWeight.w600,
+                                          letterSpacing: -0.2,
+                                        ),
+                                      ),
+                                      const SizedBox(height: 6),
+                                      Text(
+                                        'Send a message, photo, link, or file.',
+                                        textAlign: TextAlign.center,
+                                        style: GoogleFonts.inter(
+                                          color: cs.onSurfaceVariant,
+                                          fontSize: 13,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              );
+                            }
+
+                            // Only mark read when unread incoming messages exist
+                            final hasUnreadIncoming = allDocs.any((d) {
+                              final m = d.data();
+                              return (m['senderId'] ?? '') ==
+                                      widget.otherUserId &&
+                                  m['read'] != true;
+                            });
+
+                            final topDoc = allDocs.first.data();
+                            final topSenderId = topDoc['senderId'] as String?;
+                            final topTs = topDoc['timestamp'] as Timestamp?;
+                            if (_lastSeenTopDocId != allDocs.first.id &&
+                                topSenderId != _currentUid &&
+                                topTs != null) {
+                              _lastSeenTopDocId = allDocs.first.id;
+                              if (_showScrollDown) {
+                                if (!_hasNewMessagesWhileScrolled) {
+                                  WidgetsBinding.instance
+                                      .addPostFrameCallback((_) {
+                                    if (mounted) {
+                                      setState(
+                                        () => _hasNewMessagesWhileScrolled =
+                                            true,
+                                      );
+                                    }
+                                  });
+                                }
+                              } else if (hasUnreadIncoming) {
+                                WidgetsBinding.instance
+                                    .addPostFrameCallback((_) {
+                                  _triggerMarkRead();
+                                });
+                              }
+                            } else if (hasUnreadIncoming && !_showScrollDown) {
+                              WidgetsBinding.instance.addPostFrameCallback((_) {
+                                _triggerMarkRead();
+                              });
+                            }
+
+                            // Search filtering across text, caption, and fileName
+                            final docs = _searchQuery.isEmpty
+                                ? allDocs
+                                : allDocs.where((d) {
+                                    final map = d.data();
+                                    final q = _searchQuery.toLowerCase();
+                                    final t = (map['text'] ?? '')
+                                        .toString()
+                                        .toLowerCase();
+                                    final c = (map['caption'] ?? '')
+                                        .toString()
+                                        .toLowerCase();
+                                    final f = (map['fileName'] ?? '')
+                                        .toString()
+                                        .toLowerCase();
+                                    return t.contains(q) ||
+                                        c.contains(q) ||
+                                        f.contains(q);
+                                  }).toList();
+
+                            if (docs.isEmpty && _searchQuery.isNotEmpty) {
+                              return Center(
+                                child: Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(
+                                      Icons.search_off_rounded,
+                                      size: 40,
                                       color: cs.onSurfaceVariant,
-                                      fontSize: 13,
+                                    ),
+                                    const SizedBox(height: 12),
+                                    Text(
+                                      'No messages found for "$_searchQuery"',
+                                      style: GoogleFonts.inter(
+                                        color: cs.onSurfaceVariant,
+                                        fontSize: 14,
+                                        fontWeight: FontWeight.w500,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              );
+                            }
+
+                            final visibleUploads = _searchQuery.isEmpty
+                                ? _pendingUploads
+                                : const <_OptimisticAttachmentSend>[];
+
+                            return ListView.builder(
+                              reverse: true,
+                              controller: _scrollController,
+                              padding: EdgeInsets.symmetric(
+                                horizontal: metrics.horizontalPadding,
+                                vertical: 12,
+                              ),
+                              itemCount: visibleUploads.length + docs.length,
+                              itemBuilder: (context, rawIndex) {
+                                if (rawIndex < visibleUploads.length) {
+                                  final uploadItem = visibleUploads[rawIndex];
+                                  return constrainToContent(
+                                    Align(
+                                      alignment: Alignment.centerRight,
+                                      child: _buildOptimisticUploadBubble(
+                                        uploadItem,
+                                        isDarkTheme,
+                                        metrics: metrics,
+                                      ),
+                                    ),
+                                  );
+                                }
+                                final index = rawIndex - visibleUploads.length;
+                                final data = docs[index].data();
+                                final messageId = docs[index].id;
+                                final isMe =
+                                    (data['senderId'] ?? '') == _currentUid;
+                                final ts = data['timestamp'] as Timestamp?;
+                                final showDateSep =
+                                    _shouldShowDateSeparator(docs, index);
+                                final senderName =
+                                    isMe ? _currentName : cleanPeerName;
+
+                                // List is reversed: index+1 is older (above), index-1 is newer (below)
+                                final isGroupedAbove =
+                                    _isSameGroup(docs, index, index + 1);
+                                final isGroupedBelow =
+                                    _isSameGroup(docs, index, index - 1);
+                                final msgKey = _messageKeys.putIfAbsent(
+                                  messageId,
+                                  () => GlobalKey(),
+                                );
+                                final isHighlighted =
+                                    _highlightedMessageId == messageId;
+
+                                return constrainToContent(
+                                  Column(
+                                    key: msgKey,
+                                    children: [
+                                      if (showDateSep && ts != null)
+                                        Padding(
+                                          padding: const EdgeInsets.symmetric(
+                                            vertical: 14,
+                                          ),
+                                          child: Center(
+                                            child: Container(
+                                              padding:
+                                                  const EdgeInsets.symmetric(
+                                                horizontal: 12,
+                                                vertical: 4,
+                                              ),
+                                              decoration: BoxDecoration(
+                                                color: cs.surfaceContainerLow,
+                                                borderRadius:
+                                                    BorderRadius.circular(99),
+                                              ),
+                                              child: Text(
+                                                _formatDateLabel(ts.toDate()),
+                                                style: GoogleFonts.inter(
+                                                  color: cs.onSurfaceVariant,
+                                                  fontSize: 11,
+                                                  fontWeight: FontWeight.w500,
+                                                ),
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                      AnimatedContainer(
+                                        duration:
+                                            const Duration(milliseconds: 280),
+                                        decoration: BoxDecoration(
+                                          color: isHighlighted
+                                              ? cs.primary.withValues(
+                                                  alpha: 0.14,
+                                                )
+                                              : Colors.transparent,
+                                          borderRadius:
+                                              BorderRadius.circular(16),
+                                        ),
+                                        child: Align(
+                                          alignment: isMe
+                                              ? Alignment.centerRight
+                                              : Alignment.centerLeft,
+                                          child: _SwipeToReplyBubble(
+                                            onReply: () => _startReply(
+                                              data,
+                                              messageId,
+                                              senderName,
+                                            ),
+                                            child: GestureDetector(
+                                              behavior: HitTestBehavior.opaque,
+                                              onTap: () {
+                                                if (_activeReactionMessageId ==
+                                                    messageId) {
+                                                  setState(
+                                                    () =>
+                                                        _activeReactionMessageId =
+                                                            null,
+                                                  );
+                                                }
+                                              },
+                                              onDoubleTap: () {
+                                                HapticFeedback.mediumImpact();
+                                                setState(() {
+                                                  _activeReactionMessageId =
+                                                      _activeReactionMessageId ==
+                                                              messageId
+                                                          ? null
+                                                          : messageId;
+                                                });
+                                              },
+                                              onLongPress: () =>
+                                                  _showMessageOptions(
+                                                messageId,
+                                                data,
+                                                isMe,
+                                              ),
+                                              child: Stack(
+                                                clipBehavior: Clip.none,
+                                                children: [
+                                                  _buildMessageBubble(
+                                                    data,
+                                                    messageId,
+                                                    isMe,
+                                                    ts,
+                                                    isDarkTheme,
+                                                    metrics: metrics,
+                                                    isGroupedAbove:
+                                                        isGroupedAbove,
+                                                    isGroupedBelow:
+                                                        isGroupedBelow,
+                                                  ),
+                                                  if (_activeReactionMessageId ==
+                                                      messageId)
+                                                    Positioned(
+                                                      top: -46,
+                                                      right: isMe ? 0 : null,
+                                                      left: isMe ? null : 0,
+                                                      child:
+                                                          _buildFloatingReactionDock(
+                                                        messageId,
+                                                        data['reactions'],
+                                                      ),
+                                                    ),
+                                                ],
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                );
+                              },
+                            );
+                          },
+                        ),
+
+                        // Floating Scroll-to-Bottom / New Messages Pill
+                        Positioned(
+                          bottom: 14,
+                          right: metrics.horizontalPadding,
+                          child: AnimatedSlide(
+                            duration: const Duration(milliseconds: 240),
+                            curve: Curves.easeOutCubic,
+                            offset: _showScrollDown
+                                ? Offset.zero
+                                : const Offset(0, 1.6),
+                            child: AnimatedOpacity(
+                              duration: const Duration(milliseconds: 180),
+                              opacity: _showScrollDown ? 1.0 : 0.0,
+                              child: IgnorePointer(
+                                ignoring: !_showScrollDown,
+                                child: Material(
+                                  color: _hasNewMessagesWhileScrolled
+                                      ? cs.primary
+                                      : cs.surfaceContainerHigh,
+                                  elevation: 2,
+                                  shadowColor:
+                                      Colors.black.withValues(alpha: 0.25),
+                                  borderRadius: BorderRadius.circular(99),
+                                  clipBehavior: Clip.antiAlias,
+                                  child: InkWell(
+                                    onTap: _scrollToBottom,
+                                    child: AnimatedContainer(
+                                      duration:
+                                          const Duration(milliseconds: 200),
+                                      padding: EdgeInsets.symmetric(
+                                        horizontal: _hasNewMessagesWhileScrolled
+                                            ? 14
+                                            : 10,
+                                        vertical: 10,
+                                      ),
+                                      child: Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          if (_hasNewMessagesWhileScrolled) ...[
+                                            Text(
+                                              'New messages',
+                                              style: GoogleFonts.inter(
+                                                color: cs.onPrimary,
+                                                fontSize: 12,
+                                                fontWeight: FontWeight.w600,
+                                              ),
+                                            ),
+                                            const SizedBox(width: 4),
+                                          ],
+                                          Icon(
+                                            Icons.keyboard_arrow_down_rounded,
+                                            color: _hasNewMessagesWhileScrolled
+                                                ? cs.onPrimary
+                                                : cs.onSurface,
+                                            size: 20,
+                                          ),
+                                        ],
+                                      ),
                                     ),
                                   ),
-                                  const SizedBox(height: 16),
-                                  FilledButton.tonal(
-                                    onPressed: () {
-                                      setState(() => _initStreams());
-                                    },
-                                    child: const Text('Retry'),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+
+                  // ── Live Typing Indicator Bubble ──
+                  StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
+                    stream: _chatStream,
+                    builder: (context, snapshot) {
+                      final isOtherTyping =
+                          _isPeerTyping(snapshot.data?.data());
+                      return AnimatedSwitcher(
+                        duration: const Duration(milliseconds: 200),
+                        switchInCurve: Curves.easeOutCubic,
+                        switchOutCurve: Curves.easeInCubic,
+                        child: isOtherTyping
+                            ? constrainToContent(
+                                Padding(
+                                  key: const ValueKey('typing_indicator'),
+                                  padding: EdgeInsets.fromLTRB(
+                                    metrics.horizontalPadding,
+                                    0,
+                                    metrics.horizontalPadding,
+                                    6,
+                                  ),
+                                  child: const Align(
+                                    alignment: Alignment.centerLeft,
+                                    child: _TypingIndicatorBubble(),
+                                  ),
+                                ),
+                              )
+                            : const SizedBox.shrink(
+                                key: ValueKey('typing_indicator_empty'),
+                              ),
+                      );
+                    },
+                  ),
+
+                  // Replying Preview Bar
+                  AnimatedSize(
+                    duration: const Duration(milliseconds: 200),
+                    curve: Curves.easeOutCubic,
+                    child: _replyTo != null
+                        ? Container(
+                            width: double.infinity,
+                            padding: EdgeInsets.symmetric(
+                              horizontal: metrics.horizontalPadding,
+                              vertical: 8,
+                            ),
+                            decoration: BoxDecoration(
+                              color: cs.surfaceContainerLow,
+                              border: Border(
+                                top: BorderSide(
+                                  color: cs.outlineVariant.withValues(alpha: 0.2),
+                                  width: 0.5,
+                                ),
+                              ),
+                            ),
+                            child: constrainToContent(
+                              Row(
+                                children: [
+                                  Container(
+                                    width: 3,
+                                    height: 34,
+                                    decoration: BoxDecoration(
+                                      color: cs.primary,
+                                      borderRadius: BorderRadius.circular(2),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 10),
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          'Replying to ${_replyTo!['senderName'] ?? 'Message'}',
+                                          style: GoogleFonts.inter(
+                                            color: cs.primary,
+                                            fontSize: 12,
+                                            fontWeight: FontWeight.w600,
+                                          ),
+                                        ),
+                                        const SizedBox(height: 1),
+                                        Text(
+                                          _replyPreviewText(_replyTo!),
+                                          style: GoogleFonts.inter(
+                                            color: cs.onSurfaceVariant,
+                                            fontSize: 12.5,
+                                          ),
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                  if (_replyTo!['mediaUrl'] != null &&
+                                      _replyTo!['mediaType'] != 'file') ...[
+                                    ClipRRect(
+                                      borderRadius: BorderRadius.circular(8),
+                                      child: SizedBox(
+                                        width: 34,
+                                        height: 34,
+                                        child: CachedNetworkImage(
+                                          imageUrl: _replyTo!['mediaUrl'],
+                                          fit: BoxFit.cover,
+                                        ),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 8),
+                                  ],
+                                  IconButton(
+                                    onPressed: _cancelReply,
+                                    icon: Icon(
+                                      Icons.close_rounded,
+                                      size: 18,
+                                      color: cs.onSurfaceVariant,
+                                    ),
+                                    visualDensity: VisualDensity.compact,
                                   ),
                                 ],
                               ),
                             ),
-                          );
-                        }
+                          )
+                        : const SizedBox.shrink(),
+                  ),
 
-                        if (snapshot.connectionState ==
-                                ConnectionState.waiting &&
-                            !snapshot.hasData) {
-                          return const Center(
-                            child: M3ExpressiveShapeLoader(size: 64),
-                          );
-                        }
-
-                        final allDocs = (snapshot.data?.docs ??
-                                const <
-                                    QueryDocumentSnapshot<
-                                        Map<String, dynamic>>>[])
-                            .where((doc) {
-                          final data = doc.data();
-                          return (data['deleted'] ?? false) != true;
-                        }).toList();
-
-                        if (allDocs.isEmpty && _pendingUploads.isEmpty) {
-                          return Center(
-                            child: Column(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Container(
-                                  width: 68,
-                                  height: 68,
-                                  decoration: BoxDecoration(
-                                    color: cs.surfaceContainer,
-                                    shape: BoxShape.circle,
-                                  ),
-                                  child: Icon(
-                                    Icons.forum_outlined,
-                                    color: cs.primary,
-                                    size: 30,
-                                  ),
-                                ),
-                                const SizedBox(height: 16),
-                                Text(
-                                  'Say hello to $cleanPeerName',
-                                  style: GoogleFonts.inter(
-                                    color: cs.onSurface,
-                                    fontSize: 17,
-                                    fontWeight: FontWeight.w600,
-                                  ),
-                                ),
-                                const SizedBox(height: 6),
-                                Text(
-                                  'Send a message, photo, file, or GIF.',
-                                  style: GoogleFonts.inter(
-                                    color: cs.onSurfaceVariant,
-                                    fontSize: 13,
-                                  ),
-                                ),
-                              ],
+                  // Pending Image / File Attachment Preview Bar
+                  AnimatedSize(
+                    duration: const Duration(milliseconds: 200),
+                    curve: Curves.easeOutCubic,
+                    child: _pendingAttachment != null
+                        ? Container(
+                            width: double.infinity,
+                            padding: EdgeInsets.fromLTRB(
+                              metrics.horizontalPadding,
+                              10,
+                              metrics.horizontalPadding,
+                              8,
                             ),
-                          );
-                        }
-
-                        // Only mark read when unread incoming messages exist
-                        final hasUnreadIncoming = allDocs.any((d) {
-                          final m = d.data();
-                          return (m['senderId'] ?? '') == widget.otherUserId &&
-                              m['read'] != true;
-                        });
-
-                        final topDoc = allDocs.first.data();
-                        final topSenderId = topDoc['senderId'] as String?;
-                        final topTs = topDoc['timestamp'] as Timestamp?;
-                        if (_lastSeenTopDocId != allDocs.first.id &&
-                            topSenderId != _currentUid &&
-                            topTs != null) {
-                          _lastSeenTopDocId = allDocs.first.id;
-                          if (_showScrollDown) {
-                            if (!_hasNewMessagesWhileScrolled) {
-                              WidgetsBinding.instance.addPostFrameCallback((_) {
-                                if (mounted) {
-                                  setState(
-                                    () => _hasNewMessagesWhileScrolled = true,
-                                  );
-                                }
-                              });
-                            }
-                          } else if (hasUnreadIncoming) {
-                            WidgetsBinding.instance.addPostFrameCallback((_) {
-                              _triggerMarkRead();
-                            });
-                          }
-                        } else if (hasUnreadIncoming && !_showScrollDown) {
-                          WidgetsBinding.instance.addPostFrameCallback((_) {
-                            _triggerMarkRead();
-                          });
-                        }
-
-                        // Search filtering across text, caption, and fileName
-                        final docs = _searchQuery.isEmpty
-                            ? allDocs
-                            : allDocs.where((d) {
-                                final map = d.data();
-                                final q = _searchQuery.toLowerCase();
-                                final t =
-                                    (map['text'] ?? '').toString().toLowerCase();
-                                final c = (map['caption'] ?? '')
-                                    .toString()
-                                    .toLowerCase();
-                                final f = (map['fileName'] ?? '')
-                                    .toString()
-                                    .toLowerCase();
-                                return t.contains(q) ||
-                                    c.contains(q) ||
-                                    f.contains(q);
-                              }).toList();
-
-                        if (docs.isEmpty && _searchQuery.isNotEmpty) {
-                          return Center(
-                            child: Column(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Icon(
-                                  Icons.search_off_rounded,
-                                  size: 42,
-                                  color: cs.onSurfaceVariant,
+                            decoration: BoxDecoration(
+                              color: cs.surfaceContainerLow,
+                              border: Border(
+                                top: BorderSide(
+                                  color: cs.outlineVariant.withValues(alpha: 0.2),
+                                  width: 0.5,
                                 ),
-                                const SizedBox(height: 12),
-                                Text(
-                                  'No messages found for "$_searchQuery"',
-                                  style: GoogleFonts.inter(
-                                    color: cs.onSurfaceVariant,
-                                    fontSize: 14,
-                                    fontWeight: FontWeight.w500,
-                                  ),
-                                ),
-                              ],
+                              ),
                             ),
-                          );
-                        }
-
-                        final visibleUploads = _searchQuery.isEmpty
-                            ? _pendingUploads
-                            : const <_OptimisticAttachmentSend>[];
-
-                        return ListView.builder(
-                          reverse: true,
-                          controller: _scrollController,
-                          padding: EdgeInsets.symmetric(
-                            horizontal: isDesktop ? 24 : 14,
-                            vertical: 10,
-                          ),
-                          itemCount: visibleUploads.length + docs.length,
-                          itemBuilder: (context, rawIndex) {
-                            Widget wrapBubbleRow(Widget child) {
-                              if (!isDesktop) return child;
-                              return Center(
-                                child: ConstrainedBox(
-                                  constraints: const BoxConstraints(
-                                    maxWidth: 860,
-                                  ),
-                                  child: child,
-                                ),
-                              );
-                            }
-
-                            if (rawIndex < visibleUploads.length) {
-                              final uploadItem = visibleUploads[rawIndex];
-                              return wrapBubbleRow(
-                                Align(
-                                  alignment: Alignment.centerRight,
-                                  child: _buildOptimisticUploadBubble(
-                                    uploadItem,
-                                    isDarkTheme,
-                                  ),
-                                ),
-                              );
-                            }
-                            final index = rawIndex - visibleUploads.length;
-                            final data = docs[index].data();
-                            final messageId = docs[index].id;
-                            final isMe = (data['senderId'] ?? '') == _currentUid;
-                            final ts = data['timestamp'] as Timestamp?;
-                            final showDateSep =
-                                _shouldShowDateSeparator(docs, index);
-                            final senderName =
-                                isMe ? _currentName : cleanPeerName;
-
-                            // List is reversed: index+1 is older (above), index-1 is newer (below)
-                            final isGroupedAbove =
-                                _isSameGroup(docs, index, index + 1);
-                            final isGroupedBelow =
-                                _isSameGroup(docs, index, index - 1);
-                            final msgKey = _messageKeys.putIfAbsent(
-                              messageId,
-                              () => GlobalKey(),
-                            );
-                            final isHighlighted =
-                                _highlightedMessageId == messageId;
-
-                            return wrapBubbleRow(
+                            child: constrainToContent(
                               Column(
-                              key: msgKey,
-                              children: [
-                                // Date separator (Interceptor pill)
-                                if (showDateSep && ts != null)
-                                  Padding(
-                                    padding: const EdgeInsets.symmetric(
-                                      vertical: 14,
-                                    ),
-                                    child: Center(
-                                      child: Container(
-                                        padding: const EdgeInsets.symmetric(
-                                          horizontal: 12,
-                                          vertical: 4,
-                                        ),
-                                        decoration: BoxDecoration(
-                                          color: cs.surfaceContainer,
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Row(
+                                    children: [
+                                      if (_pendingAttachment!.mediaType ==
+                                          'image')
+                                        ClipRRect(
                                           borderRadius:
-                                              BorderRadius.circular(16),
-                                        ),
-                                        child: Text(
-                                          _formatDateLabel(ts.toDate()),
-                                          style: GoogleFonts.inter(
-                                            color: cs.onSurfaceVariant,
-                                            fontSize: 11,
-                                            fontWeight: FontWeight.w500,
+                                              BorderRadius.circular(10),
+                                          child: SizedBox(
+                                            width: 48,
+                                            height: 48,
+                                            child: Image.file(
+                                              _pendingAttachment!.file,
+                                              fit: BoxFit.cover,
+                                            ),
+                                          ),
+                                        )
+                                      else
+                                        Container(
+                                          width: 44,
+                                          height: 44,
+                                          decoration: BoxDecoration(
+                                            color: cs.primaryContainer,
+                                            borderRadius:
+                                                BorderRadius.circular(12),
+                                          ),
+                                          child: Icon(
+                                            _fileIconForName(
+                                              _pendingAttachment!.fileName,
+                                            ),
+                                            color: cs.onPrimaryContainer,
+                                            size: 22,
                                           ),
                                         ),
-                                      ),
-                                    ),
-                                  ),
-                                AnimatedContainer(
-                                  duration: const Duration(milliseconds: 280),
-                                  decoration: BoxDecoration(
-                                    color: isHighlighted
-                                        ? cs.primary.withValues(alpha: 0.14)
-                                        : Colors.transparent,
-                                    borderRadius: BorderRadius.circular(16),
-                                  ),
-                                  child: Align(
-                                    alignment: isMe
-                                        ? Alignment.centerRight
-                                        : Alignment.centerLeft,
-                                    child: _SwipeToReplyBubble(
-                                      onReply: () => _startReply(
-                                        data,
-                                        messageId,
-                                        senderName,
-                                      ),
-                                      child: GestureDetector(
-                                        behavior: HitTestBehavior.opaque,
-                                        onTap: () {
-                                          if (_activeReactionMessageId ==
-                                              messageId) {
-                                            setState(
-                                              () => _activeReactionMessageId =
-                                                  null,
-                                            );
-                                          }
-                                        },
-                                        onDoubleTap: () {
-                                          HapticFeedback.mediumImpact();
-                                          setState(() {
-                                            _activeReactionMessageId =
-                                                _activeReactionMessageId ==
-                                                        messageId
-                                                    ? null
-                                                    : messageId;
-                                          });
-                                        },
-                                        onLongPress: () => _showMessageOptions(
-                                          messageId,
-                                          data,
-                                          isMe,
-                                        ),
-                                        child: Stack(
-                                          clipBehavior: Clip.none,
+                                      const SizedBox(width: 12),
+                                      Expanded(
+                                        child: Column(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.start,
                                           children: [
-                                            _buildMessageBubble(
-                                              data,
-                                              messageId,
-                                              isMe,
-                                              ts,
-                                              isDarkTheme,
-                                              isGroupedAbove: isGroupedAbove,
-                                              isGroupedBelow: isGroupedBelow,
-                                            ),
-                                            if (_activeReactionMessageId ==
-                                                messageId)
-                                              Positioned(
-                                                top: -46,
-                                                right: isMe ? 0 : null,
-                                                left: isMe ? null : 0,
-                                                child:
-                                                    _buildFloatingReactionDock(
-                                                  messageId,
-                                                  data['reactions'],
-                                                ),
+                                            Text(
+                                              _pendingAttachment!.fileName,
+                                              style: GoogleFonts.inter(
+                                                color: cs.onSurface,
+                                                fontSize: 13.5,
+                                                fontWeight: FontWeight.w600,
                                               ),
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                            ),
+                                            const SizedBox(height: 2),
+                                            Text(
+                                              '${_formatFileSize(_pendingAttachment!.sizeBytes)} • Ready to send',
+                                              style: GoogleFonts.inter(
+                                                color: cs.onSurfaceVariant,
+                                                fontSize: 11.5,
+                                              ),
+                                            ),
                                           ],
                                         ),
                                       ),
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ),
-                            );
-                          },
-                        );
-                      },
-                    ),
-
-                    // Floating Scroll-to-Bottom Button (Interceptor flat circle)
-                    Positioned(
-                      bottom: 12,
-                      right: 16,
-                      child: AnimatedSlide(
-                        duration: const Duration(milliseconds: 240),
-                        curve: Curves.easeOutCubic,
-                        offset: _showScrollDown
-                            ? Offset.zero
-                            : const Offset(0, 1.5),
-                        child: AnimatedOpacity(
-                          duration: const Duration(milliseconds: 180),
-                          opacity: _showScrollDown ? 1.0 : 0.0,
-                          child: IgnorePointer(
-                            ignoring: !_showScrollDown,
-                            child: GestureDetector(
-                              onTap: _scrollToBottom,
-                              child: Container(
-                                width: 42,
-                                height: 42,
-                                decoration: BoxDecoration(
-                                  color: cs.surfaceContainerHigh,
-                                  shape: BoxShape.circle,
-                                ),
-                                child: Stack(
-                                  alignment: Alignment.center,
-                                  clipBehavior: Clip.none,
-                                  children: [
-                                    Icon(
-                                      Icons.keyboard_arrow_down_rounded,
-                                      color: cs.primary,
-                                      size: 24,
-                                    ),
-                                    if (_hasNewMessagesWhileScrolled)
-                                      Positioned(
-                                        top: 2,
-                                        right: 2,
-                                        child: UnreadIndicatorDot(
-                                          size: 9,
-                                          color: cs.primary,
+                                      IconButton(
+                                        onPressed: _sending
+                                            ? null
+                                            : _clearPendingAttachment,
+                                        icon: Icon(
+                                          Icons.close_rounded,
+                                          size: 18,
+                                          color: cs.onSurfaceVariant,
                                         ),
+                                        visualDensity: VisualDensity.compact,
                                       ),
+                                    ],
+                                  ),
+                                  if (_sending) ...[
+                                    const SizedBox(height: 8),
+                                    Center(
+                                      child: M3ExpressiveShapeLoader(
+                                        size: 18,
+                                        showContainer: false,
+                                        color: cs.primary,
+                                      ),
+                                    ),
                                   ],
-                                ),
+                                ],
                               ),
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-
-              // ── Live Typing Indicator Bubble ──
-              StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
-                stream: _chatStream,
-                builder: (context, snapshot) {
-                  final isOtherTyping = _isPeerTyping(snapshot.data?.data());
-                  return AnimatedSwitcher(
-                    duration: const Duration(milliseconds: 200),
-                    switchInCurve: Curves.easeOutCubic,
-                    switchOutCurve: Curves.easeInCubic,
-                    child: isOtherTyping
-                        ? Padding(
-                            key: const ValueKey('typing_indicator'),
-                            padding: const EdgeInsets.fromLTRB(16, 0, 16, 6),
-                            child: Align(
-                              alignment: Alignment.centerLeft,
-                              child: const _TypingIndicatorBubble(),
                             ),
                           )
-                        : const SizedBox.shrink(
-                            key: ValueKey('typing_indicator_empty'),
-                          ),
-                  );
-                },
-              ),
+                        : const SizedBox.shrink(),
+                  ),
 
-              // Replying Preview Bar
-              if (_replyTo != null)
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 16,
-                    vertical: 8,
-                  ),
-                  decoration: BoxDecoration(
-                    color: cs.surfaceContainer,
-                    border: Border(
-                      top: BorderSide(
-                        color: cs.outlineVariant.withValues(alpha: 0.35),
-                        width: 0.6,
-                      ),
-                    ),
-                  ),
-                  child: Row(
-                    children: [
-                      Container(
-                        width: 3.5,
-                        height: 36,
-                        decoration: BoxDecoration(
-                          color: cs.primary,
-                          borderRadius: BorderRadius.circular(2),
-                        ),
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              'Replying to ${_replyTo!['senderName'] ?? 'Message'}',
-                              style: GoogleFonts.inter(
-                                color: cs.primary,
-                                fontSize: 12,
-                                fontWeight: FontWeight.w600,
+                  // Editing Preview Bar
+                  AnimatedSize(
+                    duration: const Duration(milliseconds: 180),
+                    curve: Curves.easeOutCubic,
+                    child: _editingMessageId != null
+                        ? Container(
+                            width: double.infinity,
+                            padding: EdgeInsets.symmetric(
+                              horizontal: metrics.horizontalPadding,
+                              vertical: 8,
+                            ),
+                            decoration: BoxDecoration(
+                              color: cs.surfaceContainerLow,
+                              border: Border(
+                                top: BorderSide(
+                                  color: cs.outlineVariant.withValues(alpha: 0.2),
+                                  width: 0.5,
+                                ),
                               ),
                             ),
-                            const SizedBox(height: 1),
-                            Text(
-                              _replyPreviewText(_replyTo!),
-                              style: GoogleFonts.inter(
-                                color: cs.onSurfaceVariant,
-                                fontSize: 12.5,
+                            child: constrainToContent(
+                              Row(
+                                children: [
+                                  Icon(
+                                    Icons.edit_rounded,
+                                    size: 16,
+                                    color: cs.primary,
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: Text(
+                                      'Editing message',
+                                      style: GoogleFonts.inter(
+                                        color: cs.primary,
+                                        fontSize: 12.5,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                  ),
+                                  IconButton(
+                                    onPressed: _cancelEditing,
+                                    icon: Icon(
+                                      Icons.close_rounded,
+                                      size: 18,
+                                      color: cs.onSurfaceVariant,
+                                    ),
+                                    visualDensity: VisualDensity.compact,
+                                  ),
+                                ],
                               ),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
                             ),
-                          ],
-                        ),
-                      ),
-                      if (_replyTo!['mediaUrl'] != null &&
-                          _replyTo!['mediaType'] != 'file') ...[
-                        ClipRRect(
-                          borderRadius: BorderRadius.circular(8),
-                          child: SizedBox(
-                            width: 32,
-                            height: 32,
-                            child: CachedNetworkImage(
-                              imageUrl: _replyTo!['mediaUrl'],
-                              fit: BoxFit.cover,
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                      ],
-                      IconButton(
-                        onPressed: _cancelReply,
-                        icon: Icon(
-                          Icons.close_rounded,
-                          size: 18,
-                          color: cs.onSurfaceVariant,
-                        ),
-                        visualDensity: VisualDensity.compact,
-                      ),
-                    ],
+                          )
+                        : const SizedBox.shrink(),
                   ),
-                ),
 
-              // Pending Image / File Attachment Preview Bar
-              if (_pendingAttachment != null)
-                Container(
-                  padding: const EdgeInsets.fromLTRB(16, 10, 16, 8),
-                  decoration: BoxDecoration(
-                    color: cs.surfaceContainer,
-                    border: Border(
-                      top: BorderSide(
-                        color: cs.outlineVariant.withValues(alpha: 0.35),
-                        width: 0.6,
-                      ),
+                  // Unified Modern Pill Composer Bar
+                  Container(
+                    color: cs.surfaceContainerLowest,
+                    padding: EdgeInsets.fromLTRB(
+                      metrics.horizontalPadding,
+                      8,
+                      metrics.horizontalPadding,
+                      MediaQuery.paddingOf(context).bottom + 10,
                     ),
-                  ),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
+                    child: constrainToContent(
                       Row(
+                        crossAxisAlignment: CrossAxisAlignment.end,
                         children: [
-                          if (_pendingAttachment!.mediaType == 'image')
-                            ClipRRect(
-                              borderRadius: BorderRadius.circular(10),
-                              child: SizedBox(
-                                width: 48,
-                                height: 48,
-                                child: Image.file(
-                                  _pendingAttachment!.file,
-                                  fit: BoxFit.cover,
-                                ),
-                              ),
-                            )
-                          else
-                            Container(
-                              width: 44,
-                              height: 44,
-                              decoration: BoxDecoration(
-                                color: cs.primaryContainer,
-                                borderRadius: BorderRadius.circular(12),
-                              ),
-                              child: Icon(
-                                _fileIconForName(_pendingAttachment!.fileName),
-                                color: cs.onPrimaryContainer,
-                                size: 22,
-                              ),
-                            ),
-                          const SizedBox(width: 12),
                           Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  _pendingAttachment!.fileName,
-                                  style: GoogleFonts.inter(
-                                    color: cs.onSurface,
-                                    fontSize: 13.5,
-                                    fontWeight: FontWeight.w600,
+                            child: Container(
+                              decoration: BoxDecoration(
+                                color: cs.surfaceContainerHigh,
+                                borderRadius: BorderRadius.circular(26),
+                              ),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 6,
+                                vertical: 3,
+                              ),
+                              child: Row(
+                                crossAxisAlignment: CrossAxisAlignment.end,
+                                children: [
+                                  IconButton(
+                                    onPressed:
+                                        _sending ? null : _showAttachmentSheet,
+                                    tooltip: 'Attach photo or file',
+                                    visualDensity: VisualDensity.compact,
+                                    icon: Icon(
+                                      Icons.add_rounded,
+                                      color: cs.onSurfaceVariant,
+                                      size: 22,
+                                    ),
                                   ),
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                                const SizedBox(height: 2),
-                                Text(
-                                  '${_formatFileSize(_pendingAttachment!.sizeBytes)} • Ready to send',
-                                  style: GoogleFonts.inter(
-                                    color: cs.onSurfaceVariant,
-                                    fontSize: 11.5,
+                                  Expanded(
+                                    child: Focus(
+                                      canRequestFocus: false,
+                                      skipTraversal: true,
+                                      onKeyEvent: (node, event) {
+                                        if (isDesktop &&
+                                            event is KeyDownEvent &&
+                                            event.logicalKey ==
+                                                LogicalKeyboardKey.enter &&
+                                            !HardwareKeyboard
+                                                .instance.isShiftPressed &&
+                                            !HardwareKeyboard
+                                                .instance.isControlPressed &&
+                                            !HardwareKeyboard
+                                                .instance.isAltPressed) {
+                                          _send();
+                                          return KeyEventResult.handled;
+                                        }
+                                        return KeyEventResult.ignored;
+                                      },
+                                      child: TextField(
+                                        controller: _messageController,
+                                        focusNode: _composerFocusNode,
+                                        minLines: 1,
+                                        maxLines: 5,
+                                        style: GoogleFonts.inter(
+                                          color: cs.onSurface,
+                                          fontSize: 15,
+                                          height: 1.35,
+                                        ),
+                                        decoration: InputDecoration(
+                                          hintText: _editingMessageId != null
+                                              ? 'Edit message...'
+                                              : (_pendingAttachment != null
+                                                  ? 'Add a caption...'
+                                                  : (isDesktop
+                                                      ? 'Message (Enter to send)'
+                                                      : 'Message...')),
+                                          hintStyle: GoogleFonts.inter(
+                                            color: cs.onSurfaceVariant
+                                                .withValues(alpha: 0.65),
+                                            fontSize: 14.5,
+                                          ),
+                                          filled: false,
+                                          isDense: true,
+                                          contentPadding:
+                                              const EdgeInsets.symmetric(
+                                            horizontal: 6,
+                                            vertical: 10,
+                                          ),
+                                          border: InputBorder.none,
+                                          enabledBorder: InputBorder.none,
+                                          focusedBorder: InputBorder.none,
+                                          disabledBorder: InputBorder.none,
+                                        ),
+                                        onSubmitted: (_) => _send(),
+                                      ),
+                                    ),
                                   ),
-                                ),
-                              ],
+                                  if (_editingMessageId == null &&
+                                      _pendingAttachment == null)
+                                    IconButton(
+                                      onPressed:
+                                          _sending ? null : _openMediaPicker,
+                                      tooltip: 'GIFs & Stickers',
+                                      visualDensity: VisualDensity.compact,
+                                      icon: Icon(
+                                        Icons.gif_box_outlined,
+                                        color: cs.onSurfaceVariant,
+                                        size: 21,
+                                      ),
+                                    ),
+                                ],
+                              ),
                             ),
                           ),
-                          IconButton(
-                            onPressed: _sending ? null : _clearPendingAttachment,
-                            icon: Icon(
-                              Icons.close_rounded,
-                              size: 18,
-                              color: cs.onSurfaceVariant,
-                            ),
-                            visualDensity: VisualDensity.compact,
+                          const SizedBox(width: 8),
+                          ValueListenableBuilder<TextEditingValue>(
+                            valueListenable: _messageController,
+                            builder: (context, value, _) {
+                              final canSend = value.text.trim().isNotEmpty ||
+                                  _pendingAttachment != null;
+                              return Padding(
+                                padding: const EdgeInsets.only(bottom: 2),
+                                child: Material(
+                                  color: Colors.transparent,
+                                  child: InkWell(
+                                    onTap: canSend || _sending ? _send : null,
+                                    customBorder: const CircleBorder(),
+                                    child: AnimatedContainer(
+                                      duration:
+                                          const Duration(milliseconds: 180),
+                                      width: 44,
+                                      height: 44,
+                                      decoration: BoxDecoration(
+                                        color: canSend || _sending
+                                            ? cs.primary
+                                            : cs.surfaceContainerHigh,
+                                        shape: BoxShape.circle,
+                                      ),
+                                      child: Center(
+                                        child: _sending
+                                            ? M3ExpressiveShapeLoader(
+                                                size: 18,
+                                                showContainer: false,
+                                                color: cs.onPrimary,
+                                              )
+                                            : Icon(
+                                                _editingMessageId != null
+                                                    ? Icons.check_rounded
+                                                    : Icons.arrow_upward_rounded,
+                                                color: canSend
+                                                    ? cs.onPrimary
+                                                    : cs.onSurfaceVariant
+                                                        .withValues(alpha: 0.6),
+                                                size: 20,
+                                              ),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              );
+                            },
                           ),
                         ],
                       ),
-                      if (_sending) ...[
-                        const SizedBox(height: 8),
-                        Center(
-                          child: M3ExpressiveShapeLoader(
-                            size: 18,
-                            showContainer: false,
-                            color: cs.primary,
-                          ),
-                        ),
-                      ],
-                    ],
-                  ),
-                ),
-
-              // Editing Preview Bar
-              if (_editingMessageId != null)
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 16,
-                    vertical: 8,
-                  ),
-                  decoration: BoxDecoration(
-                    color: cs.surfaceContainer,
-                    border: Border(
-                      top: BorderSide(
-                        color: cs.outlineVariant.withValues(alpha: 0.35),
-                        width: 0.6,
-                      ),
                     ),
                   ),
-                  child: Row(
-                    children: [
-                      Icon(Icons.edit_rounded, size: 16, color: cs.primary),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          'Editing message',
-                          style: GoogleFonts.inter(
-                            color: cs.primary,
-                            fontSize: 12.5,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ),
-                      GestureDetector(
-                        onTap: _cancelEditing,
-                        child: Icon(
-                          Icons.close_rounded,
-                          size: 18,
-                          color: cs.onSurfaceVariant,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-
-              // Interceptor Composer Bar
-              Container(
-                decoration: BoxDecoration(
-                  color: cs.surfaceContainerLowest,
-                  border: Border(
-                    top: BorderSide(
-                      color: cs.outlineVariant.withValues(alpha: 0.28),
-                      width: 0.6,
-                    ),
-                  ),
-                ),
-                padding: EdgeInsets.fromLTRB(
-                  isDesktop ? 24 : 14,
-                  8,
-                  isDesktop ? 24 : 14,
-                  MediaQuery.paddingOf(context).bottom + 10,
-                ),
-                child: Center(
-                  child: ConstrainedBox(
-                    constraints: BoxConstraints(
-                      maxWidth: isDesktop ? 860 : double.infinity,
-                    ),
-                    child: Row(
-                      crossAxisAlignment: CrossAxisAlignment.end,
-                      children: [
-                        // Attachment (+) Button
-                        Padding(
-                          padding: const EdgeInsets.only(bottom: 2, right: 8),
-                          child: Material(
-                            color: Colors.transparent,
-                            child: InkWell(
-                              onTap: _sending ? null : _showAttachmentSheet,
-                              customBorder: const CircleBorder(),
-                              child: Container(
-                                width: 42,
-                                height: 42,
-                                decoration: BoxDecoration(
-                                  color: cs.surfaceContainer,
-                                  shape: BoxShape.circle,
-                                ),
-                                child: Center(
-                                  child: Icon(
-                                    Icons.add_rounded,
-                                    color: cs.onSurfaceVariant,
-                                    size: 22,
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ),
-                        ),
-
-                        // Stroke-free Input Pill + GIF/Stickers Button
-                        Expanded(
-                          child: Container(
-                            decoration: BoxDecoration(
-                              color: cs.surfaceContainerHigh,
-                              borderRadius: BorderRadius.circular(24),
-                            ),
-                            child: Focus(
-                              canRequestFocus: false,
-                              skipTraversal: true,
-                              onKeyEvent: (node, event) {
-                                if (isDesktop &&
-                                    event is KeyDownEvent &&
-                                    event.logicalKey ==
-                                        LogicalKeyboardKey.enter &&
-                                    !HardwareKeyboard.instance.isShiftPressed &&
-                                    !HardwareKeyboard
-                                        .instance.isControlPressed &&
-                                    !HardwareKeyboard.instance.isAltPressed) {
-                                  _send();
-                                  return KeyEventResult.handled;
-                                }
-                                return KeyEventResult.ignored;
-                              },
-                              child: TextField(
-                                controller: _messageController,
-                                focusNode: _composerFocusNode,
-                                minLines: 1,
-                                maxLines: 5,
-                                style: GoogleFonts.inter(
-                                  color: cs.onSurface,
-                                  fontSize: 15,
-                                ),
-                                decoration: InputDecoration(
-                                  hintText: _editingMessageId != null
-                                      ? 'Edit message...'
-                                      : (_pendingAttachment != null
-                                          ? 'Add a caption (optional)...'
-                                          : (isDesktop
-                                              ? 'Message (Enter to send)'
-                                              : 'Message')),
-                                  hintStyle: GoogleFonts.inter(
-                                    color: cs.onSurfaceVariant
-                                        .withValues(alpha: 0.65),
-                                    fontSize: 14.5,
-                                  ),
-                                  suffixIcon: _editingMessageId == null &&
-                                          _pendingAttachment == null
-                                      ? IconButton(
-                                          onPressed: _sending
-                                              ? null
-                                              : _openMediaPicker,
-                                          tooltip: 'GIFs & Stickers',
-                                          icon: Icon(
-                                            Icons.gif_box_outlined,
-                                            color: cs.onSurfaceVariant,
-                                            size: 22,
-                                          ),
-                                        )
-                                      : null,
-                                  filled: false,
-                                  contentPadding: const EdgeInsets.symmetric(
-                                    horizontal: 18,
-                                    vertical: 11,
-                                  ),
-                                  border: InputBorder.none,
-                                  enabledBorder: InputBorder.none,
-                                  focusedBorder: InputBorder.none,
-                                  disabledBorder: InputBorder.none,
-                                ),
-                                onSubmitted: (_) => _send(),
-                              ),
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-
-                        // Flat Send Button
-                        Padding(
-                          padding: const EdgeInsets.only(bottom: 2),
-                          child: Material(
-                            color: Colors.transparent,
-                            child: InkWell(
-                              onTap: _send,
-                              customBorder: const CircleBorder(),
-                              child: Container(
-                                width: 42,
-                                height: 42,
-                                decoration: BoxDecoration(
-                                  color: cs.primary,
-                                  shape: BoxShape.circle,
-                                ),
-                                child: Center(
-                                  child: _sending
-                                      ? M3ExpressiveShapeLoader(
-                                          size: 18,
-                                          showContainer: false,
-                                          color: cs.onPrimary,
-                                        )
-                                      : Icon(
-                                          _editingMessageId != null
-                                              ? Icons.check_rounded
-                                              : Icons.arrow_upward_rounded,
-                                          color: cs.onPrimary,
-                                          size: 20,
-                                        ),
-                                ),
-                              ),
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
+                ],
               ),
-            ],
-          ),
+            );
+          },
         ),
       ),
     );
@@ -3018,33 +3150,11 @@ class _ChatScreenState extends State<ChatScreen> {
     );
   }
 
-  BorderRadius _groupedBubbleRadius({
-    required bool isMe,
-    required bool isGroupedAbove,
-    required bool isGroupedBelow,
-  }) {
-    const outer = Radius.circular(20);
-    const inner = Radius.circular(6);
-    if (isMe) {
-      return BorderRadius.only(
-        topLeft: outer,
-        bottomLeft: outer,
-        topRight: isGroupedAbove ? inner : outer,
-        bottomRight: isGroupedBelow ? inner : const Radius.circular(6),
-      );
-    }
-    return BorderRadius.only(
-      topRight: outer,
-      bottomRight: outer,
-      topLeft: isGroupedAbove ? inner : outer,
-      bottomLeft: isGroupedBelow ? inner : const Radius.circular(6),
-    );
-  }
-
   Widget _buildOptimisticUploadBubble(
     _OptimisticAttachmentSend item,
-    bool isDarkTheme,
-  ) {
+    bool isDarkTheme, {
+    required ChatAdaptiveMetrics metrics,
+  }) {
     final cs = Theme.of(context).colorScheme;
     final sentBubbleColor = cs.primaryContainer;
     final sentTextColor = cs.onPrimaryContainer;
@@ -3052,13 +3162,129 @@ class _ChatScreenState extends State<ChatScreen> {
     final isImage = item.attachment.mediaType == 'image';
     final hasError = item.errorMessage != null;
     final pct = (item.progress * 100).round().clamp(1, 100);
+    final hasCaption = item.caption.isNotEmpty;
+    final hasReply = item.replyPayload != null;
+    final isStandaloneImage = isImage && !hasCaption && !hasReply;
+
+    if (isStandaloneImage) {
+      return Container(
+        margin: const EdgeInsets.only(bottom: 8),
+        constraints: BoxConstraints(maxWidth: metrics.maxMediaWidth),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(20),
+          child: Stack(
+            alignment: Alignment.center,
+            children: [
+              ConstrainedBox(
+                constraints: BoxConstraints(
+                  maxWidth: metrics.maxMediaWidth,
+                  maxHeight: metrics.maxMediaHeight,
+                  minHeight: 120,
+                  minWidth: 160,
+                ),
+                child: Image.file(
+                  item.attachment.file,
+                  fit: BoxFit.cover,
+                ),
+              ),
+              Positioned.fill(
+                child: Container(
+                  color: Colors.black.withValues(alpha: hasError ? 0.55 : 0.35),
+                ),
+              ),
+              if (hasError)
+                GestureDetector(
+                  onTap: () => _uploadAndCommitAttachment(item),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 8,
+                    ),
+                    decoration: BoxDecoration(
+                      color: Colors.black.withValues(alpha: 0.72),
+                      borderRadius: BorderRadius.circular(99),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Icon(
+                          Icons.refresh_rounded,
+                          color: Colors.white,
+                          size: 16,
+                        ),
+                        const SizedBox(width: 6),
+                        Text(
+                          'Retry',
+                          style: GoogleFonts.inter(
+                            color: Colors.white,
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                )
+              else
+                Container(
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: Colors.black.withValues(alpha: 0.52),
+                    shape: BoxShape.circle,
+                  ),
+                  child: const M3ExpressiveShapeLoader(
+                    size: 36,
+                    showContainer: false,
+                    color: Colors.white,
+                  ),
+                ),
+              Positioned(
+                right: 8,
+                bottom: 7,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 7,
+                    vertical: 3,
+                  ),
+                  decoration: BoxDecoration(
+                    color: Colors.black.withValues(alpha: 0.54),
+                    borderRadius: BorderRadius.circular(99),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        hasError ? 'Failed' : '$pct%',
+                        style: GoogleFonts.inter(
+                          color: Colors.white,
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      const SizedBox(width: 4),
+                      Icon(
+                        hasError
+                            ? Icons.error_outline_rounded
+                            : Icons.schedule_rounded,
+                        size: 12,
+                        color: Colors.white,
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
 
     return Container(
       margin: const EdgeInsets.only(bottom: 8),
       constraints: BoxConstraints(
-        maxWidth: MediaQuery.of(context).size.width * 0.76,
+        maxWidth: isImage ? metrics.maxMediaWidth : metrics.maxBubbleWidth,
       ),
-      padding: EdgeInsets.all(isImage ? 6 : 10),
+      clipBehavior: Clip.antiAlias,
       decoration: BoxDecoration(
         color: sentBubbleColor,
         borderRadius: BorderRadius.circular(20),
@@ -3066,9 +3292,14 @@ class _ChatScreenState extends State<ChatScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.end,
         children: [
-          if (item.replyPayload != null)
+          if (hasReply)
             Padding(
-              padding: EdgeInsets.fromLTRB(isImage ? 4 : 0, 2, isImage ? 4 : 0, 4),
+              padding: EdgeInsets.fromLTRB(
+                isImage ? 8 : 10,
+                10,
+                isImage ? 8 : 10,
+                4,
+              ),
               child: _buildReplyPreviewSnippet(
                 item.replyPayload,
                 true,
@@ -3076,151 +3307,161 @@ class _ChatScreenState extends State<ChatScreen> {
               ),
             ),
           if (isImage)
-            ClipRRect(
-              borderRadius: BorderRadius.circular(14),
-              child: Stack(
-                alignment: Alignment.center,
-                children: [
-                  ConstrainedBox(
-                    constraints: const BoxConstraints(
-                      maxHeight: 260,
-                      minHeight: 120,
-                      minWidth: 160,
-                    ),
+            Stack(
+              alignment: Alignment.center,
+              children: [
+                ConstrainedBox(
+                  constraints: BoxConstraints(
+                    maxWidth: metrics.maxMediaWidth,
+                    maxHeight: metrics.maxMediaHeight,
+                    minHeight: 120,
+                    minWidth: 160,
+                  ),
+                  child: SizedBox(
+                    width: double.infinity,
                     child: Image.file(
                       item.attachment.file,
                       fit: BoxFit.cover,
                     ),
                   ),
-                  Positioned.fill(
+                ),
+                Positioned.fill(
+                  child: Container(
+                    color:
+                        Colors.black.withValues(alpha: hasError ? 0.55 : 0.35),
+                  ),
+                ),
+                if (hasError)
+                  GestureDetector(
+                    onTap: () => _uploadAndCommitAttachment(item),
                     child: Container(
-                      color: Colors.black.withValues(alpha: hasError ? 0.55 : 0.35),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 8,
+                      ),
+                      decoration: BoxDecoration(
+                        color: Colors.black.withValues(alpha: 0.72),
+                        borderRadius: BorderRadius.circular(99),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Icon(
+                            Icons.refresh_rounded,
+                            color: Colors.white,
+                            size: 16,
+                          ),
+                          const SizedBox(width: 6),
+                          Text(
+                            'Retry',
+                            style: GoogleFonts.inter(
+                              color: Colors.white,
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  )
+                else
+                  Container(
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: Colors.black.withValues(alpha: 0.52),
+                      shape: BoxShape.circle,
+                    ),
+                    child: const M3ExpressiveShapeLoader(
+                      size: 36,
+                      showContainer: false,
+                      color: Colors.white,
                     ),
                   ),
-                  if (hasError)
-                    GestureDetector(
-                      onTap: () => _uploadAndCommitAttachment(item),
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 14,
-                          vertical: 8,
-                        ),
-                        decoration: BoxDecoration(
-                          color: Colors.black.withValues(alpha: 0.72),
-                          borderRadius: BorderRadius.circular(99),
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            const Icon(
-                              Icons.refresh_rounded,
-                              color: Colors.white,
-                              size: 16,
-                            ),
-                            const SizedBox(width: 6),
-                            Text(
-                              'Retry',
-                              style: GoogleFonts.inter(
-                                color: Colors.white,
-                                fontSize: 12.5,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    )
-                  else
-                    Container(
-                      padding: const EdgeInsets.all(10),
-                      decoration: BoxDecoration(
-                        color: Colors.black.withValues(alpha: 0.52),
-                        shape: BoxShape.circle,
-                      ),
-                      child: const M3ExpressiveShapeLoader(
-                        size: 36,
-                        showContainer: false,
-                        color: Colors.white,
-                      ),
-                    ),
-                ],
-              ),
+              ],
             )
           else
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-              decoration: BoxDecoration(
-                color: isDarkTheme
-                    ? Colors.black.withValues(alpha: 0.16)
-                    : Colors.white.withValues(alpha: 0.45),
-                borderRadius: BorderRadius.circular(14),
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Container(
-                    width: 40,
-                    height: 40,
-                    decoration: BoxDecoration(
-                      color: sentTextColor.withValues(alpha: 0.14),
-                      borderRadius: BorderRadius.circular(10),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(10, 10, 10, 0),
+              child: Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                decoration: BoxDecoration(
+                  color: isDarkTheme
+                      ? Colors.black.withValues(alpha: 0.16)
+                      : Colors.white.withValues(alpha: 0.45),
+                  borderRadius: BorderRadius.circular(14),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Container(
+                      width: 40,
+                      height: 40,
+                      decoration: BoxDecoration(
+                        color: sentTextColor.withValues(alpha: 0.14),
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: Icon(
+                        _fileIconForName(item.attachment.fileName),
+                        color: sentTextColor,
+                        size: 22,
+                      ),
                     ),
-                    child: Icon(
-                      _fileIconForName(item.attachment.fileName),
-                      color: sentTextColor,
-                      size: 22,
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  Flexible(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          item.attachment.fileName,
-                          style: GoogleFonts.inter(
-                            color: sentTextColor,
-                            fontSize: 13.5,
-                            fontWeight: FontWeight.w600,
+                    const SizedBox(width: 10),
+                    Flexible(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            item.attachment.fileName,
+                            style: GoogleFonts.inter(
+                              color: sentTextColor,
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w600,
+                            ),
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
                           ),
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                        const SizedBox(height: 2),
-                        Text(
-                          hasError
-                              ? item.errorMessage!
-                              : '${_formatFileSize(item.attachment.sizeBytes)} • Uploading $pct%',
-                          style: GoogleFonts.inter(
-                            color: hasError ? cs.error : sentSubColor,
-                            fontSize: 11,
-                            fontWeight: FontWeight.w500,
+                          const SizedBox(height: 2),
+                          Text(
+                            hasError
+                                ? item.errorMessage!
+                                : '${_formatFileSize(item.attachment.sizeBytes)} • Uploading $pct%',
+                            style: GoogleFonts.inter(
+                              color: hasError ? cs.error : sentSubColor,
+                              fontSize: 11,
+                              fontWeight: FontWeight.w500,
+                            ),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
                           ),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    if (hasError)
+                      IconButton(
+                        onPressed: () => _uploadAndCommitAttachment(item),
+                        icon: Icon(
+                          Icons.refresh_rounded,
+                          color: cs.error,
+                          size: 20,
                         ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  if (hasError)
-                    IconButton(
-                      onPressed: () => _uploadAndCommitAttachment(item),
-                      icon: Icon(Icons.refresh_rounded, color: cs.error, size: 20),
-                      visualDensity: VisualDensity.compact,
-                    )
-                  else
-                    M3ExpressiveShapeLoader(
-                      size: 18,
-                      showContainer: false,
-                      color: sentTextColor,
-                    ),
-                ],
+                        visualDensity: VisualDensity.compact,
+                      )
+                    else
+                      M3ExpressiveShapeLoader(
+                        size: 18,
+                        showContainer: false,
+                        color: sentTextColor,
+                      ),
+                  ],
+                ),
               ),
             ),
-          if (item.caption.isNotEmpty)
+          if (hasCaption)
             Padding(
-              padding: EdgeInsets.fromLTRB(isImage ? 8 : 4, 8, isImage ? 8 : 4, 2),
+              padding: const EdgeInsets.fromLTRB(12, 8, 12, 2),
               child: Text(
                 item.caption,
                 style: GoogleFonts.inter(
@@ -3231,7 +3472,7 @@ class _ChatScreenState extends State<ChatScreen> {
               ),
             ),
           Padding(
-            padding: EdgeInsets.fromLTRB(isImage ? 8 : 0, 4, isImage ? 8 : 0, 2),
+            padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
@@ -3279,6 +3520,7 @@ class _ChatScreenState extends State<ChatScreen> {
     bool isMe,
     Timestamp? ts,
     bool isDarkTheme, {
+    required ChatAdaptiveMetrics metrics,
     bool isGroupedAbove = false,
     bool isGroupedBelow = false,
   }) {
@@ -3304,21 +3546,31 @@ class _ChatScreenState extends State<ChatScreen> {
     final reactions = data['reactions'] as Map<String, dynamic>?;
     final bottomGap = isGroupedBelow ? 3.0 : 8.0;
 
-    // Flat M3-tonal sent/received bubbles (Interceptor aesthetic)
+    // Flat M3-tonal sent/received bubbles
     final sentBubbleColor = cs.primaryContainer;
     final sentTextColor = cs.onPrimaryContainer;
     final sentSubColor = cs.onPrimaryContainer.withValues(alpha: 0.72);
+    final groupedRadius = groupedChatBubbleRadius(
+      isMe: isMe,
+      isGroupedAbove: isGroupedAbove,
+      isGroupedBelow: isGroupedBelow,
+    );
+    final cleanPeerName = UtopiaApp.sanitizeDisplayName(widget.displayName);
+    final senderLabel = isMe ? 'You' : cleanPeerName;
+    final timeLabel = ts != null ? _formatTime(ts) : null;
 
-    Widget buildDeliveryStatus({bool insideSentBubble = false}) {
+    Widget buildDeliveryStatus({bool insideSentBubble = false, bool overlay = false}) {
       if (!isMe) return const SizedBox.shrink();
       return Padding(
         padding: const EdgeInsets.only(left: 4),
         child: Icon(
           isRead ? Icons.done_all_rounded : Icons.done_rounded,
-          size: 14,
-          color: isRead
-              ? cs.primary
-              : (insideSentBubble ? sentSubColor : cs.onSurfaceVariant),
+          size: overlay ? 13 : 14,
+          color: overlay
+              ? (isRead ? const Color(0xFF60A5FA) : Colors.white.withValues(alpha: 0.85))
+              : (isRead
+                  ? cs.primary
+                  : (insideSentBubble ? sentSubColor : cs.onSurfaceVariant)),
         ),
       );
     }
@@ -3339,6 +3591,23 @@ class _ChatScreenState extends State<ChatScreen> {
             ),
           ),
           buildDeliveryStatus(insideSentBubble: insideSentBubble),
+        ],
+      );
+    }
+
+    Widget buildMediaOverlayBadge() {
+      return Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            _formatTime(ts),
+            style: GoogleFonts.inter(
+              color: Colors.white,
+              fontSize: 10.5,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          buildDeliveryStatus(overlay: true),
         ],
       );
     }
@@ -3384,7 +3653,12 @@ class _ChatScreenState extends State<ChatScreen> {
             if (data['replyTo'] != null)
               _buildReplyPreviewSnippet(data['replyTo'], isMe, isDarkTheme),
             GestureDetector(
-              onTap: () => _openMediaPreview(mediaUrl),
+              onTap: () => _openMediaPreview(
+                mediaUrl,
+                messageId: messageId,
+                senderName: senderLabel,
+                timestampLabel: timeLabel,
+              ),
               child: SizedBox(
                 width: 140,
                 height: 140,
@@ -3413,140 +3687,120 @@ class _ChatScreenState extends State<ChatScreen> {
       );
     }
 
-    // ── 3. Plain GIF ──
+    // ── 3. Borderless GIF ──
     if (isGif && mediaUrl != null) {
       return Container(
         margin: EdgeInsets.only(bottom: bottomGap),
-        constraints: BoxConstraints(
-          maxWidth: MediaQuery.of(context).size.width * 0.74,
-        ),
+        constraints: BoxConstraints(maxWidth: metrics.maxMediaWidth),
         child: Column(
           crossAxisAlignment:
               isMe ? CrossAxisAlignment.end : CrossAxisAlignment.start,
           children: [
             if (data['replyTo'] != null)
               _buildReplyPreviewSnippet(data['replyTo'], isMe, isDarkTheme),
-            GestureDetector(
-              onTap: () => _openMediaPreview(mediaUrl),
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(20),
-                child: CachedNetworkImage(
-                  imageUrl: mediaUrl,
-                  fit: BoxFit.cover,
-                  placeholder: (context, _) => Container(
-                    height: 140,
-                    width: 200,
-                    color: cs.surfaceContainer,
-                    child: Center(
-                      child: M3ExpressiveShapeLoader(
-                        size: 36,
-                        showContainer: false,
-                        color: cs.primary,
+            MouseRegion(
+              cursor: SystemMouseCursors.click,
+              child: GestureDetector(
+                onTap: () => _openMediaPreview(
+                  mediaUrl,
+                  messageId: messageId,
+                  senderName: senderLabel,
+                  timestampLabel: timeLabel,
+                ),
+                child: Hero(
+                  tag: 'dm_media_$messageId',
+                  child: ClipRRect(
+                    borderRadius: groupedRadius,
+                    child: ConstrainedBox(
+                      constraints: BoxConstraints(
+                        maxWidth: metrics.maxMediaWidth,
+                        maxHeight: metrics.maxMediaHeight,
+                      ),
+                      child: Stack(
+                        children: [
+                          CachedNetworkImage(
+                            imageUrl: mediaUrl,
+                            fit: BoxFit.cover,
+                            placeholder: (context, _) => Container(
+                              height: 150,
+                              width: 210,
+                              color: cs.surfaceContainer,
+                              child: Center(
+                                child: M3ExpressiveShapeLoader(
+                                  size: 36,
+                                  showContainer: false,
+                                  color: cs.primary,
+                                ),
+                              ),
+                            ),
+                            errorWidget: (context, _, error) => Icon(
+                              Icons.broken_image,
+                              color: cs.onSurfaceVariant,
+                            ),
+                          ),
+                          Positioned(
+                            right: 8,
+                            bottom: 7,
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 7,
+                                vertical: 3,
+                              ),
+                              decoration: BoxDecoration(
+                                color: Colors.black.withValues(alpha: 0.46),
+                                borderRadius: BorderRadius.circular(99),
+                              ),
+                              child: buildMediaOverlayBadge(),
+                            ),
+                          ),
+                        ],
                       ),
                     ),
                   ),
-                  errorWidget: (context, _, error) =>
-                      Icon(Icons.broken_image, color: cs.onSurfaceVariant),
                 ),
               ),
             ),
             _buildReactionsRow(messageId, reactions, isMe, isDarkTheme),
-            const SizedBox(height: 2),
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 4),
-              child: buildFooterRow(),
-            ),
           ],
         ),
       );
     }
 
-    // ── 4. Shared Image Attachment ──
+    // ── 4. Borderless Shared Image Attachment ──
     if (isImage && mediaUrl != null) {
       final fileName = data['fileName'] as String?;
       return Container(
         margin: EdgeInsets.only(bottom: bottomGap),
-        constraints: BoxConstraints(
-          maxWidth: MediaQuery.of(context).size.width * 0.74,
-        ),
+        constraints: BoxConstraints(maxWidth: metrics.maxMediaWidth),
         child: Column(
           crossAxisAlignment:
               isMe ? CrossAxisAlignment.end : CrossAxisAlignment.start,
           children: [
-            Container(
-              padding: const EdgeInsets.all(6),
-              decoration: BoxDecoration(
-                color: isMe ? sentBubbleColor : cs.surfaceContainer,
-                borderRadius: BorderRadius.circular(20),
-              ),
-              child: Column(
-                crossAxisAlignment:
-                    isMe ? CrossAxisAlignment.end : CrossAxisAlignment.start,
-                children: [
-                  if (data['replyTo'] != null)
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(4, 2, 4, 4),
-                      child: _buildReplyPreviewSnippet(
-                        data['replyTo'],
-                        isMe,
-                        isDarkTheme,
-                      ),
-                    ),
-                  GestureDetector(
-                    onTap: () => _openMediaPreview(mediaUrl, fileName: fileName),
-                    child: ClipRRect(
-                      borderRadius: BorderRadius.circular(14),
-                      child: ConstrainedBox(
-                        constraints: const BoxConstraints(
-                          maxHeight: 280,
-                          minHeight: 110,
-                          minWidth: 160,
-                        ),
-                        child: CachedNetworkImage(
-                          imageUrl: mediaUrl,
-                          fit: BoxFit.cover,
-                          placeholder: (context, _) => Container(
-                            height: 170,
-                            width: 220,
-                            color: cs.surfaceContainerHigh,
-                            child: Center(
-                              child: M3ExpressiveShapeLoader(
-                                size: 36,
-                                showContainer: false,
-                                color: cs.primary,
-                              ),
-                            ),
-                          ),
-                          errorWidget: (context, _, error) => Container(
-                            height: 120,
-                            width: 200,
-                            color: cs.surfaceContainerHigh,
-                            child: Icon(
-                              Icons.broken_image_outlined,
-                              color: cs.onSurfaceVariant,
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                  if (caption.isNotEmpty)
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(8, 8, 8, 2),
-                      child: Text(
-                        caption,
-                        style: GoogleFonts.inter(
-                          color: isMe ? sentTextColor : cs.onSurface,
-                          fontSize: 14.5,
-                          height: 1.4,
-                        ),
-                      ),
-                    ),
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(8, 4, 8, 2),
-                    child: buildFooterRow(insideSentBubble: isMe),
-                  ),
-                ],
+            ChatBorderlessImageBubble(
+              imageUrl: mediaUrl,
+              heroTag: 'dm_media_$messageId',
+              isMe: isMe,
+              bubbleRadius: groupedRadius,
+              maxWidth: metrics.maxMediaWidth,
+              maxHeight: metrics.maxMediaHeight,
+              caption: caption,
+              isDarkTheme: isDarkTheme,
+              replySnippet: data['replyTo'] != null
+                  ? _buildReplyPreviewSnippet(
+                      data['replyTo'],
+                      isMe,
+                      isDarkTheme,
+                    )
+                  : null,
+              overlayBadge: buildMediaOverlayBadge(),
+              inlineFooter: buildFooterRow(insideSentBubble: isMe),
+              onTap: () => _openMediaPreview(
+                mediaUrl,
+                fileName: fileName,
+                messageId: messageId,
+                caption: caption,
+                senderName: senderLabel,
+                timestampLabel: timeLabel,
               ),
             ),
             _buildReactionsRow(messageId, reactions, isMe, isDarkTheme),
@@ -3562,12 +3816,12 @@ class _ChatScreenState extends State<ChatScreen> {
       final ext =
           fileName.contains('.') ? fileName.split('.').last.toUpperCase() : 'FILE';
       final isDownloading = _downloadingFileIds.contains(messageId);
+      final hasLinksInCaption = caption.isNotEmpty &&
+          LinkMetadataService.extractFirstUrl(caption) != null;
 
       return Container(
         margin: EdgeInsets.only(bottom: bottomGap),
-        constraints: BoxConstraints(
-          maxWidth: MediaQuery.of(context).size.width * 0.78,
-        ),
+        constraints: BoxConstraints(maxWidth: metrics.maxBubbleWidth),
         child: Column(
           crossAxisAlignment:
               isMe ? CrossAxisAlignment.end : CrossAxisAlignment.start,
@@ -3576,7 +3830,7 @@ class _ChatScreenState extends State<ChatScreen> {
               padding: const EdgeInsets.all(10),
               decoration: BoxDecoration(
                 color: isMe ? sentBubbleColor : cs.surfaceContainer,
-                borderRadius: BorderRadius.circular(18),
+                borderRadius: groupedRadius,
               ),
               child: Column(
                 crossAxisAlignment:
@@ -3675,18 +3929,26 @@ class _ChatScreenState extends State<ChatScreen> {
                       ),
                     ),
                   ),
-                  if (caption.isNotEmpty)
+                  if (caption.isNotEmpty) ...[
                     Padding(
                       padding: const EdgeInsets.fromLTRB(4, 8, 4, 2),
-                      child: Text(
-                        caption,
+                      child: ChatLinkedText(
+                        text: caption,
                         style: GoogleFonts.inter(
                           color: isMe ? sentTextColor : cs.onSurface,
                           fontSize: 14.5,
                           height: 1.4,
                         ),
+                        linkColor: isMe ? sentTextColor : cs.primary,
                       ),
                     ),
+                    if (hasLinksInCaption)
+                      ChatLinkPreviewCard(
+                        text: caption,
+                        isMe: isMe,
+                        isDarkTheme: isDarkTheme,
+                      ),
+                  ],
                   const SizedBox(height: 4),
                   buildFooterRow(insideSentBubble: isMe),
                 ],
@@ -3703,13 +3965,11 @@ class _ChatScreenState extends State<ChatScreen> {
       final noteShare = data['noteShare'] as Map<String, dynamic>;
       return Container(
         margin: EdgeInsets.only(bottom: bottomGap),
-        constraints: BoxConstraints(
-          maxWidth: MediaQuery.of(context).size.width * 0.78,
-        ),
+        constraints: BoxConstraints(maxWidth: metrics.maxBubbleWidth),
         padding: const EdgeInsets.all(10),
         decoration: BoxDecoration(
           color: isMe ? sentBubbleColor.withValues(alpha: 0.45) : cs.surfaceContainer,
-          borderRadius: BorderRadius.circular(20),
+          borderRadius: groupedRadius,
         ),
         child: Column(
           crossAxisAlignment:
@@ -3737,13 +3997,11 @@ class _ChatScreenState extends State<ChatScreen> {
       final ar = data['academicResource'] as Map<String, dynamic>;
       return Container(
         margin: EdgeInsets.only(bottom: bottomGap),
-        constraints: BoxConstraints(
-          maxWidth: MediaQuery.of(context).size.width * 0.78,
-        ),
+        constraints: BoxConstraints(maxWidth: metrics.maxBubbleWidth),
         padding: const EdgeInsets.all(10),
         decoration: BoxDecoration(
           color: isMe ? sentBubbleColor.withValues(alpha: 0.45) : cs.surfaceContainer,
-          borderRadius: BorderRadius.circular(20),
+          borderRadius: groupedRadius,
         ),
         child: Column(
           crossAxisAlignment:
@@ -3798,20 +4056,13 @@ class _ChatScreenState extends State<ChatScreen> {
       );
     }
 
-    // ── 8. Standard Text Bubble (Interceptor Tonal + Grouped WhatsApp Radii) ──
+    // ── 8. Standard Text Bubble (Rich Links + Preview + Grouped Tonal) ──
     final style = _getBubbleStyle(rawText);
-    final linkWidget = _buildLinkPreview(rawText, isMe, isDarkTheme);
-    final groupedRadius = _groupedBubbleRadius(
-      isMe: isMe,
-      isGroupedAbove: isGroupedAbove,
-      isGroupedBelow: isGroupedBelow,
-    );
+    final hasLink = LinkMetadataService.extractFirstUrl(rawText) != null;
 
     return Container(
       margin: EdgeInsets.only(bottom: bottomGap),
-      constraints: BoxConstraints(
-        maxWidth: MediaQuery.of(context).size.width * 0.80,
-      ),
+      constraints: BoxConstraints(maxWidth: metrics.maxBubbleWidth),
       child: Column(
         crossAxisAlignment:
             isMe ? CrossAxisAlignment.end : CrossAxisAlignment.start,
@@ -3820,8 +4071,11 @@ class _ChatScreenState extends State<ChatScreen> {
             padding: style.padding,
             decoration: BoxDecoration(
               color: isMe ? sentBubbleColor : cs.surfaceContainer,
-              borderRadius: style.isStadium && !isGroupedAbove && !isGroupedBelow
-                  ? BorderRadius.circular(26)
+              borderRadius: style.isStadium &&
+                      !isGroupedAbove &&
+                      !isGroupedBelow &&
+                      !hasLink
+                  ? BorderRadius.circular(24)
                   : groupedRadius,
             ),
             child: Column(
@@ -3830,17 +4084,23 @@ class _ChatScreenState extends State<ChatScreen> {
               children: [
                 if (data['replyTo'] != null)
                   _buildReplyPreviewSnippet(data['replyTo'], isMe, isDarkTheme),
-                Text(
-                  rawText,
+                ChatLinkedText(
+                  text: rawText,
                   style: GoogleFonts.inter(
                     color: isMe ? sentTextColor : cs.onSurface,
-                    fontSize: style.fontSize,
-                    fontWeight: style.fontWeight,
-                    letterSpacing: style.letterSpacing,
-                    height: style.lineHeight,
+                    fontSize: hasLink ? 14.5 : style.fontSize,
+                    fontWeight: hasLink ? FontWeight.w400 : style.fontWeight,
+                    letterSpacing: hasLink ? -0.1 : style.letterSpacing,
+                    height: hasLink ? 1.45 : style.lineHeight,
                   ),
+                  linkColor: isMe ? sentTextColor : cs.primary,
                 ),
-                ?linkWidget,
+                if (hasLink)
+                  ChatLinkPreviewCard(
+                    text: rawText,
+                    isMe: isMe,
+                    isDarkTheme: isDarkTheme,
+                  ),
                 const SizedBox(height: 3),
                 buildFooterRow(insideSentBubble: isMe),
               ],
@@ -3848,70 +4108,6 @@ class _ChatScreenState extends State<ChatScreen> {
           ),
           _buildReactionsRow(messageId, reactions, isMe, isDarkTheme),
         ],
-      ),
-    );
-  }
-
-  Widget? _buildLinkPreview(String text, bool isMe, bool isDarkTheme) {
-    final url = _extractFirstUrl(text);
-    if (url == null) return null;
-    final uri = Uri.tryParse(url);
-    final host = uri?.host ?? 'Link';
-    final cs = Theme.of(context).colorScheme;
-    final sentTextColor = cs.onPrimaryContainer;
-    final sentDimColor = cs.onPrimaryContainer.withValues(alpha: 0.65);
-
-    return Padding(
-      padding: const EdgeInsets.only(top: 6),
-      child: InkWell(
-        onTap: () async {
-          HapticFeedback.lightImpact();
-          if (uri != null && await canLaunchUrl(uri)) {
-            await launchUrl(uri, mode: LaunchMode.externalApplication);
-          }
-        },
-        borderRadius: BorderRadius.circular(14),
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-          decoration: BoxDecoration(
-            color: isMe
-                ? (isDarkTheme
-                    ? Colors.black.withValues(alpha: 0.16)
-                    : Colors.white.withValues(alpha: 0.45))
-                : cs.surfaceContainerHigh,
-            borderRadius: BorderRadius.circular(14),
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(
-                Icons.link_rounded,
-                size: 14,
-                color: isMe ? sentTextColor : cs.primary,
-              ),
-              const SizedBox(width: 5),
-              Flexible(
-                child: Text(
-                  host,
-                  style: GoogleFonts.inter(
-                    color: isMe ? sentTextColor : cs.primary,
-                    fontSize: 11.5,
-                    fontWeight: FontWeight.w600,
-                    decoration: TextDecoration.underline,
-                  ),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ),
-              const SizedBox(width: 4),
-              Icon(
-                Icons.open_in_new_rounded,
-                size: 11,
-                color: isMe ? sentDimColor : cs.onSurfaceVariant,
-              ),
-            ],
-          ),
-        ),
       ),
     );
   }

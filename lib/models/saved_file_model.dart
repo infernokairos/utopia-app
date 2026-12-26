@@ -3,7 +3,8 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 class SavedFileItem {
   final String id;
   final String name;
-  final String kind; // 'file' or 'note'
+  final String kind; // 'file', 'note', or 'folder'
+  final String? parentId; // null = root
   final String? fileUrl;
   final String? fileExtension;
   final int? sizeBytes;
@@ -15,6 +16,7 @@ class SavedFileItem {
     required this.id,
     required this.name,
     this.kind = 'file',
+    this.parentId,
     this.fileUrl,
     this.fileExtension,
     this.sizeBytes,
@@ -23,10 +25,13 @@ class SavedFileItem {
     required this.createdAt,
   });
 
+  bool get isFolder => kind == 'folder';
   bool get isNote => kind == 'note';
-  bool get hasFile => !isNote && fileUrl != null && fileUrl!.trim().isNotEmpty;
+  bool get hasFile =>
+      !isNote && !isFolder && fileUrl != null && fileUrl!.trim().isNotEmpty;
 
   String get resolvedExtension {
+    if (isFolder) return 'FOLDER';
     if (isNote) return 'NOTE';
     if (fileExtension != null && fileExtension!.trim().isNotEmpty) {
       return fileExtension!.trim().toUpperCase();
@@ -53,17 +58,48 @@ class SavedFileItem {
     return '${(bytes / (1024 * 1024)).toStringAsFixed(2)} MB';
   }
 
+  SavedFileItem copyWith({
+    String? id,
+    String? name,
+    String? kind,
+    String? parentId,
+    bool clearParentId = false,
+    String? fileUrl,
+    String? fileExtension,
+    int? sizeBytes,
+    String? textContent,
+    String? sourceDevice,
+    DateTime? createdAt,
+  }) {
+    return SavedFileItem(
+      id: id ?? this.id,
+      name: name ?? this.name,
+      kind: kind ?? this.kind,
+      parentId: clearParentId ? null : (parentId ?? this.parentId),
+      fileUrl: fileUrl ?? this.fileUrl,
+      fileExtension: fileExtension ?? this.fileExtension,
+      sizeBytes: sizeBytes ?? this.sizeBytes,
+      textContent: textContent ?? this.textContent,
+      sourceDevice: sourceDevice ?? this.sourceDevice,
+      createdAt: createdAt ?? this.createdAt,
+    );
+  }
+
   factory SavedFileItem.fromMap(Map<String, dynamic> map, {required String id}) {
     final ts = map['createdAt'];
     final dt = ts is Timestamp
         ? ts.toDate()
         : (ts is int
             ? DateTime.fromMillisecondsSinceEpoch(ts)
-            : DateTime.now());
+            : (ts is String
+                ? (DateTime.tryParse(ts) ?? DateTime.now())
+                : DateTime.now()));
+    final rawParent = map['parentId']?.toString().trim();
     return SavedFileItem(
       id: id,
       name: (map['name'] ?? 'Untitled').toString(),
       kind: (map['kind'] ?? 'file').toString(),
+      parentId: (rawParent == null || rawParent.isEmpty) ? null : rawParent,
       fileUrl: map['fileUrl'] as String?,
       fileExtension: map['fileExtension'] as String?,
       sizeBytes: (map['sizeBytes'] as num?)?.toInt(),
@@ -77,6 +113,7 @@ class SavedFileItem {
     return {
       'name': name,
       'kind': kind,
+      if (parentId != null && parentId!.trim().isNotEmpty) 'parentId': parentId,
       'fileUrl': fileUrl,
       'fileExtension': fileExtension,
       'sizeBytes': sizeBytes,

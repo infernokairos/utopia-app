@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 
@@ -5,7 +6,26 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:crypto/crypto.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/foundation.dart';
+import 'package:google_sign_in/google_sign_in.dart';
 import 'package:http/http.dart' as http;
+
+import 'platform_support.dart';
+
+enum QuickGoogleLinkOutcome {
+  linked,
+  transferred,
+  cancelled,
+}
+
+class QuickGoogleLinkResult {
+  final QuickGoogleLinkOutcome outcome;
+  final String? email;
+
+  const QuickGoogleLinkResult({
+    required this.outcome,
+    this.email,
+  });
+}
 
 class QuickCredentials {
   final String username;
@@ -33,6 +53,8 @@ class QuickAuthService {
 
   static const String _endpoint =
       'https://us-central1-utopia-app-33cf8.cloudfunctions.net/quickAuthApi';
+  static const String _googleServerClientId =
+      '402670858978-94eqn0qvvrtv59ijne3hn1g5flr4ahve.apps.googleusercontent.com';
 
   static final RegExp _usernameRegex = RegExp(
     r'^[a-z0-9][a-z0-9._-]{1,22}[a-z0-9]$',
@@ -44,6 +66,64 @@ class QuickAuthService {
 
   bool _ensuringInFlight = false;
   String? _ensuredForUid;
+  bool _expiringInFlight = false;
+
+  static bool hasGoogleProvider(User? user) {
+    if (user == null) return false;
+    return user.providerData.any((p) => p.providerId == 'google.com');
+  }
+
+  /// True for standalone Quick Login accounts (both legacy and 24h temporary)
+  /// that have not linked a Google account yet.
+  static bool isQuickOnlyAccount(User? user, Map<String, dynamic>? userData) {
+    if (user == null) return false;
+    if (hasGoogleProvider(user)) return false;
+    final authProvider = (userData?['authProvider'] ?? '').toString().toLowerCase();
+    if (authProvider == 'google') return false;
+    final email = (user.email ?? '').trim().toLowerCase();
+    return authProvider == 'quick' ||
+        userData?['isTempQuickAccount'] == true ||
+        email.endsWith('@quick.utopia.app');
+  }
+
+  /// True only for newly created 24-hour temporary Quick Login accounts.
+  static bool isTempQuickAccount(User? user, Map<String, dynamic>? userData) {
+    return isQuickOnlyAccount(user, userData) &&
+        userData?['isTempQuickAccount'] == true;
+  }
+
+  static DateTime? quickExpiresAt(Map<String, dynamic>? userData) {
+    final raw = userData?['quickExpiresAt'];
+    if (raw is Timestamp) return raw.toDate();
+    if (raw is DateTime) return raw;
+    if (raw is int) return DateTime.fromMillisecondsSinceEpoch(raw);
+    return null;
+  }
+
+  static bool isTempQuickAccountExpired(
+    User? user,
+    Map<String, dynamic>? userData, {
+    DateTime? now,
+  }) {
+    if (!isTempQuickAccount(user, userData)) return false;
+    final exp = quickExpiresAt(userData);
+    if (exp == null) return false;
+    return !exp.isAfter(now ?? DateTime.now());
+  }
+
+  static String formatRemainingTime(DateTime expiresAt, {DateTime? now}) {
+    final diff = expiresAt.difference(now ?? DateTime.now());
+    if (diff <= Duration.zero) return 'Expired';
+    final hours = diff.inHours;
+    final minutes = diff.inMinutes.remainder(60);
+    if (hours > 0) {
+      return '${hours}h ${minutes}m';
+    }
+    if (minutes > 0) {
+      return '${minutes}m';
+    }
+    return '<1m';
+  }
 
   static String normalizeUsername(String raw) {
     return raw.trim().toLowerCase().replaceAll(RegExp(r'^@+'), '');
@@ -551,6 +631,201 @@ class QuickAuthService {
 
   void resetSessionCache() {
     _ensuredForUid = null;
+  }
+
+  /// Links a Google account to the current Quick Login user, or transfers the
+  /// Quick Login account's data to an existing Google account and deletes the
+  /// old Quick Login account.
+  Future<QuickGoogleLinkResult> linkOrTransferGoogleAccount({
+    required Future<bool> Function(String? googleEmail) confirmTransfer,
+  }) async {
+    if (!PlatformSupport.supportsGoogleSignIn) {
+      throw const QuickAuthException(
+        'Google sign-in is not available on this platform.',
+      );
+    }
+    final user = _auth.currentUser;
+    if (user == null) {
+      throw const QuickAuthException('Please sign in first.');
+    }
+
+    if (kIsWeb) {
+      try {
+        await user.linkWithPopup(GoogleAuthProvider());
+        final res = await _post('complete_google_link', {}, requireAuth: true);
+        await _auth.currentUser?.reload();
+        resetSessionCache();
+        return QuickGoogleLinkResult(
+          outcome: QuickGoogleLinkOutcome.linked,
+          email: res['email'] as String?,
+        );
+      } on FirebaseAuthException catch (e) {
+        if (e.code == 'popup-closed-by-user' ||
+            e.code == 'cancelled-popup-request') {
+          return const QuickGoogleLinkResult(
+            outcome: QuickGoogleLinkOutcome.cancelled,
+          );
+        }
+        if (e.code == 'provider-already-linked') {
+          final res = await _post('complete_google_link', {}, requireAuth: true);
+          await _auth.currentUser?.reload();
+          resetSessionCache();
+          return QuickGoogleLinkResult(
+            outcome: QuickGoogleLinkOutcome.linked,
+            email: res['email'] as String?,
+          );
+        }
+        if (e.code == 'credential-already-in-use' ||
+            e.code == 'email-already-in-use') {
+          final pendingCred = e.credential;
+          final tokenRes = await _post(
+            'create_transfer_token',
+            {},
+            requireAuth: true,
+          );
+          final transferToken = (tokenRes['transferToken'] ?? '').toString();
+          if (transferToken.isEmpty) {
+            throw const QuickAuthException('Could not start account transfer.');
+          }
+          final confirmed = await confirmTransfer(e.email);
+          if (!confirmed) {
+            return const QuickGoogleLinkResult(
+              outcome: QuickGoogleLinkOutcome.cancelled,
+            );
+          }
+
+          if (pendingCred != null) {
+            try {
+              await _auth.signInWithCredential(pendingCred);
+            } on FirebaseAuthException {
+              await _auth.signInWithPopup(GoogleAuthProvider());
+            }
+          } else {
+            await _auth.signInWithPopup(GoogleAuthProvider());
+          }
+
+          await _post(
+            'execute_google_transfer',
+            {'transferToken': transferToken},
+            requireAuth: true,
+          );
+          await _auth.currentUser?.reload();
+          resetSessionCache();
+          unawaited(ensureCredentialsForCurrentUser(force: true));
+          return QuickGoogleLinkResult(
+            outcome: QuickGoogleLinkOutcome.transferred,
+            email: _auth.currentUser?.email ?? e.email,
+          );
+        }
+        throw QuickAuthException(
+          e.message?.trim().isNotEmpty == true
+              ? e.message!.trim()
+              : 'Could not link Google account (${e.code}).',
+        );
+      }
+    }
+
+    try {
+      await GoogleSignIn.instance.initialize(
+        clientId: null,
+        serverClientId: _googleServerClientId,
+      );
+      try {
+        await GoogleSignIn.instance.signOut();
+      } catch (_) {}
+      final googleUser = await GoogleSignIn.instance.authenticate();
+      final auth = googleUser.authentication;
+      final cred = GoogleAuthProvider.credential(idToken: auth.idToken);
+
+      try {
+        await user.linkWithCredential(cred);
+        final res = await _post('complete_google_link', {}, requireAuth: true);
+        await _auth.currentUser?.reload();
+        resetSessionCache();
+        return QuickGoogleLinkResult(
+          outcome: QuickGoogleLinkOutcome.linked,
+          email: (res['email'] as String?) ?? googleUser.email,
+        );
+      } on FirebaseAuthException catch (e) {
+        if (e.code == 'provider-already-linked') {
+          final res = await _post('complete_google_link', {}, requireAuth: true);
+          await _auth.currentUser?.reload();
+          resetSessionCache();
+          return QuickGoogleLinkResult(
+            outcome: QuickGoogleLinkOutcome.linked,
+            email: (res['email'] as String?) ?? googleUser.email,
+          );
+        }
+        if (e.code == 'credential-already-in-use' ||
+            e.code == 'email-already-in-use') {
+          final confirmed = await confirmTransfer(googleUser.email);
+          if (!confirmed) {
+            return const QuickGoogleLinkResult(
+              outcome: QuickGoogleLinkOutcome.cancelled,
+            );
+          }
+          final tokenRes = await _post(
+            'create_transfer_token',
+            {},
+            requireAuth: true,
+          );
+          final transferToken = (tokenRes['transferToken'] ?? '').toString();
+          if (transferToken.isEmpty) {
+            throw const QuickAuthException('Could not start account transfer.');
+          }
+          await _auth.signInWithCredential(cred);
+          await _post(
+            'execute_google_transfer',
+            {'transferToken': transferToken},
+            requireAuth: true,
+          );
+          await _auth.currentUser?.reload();
+          resetSessionCache();
+          unawaited(ensureCredentialsForCurrentUser(force: true));
+          return QuickGoogleLinkResult(
+            outcome: QuickGoogleLinkOutcome.transferred,
+            email: _auth.currentUser?.email ?? googleUser.email,
+          );
+        }
+        throw QuickAuthException(
+          e.message?.trim().isNotEmpty == true
+              ? e.message!.trim()
+              : 'Could not link Google account (${e.code}).',
+        );
+      }
+    } on GoogleSignInException catch (e) {
+      if (e.code == GoogleSignInExceptionCode.canceled ||
+          e.code == GoogleSignInExceptionCode.interrupted) {
+        return const QuickGoogleLinkResult(
+          outcome: QuickGoogleLinkOutcome.cancelled,
+        );
+      }
+      throw QuickAuthException(
+        e.description?.trim().isNotEmpty == true
+            ? e.description!.trim()
+            : 'Google sign-in failed (${e.code.name}).',
+      );
+    }
+  }
+
+  /// Cleans up an expired temporary Quick Login account on the backend and
+  /// signs out locally.
+  Future<void> cleanupExpiredSelfAndSignOut() async {
+    if (_expiringInFlight) return;
+    _expiringInFlight = true;
+    try {
+      if (_auth.currentUser != null) {
+        try {
+          await _post('cleanup_expired_self', {}, requireAuth: true);
+        } catch (e) {
+          debugPrint('cleanup_expired_self failed: $e');
+        }
+      }
+      resetSessionCache();
+      await _auth.signOut();
+    } finally {
+      _expiringInFlight = false;
+    }
   }
 }
 

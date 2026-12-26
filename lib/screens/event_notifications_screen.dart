@@ -59,18 +59,16 @@ class _EventNotificationsScreenState extends State<EventNotificationsScreen>
   @override
   void initState() {
     super.initState();
-    _tabController = TabController(length: 3, vsync: this);
-    _tabController.addListener(_handleTabChanged);
+    _tabController = TabController(
+      length: 3,
+      vsync: this,
+      animationDuration: const Duration(milliseconds: 200),
+    );
     _loadDismissedAndData();
-  }
-
-  void _handleTabChanged() {
-    if (mounted) setState(() {});
   }
 
   @override
   void dispose() {
-    _tabController.removeListener(_handleTabChanged);
     _tabController.dispose();
     _notifSub?.cancel();
     _requestsSub?.cancel();
@@ -453,14 +451,21 @@ class _EventNotificationsScreenState extends State<EventNotificationsScreen>
                 Padding(
                   padding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
                   child: _FilterPillBar(
-                    selectedIndex: _tabController.index,
+                    controller: _tabController,
                     totalCount: _totalCount,
                     socialCount: _socialCount,
                     eventsCount: _eventsCount,
                     onSelect: (index) {
-                      if (_tabController.index != index) {
+                      final animValue = _tabController.animation?.value ??
+                          _tabController.index.toDouble();
+                      if (_tabController.index != index ||
+                          (animValue - index).abs() > 0.01) {
                         HapticFeedback.selectionClick();
-                        _tabController.animateTo(index);
+                        _tabController.animateTo(
+                          index,
+                          duration: const Duration(milliseconds: 200),
+                          curve: Curves.easeOutCubic,
+                        );
                       }
                     },
                   ),
@@ -1440,14 +1445,14 @@ class _EventNotificationsScreenState extends State<EventNotificationsScreen>
 }
 
 class _FilterPillBar extends StatelessWidget {
-  final int selectedIndex;
+  final TabController controller;
   final int totalCount;
   final int socialCount;
   final int eventsCount;
   final ValueChanged<int> onSelect;
 
   const _FilterPillBar({
-    required this.selectedIndex,
+    required this.controller,
     required this.totalCount,
     required this.socialCount,
     required this.eventsCount,
@@ -1462,6 +1467,7 @@ class _FilterPillBar extends StatelessWidget {
       socialCount > 0 ? 'Social · $socialCount' : 'Social',
       eventsCount > 0 ? 'Events · $eventsCount' : 'Events',
     ];
+    final Listenable animation = controller.animation ?? controller;
 
     return Container(
       padding: const EdgeInsets.all(4),
@@ -1469,42 +1475,78 @@ class _FilterPillBar extends StatelessWidget {
         color: cs.surfaceContainer,
         borderRadius: M3Shapes.fullRadius,
       ),
-      child: Row(
-        children: [
-          for (var i = 0; i < tabs.length; i++)
-            Expanded(
-              child: GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onTap: () => onSelect(i),
-                child: AnimatedContainer(
-                  duration: const Duration(milliseconds: 180),
-                  curve: Curves.easeOutCubic,
-                  padding: const EdgeInsets.symmetric(vertical: 8),
-                  decoration: BoxDecoration(
-                    color:
-                        selectedIndex == i ? cs.primary : Colors.transparent,
-                    borderRadius: M3Shapes.fullRadius,
-                  ),
-                  child: Center(
-                    child: Text(
-                      tabs[i],
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: GoogleFonts.inter(
-                        fontSize: 13,
-                        fontWeight: selectedIndex == i
-                            ? FontWeight.w600
-                            : FontWeight.w500,
-                        color: selectedIndex == i
-                            ? cs.onPrimary
-                            : cs.onSurfaceVariant,
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final pillWidth = constraints.maxWidth / tabs.length;
+
+          return AnimatedBuilder(
+            animation: animation,
+            builder: (context, _) {
+              final rawValue = controller.animation?.value ??
+                  controller.index.toDouble();
+              final animValue =
+                  rawValue.clamp(0.0, (tabs.length - 1).toDouble());
+
+              return Stack(
+                children: [
+                  PositionedDirectional(
+                    start: animValue * pillWidth,
+                    top: 0,
+                    bottom: 0,
+                    width: pillWidth,
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        color: cs.primary,
+                        borderRadius: M3Shapes.fullRadius,
                       ),
                     ),
                   ),
-                ),
-              ),
-            ),
-        ],
+                  Row(
+                    children: [
+                      for (var i = 0; i < tabs.length; i++)
+                        Expanded(
+                          child: GestureDetector(
+                            behavior: HitTestBehavior.opaque,
+                            onTap: () => onSelect(i),
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                vertical: 8,
+                                horizontal: 6,
+                              ),
+                              child: Center(
+                                child: Builder(
+                                  builder: (context) {
+                                    final t = (1.0 - (animValue - i).abs())
+                                        .clamp(0.0, 1.0);
+                                    return Text(
+                                      tabs[i],
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: GoogleFonts.inter(
+                                        fontSize: 13,
+                                        fontWeight: t >= 0.5
+                                            ? FontWeight.w600
+                                            : FontWeight.w500,
+                                        color: Color.lerp(
+                                          cs.onSurfaceVariant,
+                                          cs.onPrimary,
+                                          t,
+                                        ),
+                                      ),
+                                    );
+                                  },
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                ],
+              );
+            },
+          );
+        },
       ),
     );
   }

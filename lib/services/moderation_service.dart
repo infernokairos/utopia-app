@@ -359,12 +359,24 @@ class ModerationService {
 
   /// Fetches all users for Super / Admin Controls management (no 250-user cap
   /// and includes accounts missing `lastSeen`).
-  Future<List<ModeratedUserSummary>> fetchUsers({int? limit}) async {
+  Future<List<ModeratedUserSummary>> fetchUsers({
+    int? limit,
+    bool forceServer = false,
+  }) async {
     Query<Map<String, dynamic>> query = _firestore.collection('users');
     if (limit != null && limit > 0) {
       query = query.limit(limit);
     }
-    final snap = await query.get();
+    QuerySnapshot<Map<String, dynamic>> snap;
+    if (forceServer) {
+      try {
+        snap = await query.get(const GetOptions(source: Source.server));
+      } catch (_) {
+        snap = await query.get();
+      }
+    } else {
+      snap = await query.get();
+    }
     final list = snap.docs.map(ModeratedUserSummary.fromDoc).toList();
     list.sort((a, b) {
       final aSeen = a.lastSeen ?? DateTime.fromMillisecondsSinceEpoch(0);
@@ -377,10 +389,23 @@ class ModerationService {
   }
 
   /// Searches for a user by exact UID or case-insensitive substring across loaded users.
-  Future<ModeratedUserSummary?> fetchUserByUid(String uid) async {
+  Future<ModeratedUserSummary?> fetchUserByUid(
+    String uid, {
+    bool forceServer = false,
+  }) async {
     final clean = uid.trim();
     if (clean.isEmpty) return null;
-    final doc = await _firestore.collection('users').doc(clean).get();
+    final docRef = _firestore.collection('users').doc(clean);
+    DocumentSnapshot<Map<String, dynamic>> doc;
+    if (forceServer) {
+      try {
+        doc = await docRef.get(const GetOptions(source: Source.server));
+      } catch (_) {
+        doc = await docRef.get();
+      }
+    } else {
+      doc = await docRef.get();
+    }
     if (!doc.exists) return null;
     return ModeratedUserSummary.fromDoc(doc);
   }

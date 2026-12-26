@@ -69,7 +69,9 @@ class _UserModerationScreenState extends State<UserModerationScreen> {
   Future<void> _loadUsers() async {
     setState(() => _loading = true);
     try {
-      final list = await ModerationService.instance.fetchUsers();
+      final list = await ModerationService.instance.fetchUsers(
+        forceServer: true,
+      );
       if (mounted) {
         setState(() {
           _users = list;
@@ -91,7 +93,10 @@ class _UserModerationScreenState extends State<UserModerationScreen> {
   Future<void> _lookupByExactUid() async {
     final raw = _searchController.text.trim();
     if (raw.isEmpty) return;
-    final found = await ModerationService.instance.fetchUserByUid(raw);
+    final found = await ModerationService.instance.fetchUserByUid(
+      raw,
+      forceServer: true,
+    );
     if (!mounted) return;
     if (found == null) {
       showUtopiaSnackBar(
@@ -802,6 +807,7 @@ class _UserModerationEditorSheetState
         await ModeratorVerificationService.instance.setUserRole(
           targetUid: widget.user.uid,
           role: _selectedRole,
+          isSuperUser: widget.isSuperUser,
         );
       }
       if (restrictionsChanged) {

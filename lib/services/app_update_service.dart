@@ -82,6 +82,27 @@ class AppVersion implements Comparable<AppVersion> {
   String toString() => raw;
 }
 
+/// Parsed line item for the post-update release notes dialog.
+class ReleaseFeatureLine {
+  final String text;
+  final bool isBullet;
+
+  const ReleaseFeatureLine({
+    required this.text,
+    required this.isBullet,
+  });
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is ReleaseFeatureLine &&
+          text == other.text &&
+          isBullet == other.isBullet);
+
+  @override
+  int get hashCode => Object.hash(text, isBullet);
+}
+
 /// Metadata holding remote update configuration and current state
 class UtopiaUpdateInfo {
   final String currentVersion;
@@ -93,6 +114,8 @@ class UtopiaUpdateInfo {
   final bool isForced;
   final bool hasUpdate;
   final bool enabled;
+  final bool whatsNewEnabled;
+  final String whatsNewFeatures;
 
   const UtopiaUpdateInfo({
     required this.currentVersion,
@@ -104,6 +127,8 @@ class UtopiaUpdateInfo {
     required this.isForced,
     required this.hasUpdate,
     required this.enabled,
+    this.whatsNewEnabled = true,
+    this.whatsNewFeatures = '',
   });
 }
 
@@ -116,6 +141,43 @@ class AppUpdateService {
   /// Key used in SharedPreferences
   static const String _keyDismissedVersion = 'last_dismissed_update_version';
   static const String _keyDismissedTime = 'last_dismissed_update_time';
+  static const String _keySeenWhatsNewVersion = 'last_seen_whats_new_version';
+
+  /// Parses release feature text where lines starting with `-` (or `•`)
+  /// become bullet items rendered with a dot.
+  static List<ReleaseFeatureLine> parseReleaseFeatures(String raw) {
+    final lines = raw.split(RegExp(r'\r?\n'));
+    final result = <ReleaseFeatureLine>[];
+    for (final line in lines) {
+      final trimmed = line.trim();
+      if (trimmed.isEmpty) continue;
+      if (trimmed.startsWith('-')) {
+        final content = trimmed.replaceFirst(RegExp(r'^-+\s*'), '').trim();
+        if (content.isNotEmpty) {
+          result.add(ReleaseFeatureLine(text: content, isBullet: true));
+        }
+      } else if (trimmed.startsWith('•')) {
+        final content = trimmed.substring(1).trim();
+        if (content.isNotEmpty) {
+          result.add(ReleaseFeatureLine(text: content, isBullet: true));
+        }
+      } else {
+        result.add(ReleaseFeatureLine(text: trimmed, isBullet: false));
+      }
+    }
+    return result;
+  }
+
+  /// Strips leading `v`/`V` and build metadata (`+...`) for display.
+  static String formatVersionLabel(String version) {
+    final clean = version
+        .trim()
+        .replaceFirst(RegExp(r'^[vV]'), '')
+        .split('+')
+        .first
+        .trim();
+    return clean.isNotEmpty ? 'v$clean' : 'latest';
+  }
 
   /// Attempts to perform a native Google Play In-App Update on Android devices.
   /// Returns true if a native Play Store update was initiated or completed.
@@ -193,8 +255,9 @@ class AppUpdateService {
 
       final data = doc.data()!;
       final enabled = data['update_enabled'] as bool? ?? true;
+      final rawLatest = (data['latest_version'] as String?)?.trim() ?? '';
       final latestVersionStr =
-          (data['latest_version'] as String?)?.trim() ?? currentVersionStr;
+          rawLatest.isNotEmpty ? rawLatest : currentVersionStr;
       final minVersionStr =
           (data['min_supported_version'] as String?)?.trim() ?? '0.0.0';
       final title = data['update_title'] as String? ?? 'Update available';
@@ -204,6 +267,9 @@ class AppUpdateService {
           ? (data['update_url'] as String).trim()
           : defaultStoreUrl;
       final forceAll = data['force_update'] as bool? ?? false;
+      final whatsNewEnabled = data['whats_new_enabled'] as bool? ?? true;
+      final whatsNewFeatures =
+          (data['whats_new_features'] as String?)?.trim() ?? '';
 
       final currentVer = AppVersion.parse(fullCurrentVersion);
       final latestVer = AppVersion.parse(latestVersionStr);
@@ -223,6 +289,8 @@ class AppUpdateService {
         isForced: isForced,
         hasUpdate: hasUpdate,
         enabled: enabled,
+        whatsNewEnabled: whatsNewEnabled,
+        whatsNewFeatures: whatsNewFeatures,
       );
     } catch (e) {
       debugPrint('AppUpdateService.fetchUpdateInfo error: $e');
@@ -253,17 +321,19 @@ class AppUpdateService {
     }
   }
 
-  /// Check for update and display dialog if an update is available.
+  /// Check for update and display dialog if an update is available, or show
+  /// the post-update release features pop-up once the user is on the latest version.
+  /// Returns true if a dialog was shown.
   /// Set [isManual] to true when called from Settings / Utopia screen.
-  static Future<void> checkForUpdate(
+  static Future<bool> checkForUpdate(
     BuildContext context, {
     bool isManual = false,
   }) async {
     // 1. First, attempt native Google Play In-App Update on Android
-    if (Platform.isAndroid) {
+    if (!kIsWeb && Platform.isAndroid) {
       final playUpdated = await tryGooglePlayUpdate();
       if (playUpdated) {
-        return;
+        return false;
       }
     }
 
@@ -277,7 +347,30 @@ class AppUpdateService {
           tone: UtopiaSnackBarTone.error,
         );
       }
-      return;
+      return false;
+    }
+
+    if (!info.hasUpdate) {
+      if (isManual) {
+        if (context.mounted) {
+          if (!info.enabled) {
+            showUtopiaSnackBar(
+              context,
+              message: 'Update checks are currently disabled.',
+              tone: UtopiaSnackBarTone.info,
+            );
+          } else {
+            showUtopiaSnackBar(
+              context,
+              message: 'You are on the latest version of UTOPIA (v${info.currentVersion})',
+              tone: UtopiaSnackBarTone.success,
+            );
+          }
+        }
+        return false;
+      }
+      if (!context.mounted) return false;
+      return await maybeShowWhatsNew(context, info);
     }
 
     if (!info.enabled) {
@@ -288,18 +381,7 @@ class AppUpdateService {
           tone: UtopiaSnackBarTone.info,
         );
       }
-      return;
-    }
-
-    if (!info.hasUpdate) {
-      if (isManual && context.mounted) {
-        showUtopiaSnackBar(
-          context,
-          message: 'You are on the latest version of UTOPIA (v${info.currentVersion})',
-          tone: UtopiaSnackBarTone.success,
-        );
-      }
-      return;
+      return false;
     }
 
     // If automatic check and not forced, check if user dismissed this update recently
@@ -311,14 +393,246 @@ class AppUpdateService {
         final diff = DateTime.now().millisecondsSinceEpoch - lastDismissedTime;
         // Don't reprompt within 24 hours of dismissal
         if (diff < const Duration(hours: 24).inMilliseconds) {
-          return;
+          return false;
         }
       }
     }
 
     if (context.mounted) {
       await showUpdateDialog(context, info);
+      return true;
     }
+    return false;
+  }
+
+  /// Shows the post-update release features pop-up once per release version.
+  /// Persists the seen version before presenting the dialog so force-closing
+  /// the app while it is open will not re-trigger it on the next launch.
+  @visibleForTesting
+  static Future<bool> maybeShowWhatsNew(
+    BuildContext context,
+    UtopiaUpdateInfo info,
+  ) async {
+    if (info.hasUpdate || !info.whatsNewEnabled) return false;
+    final items = parseReleaseFeatures(info.whatsNewFeatures);
+    if (items.isEmpty) return false;
+
+    final releaseKey = (info.latestVersion.trim().isNotEmpty
+            ? info.latestVersion
+            : info.currentVersion)
+        .trim()
+        .replaceFirst(RegExp(r'^[vV]'), '');
+    if (releaseKey.isEmpty) return false;
+
+    final prefs = await SharedPreferences.getInstance();
+    final lastSeen = prefs.getString(_keySeenWhatsNewVersion);
+    if (lastSeen == releaseKey) return false;
+
+    if (!context.mounted) return false;
+    await prefs.setString(_keySeenWhatsNewVersion, releaseKey);
+    if (!context.mounted) return false;
+    await showWhatsNewDialog(
+      context,
+      version: info.currentVersion,
+      featuresText: info.whatsNewFeatures,
+    );
+    return true;
+  }
+
+  /// Show minimal Interceptor-style Material 3 pop-up displaying the current
+  /// release version and bulleted feature list after updating.
+  static Future<void> showWhatsNewDialog(
+    BuildContext context, {
+    required String version,
+    required String featuresText,
+  }) async {
+    final items = parseReleaseFeatures(featuresText);
+    if (items.isEmpty) return;
+
+    final versionLabel = formatVersionLabel(version);
+
+    await showDialog<void>(
+      context: context,
+      barrierDismissible: true,
+      builder: (dialogContext) {
+        final cs = Theme.of(dialogContext).colorScheme;
+
+        return Dialog(
+          backgroundColor: Colors.transparent,
+          elevation: 0,
+          insetPadding:
+              const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 380),
+            child: Container(
+              decoration: BoxDecoration(
+                color: cs.surfaceContainerHigh,
+                borderRadius: M3Shapes.extraLargeRadius,
+              ),
+              padding: const EdgeInsets.fromLTRB(24, 24, 24, 22),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  // Top Row: Squircle icon + release version pill
+                  Row(
+                    children: [
+                      Container(
+                        width: 44,
+                        height: 44,
+                        decoration: BoxDecoration(
+                          color: cs.primaryContainer,
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                        child: Icon(
+                          Icons.auto_awesome_rounded,
+                          size: 20,
+                          color: cs.onPrimaryContainer,
+                        ),
+                      ),
+                      const Spacer(),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 5,
+                        ),
+                        decoration: BoxDecoration(
+                          color: cs.surfaceContainer,
+                          borderRadius: M3Shapes.fullRadius,
+                        ),
+                        child: Text(
+                          versionLabel,
+                          style: GoogleFonts.inter(
+                            color: cs.onSurfaceVariant,
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w600,
+                            letterSpacing: -0.1,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 18),
+
+                  // Headline with Interceptor accent period
+                  Text.rich(
+                    TextSpan(
+                      text: "what's new",
+                      style: GoogleFonts.inter(
+                        color: cs.onSurface,
+                        fontSize: 24,
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: -0.8,
+                      ),
+                      children: [
+                        TextSpan(
+                          text: '.',
+                          style: TextStyle(color: cs.primary),
+                        ),
+                      ],
+                    ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  const SizedBox(height: 14),
+
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxHeight: 240),
+                    child: SingleChildScrollView(
+                      physics: const BouncingScrollPhysics(),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          for (var i = 0; i < items.length; i++) ...[
+                            if (i > 0) const SizedBox(height: 8),
+                            if (items[i].isBullet)
+                              Row(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Padding(
+                                    padding: const EdgeInsets.only(top: 7.5),
+                                    child: Container(
+                                      width: 5,
+                                      height: 5,
+                                      decoration: BoxDecoration(
+                                        color: cs.primary,
+                                        shape: BoxShape.circle,
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 10),
+                                  Expanded(
+                                    child: Text(
+                                      items[i].text,
+                                      style: GoogleFonts.inter(
+                                        color: cs.onSurfaceVariant,
+                                        fontSize: 13.5,
+                                        height: 1.45,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              )
+                            else
+                              Text(
+                                items[i].text,
+                                style: GoogleFonts.inter(
+                                  color: cs.onSurfaceVariant,
+                                  fontSize: 13.5,
+                                  height: 1.45,
+                                ),
+                              ),
+                          ],
+                        ],
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 22),
+
+                  SizedBox(
+                    width: double.infinity,
+                    child: FilledButton(
+                      style: FilledButton.styleFrom(
+                        backgroundColor: cs.primary,
+                        foregroundColor: cs.onPrimary,
+                        elevation: 0,
+                        padding: const EdgeInsets.symmetric(vertical: 14),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                      ),
+                      onPressed: () {
+                        HapticFeedback.selectionClick();
+                        Navigator.pop(dialogContext);
+                      },
+                      child: Text(
+                        'Got it',
+                        style: GoogleFonts.inter(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            )
+                .animate()
+                .fadeIn(
+                  duration: 200.ms,
+                  curve: M3Motion.emphasizedDecelerate,
+                )
+                .scale(
+                  begin: const Offset(0.96, 0.96),
+                  end: const Offset(1.0, 1.0),
+                  duration: 240.ms,
+                  curve: M3Motion.emphasizedDecelerate,
+                ),
+          ),
+        );
+      },
+    );
   }
 
   /// Show minimal Interceptor-inspired Material 3 update dialog.

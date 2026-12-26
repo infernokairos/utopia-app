@@ -15,7 +15,7 @@ double _contrastRatio(Color a, Color b) {
 
 void main() {
   group('Chrome-style theme selection', () {
-    test('preserves default theme as fallback and 15th palette option', () {
+    test('preserves default theme as fallback and 16th palette option', () {
       final defaultDark = U.themeForKey(null);
       expect(defaultDark.key, 'interceptor-default-dark');
       expect(defaultDark.primary, const Color(0xFFD0BCFF));
@@ -24,10 +24,30 @@ void main() {
       final darkThemes = U.themesForBrightness(true);
       final lightThemes = U.themesForBrightness(false);
 
-      expect(darkThemes.length, 15);
-      expect(lightThemes.length, 15);
+      expect(darkThemes.length, 16);
+      expect(lightThemes.length, 16);
       expect(darkThemes.last.key, 'interceptor-default-dark');
       expect(lightThemes.last.key, 'interceptor-default-light');
+    });
+
+    test('includes pure black and white Antique Black and Antique White themes', () {
+      final antiqueBlack = U.themeForKey('antique-black-dark');
+      expect(antiqueBlack.label, 'Antique Black');
+      expect(antiqueBlack.isDark, isTrue);
+      expect(antiqueBlack.bg, const Color(0xFF000000));
+      expect(antiqueBlack.text, const Color(0xFFFFFFFF));
+      expect(antiqueBlack.primary, const Color(0xFFFFFFFF));
+
+      final antiqueWhiteKey = U.counterpartKey(antiqueBlack.key, false);
+      expect(antiqueWhiteKey, 'antique-white-light');
+
+      final antiqueWhite = U.themeForKey(antiqueWhiteKey);
+      expect(antiqueWhite.label, 'Antique White');
+      expect(antiqueWhite.isDark, isFalse);
+      expect(antiqueWhite.bg, const Color(0xFFFFFFFF));
+      expect(antiqueWhite.text, const Color(0xFF000000));
+      expect(antiqueWhite.primary, const Color(0xFF000000));
+      expect(U.counterpartKey(antiqueWhite.key, true), 'antique-black-dark');
     });
 
     test('switches dark and light counterparts for Chrome presets', () {
@@ -184,7 +204,8 @@ void main() {
           },
         ),
       );
-      await tester.pumpAndSettle();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 450));
 
       final titleFinder = find.byKey(FocusScreen.titleKey);
       expect(titleFinder, findsOneWidget);
@@ -211,7 +232,8 @@ void main() {
 
       // Wait out animation + badge hide + firestore debounce timers cleanly
       await tester.pump(const Duration(milliseconds: 1800));
-      await tester.pumpAndSettle();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 450));
       expect(find.text('Graphite'), findsNothing);
     });
   });

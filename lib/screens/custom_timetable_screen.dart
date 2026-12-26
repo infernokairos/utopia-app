@@ -14,6 +14,7 @@ import '../widgets/utopia_snackbar.dart';
 class CustomTimetableScreen extends StatefulWidget {
   final UserTimetable? initialTimetable;
   final List<String>? initialAttendanceSubjectsOverride;
+  final bool createNew;
   final bool isFork;
   final bool isAiImport;
   final String? editingPublicId;
@@ -24,6 +25,7 @@ class CustomTimetableScreen extends StatefulWidget {
     super.key,
     this.initialTimetable,
     this.initialAttendanceSubjectsOverride,
+    this.createNew = false,
     this.isFork = false,
     this.isAiImport = false,
     this.editingPublicId,
@@ -56,6 +58,7 @@ class _CustomTimetableScreenState extends State<CustomTimetableScreen>
   final List<String> _customSubjects = [];
 
   String _title = '';
+  String? _localId;
   String? _existingPublicId;
   bool _isPublic = false;
   String? _forkedFromId;
@@ -102,6 +105,7 @@ class _CustomTimetableScreenState extends State<CustomTimetableScreen>
     _title = (widget.editingPublicTitle ?? '').trim().isNotEmpty
         ? widget.editingPublicTitle!.trim()
         : timetable.title;
+    _localId = widget.createNew || widget.isFork ? null : timetable.localId;
     _existingPublicId = widget.editingPublicId ?? timetable.publicId;
     _isPublic = timetable.isPublic;
     _forkedFromId = timetable.forkedFromId;
@@ -133,9 +137,11 @@ class _CustomTimetableScreenState extends State<CustomTimetableScreen>
 
   Future<void> _loadInitialData() async {
     final results = await Future.wait([
-      widget.initialTimetable != null
-          ? Future.value(widget.initialTimetable)
-          : UserTimetableService.getTimetable(),
+      widget.createNew
+          ? Future.value(null)
+          : (widget.initialTimetable != null
+              ? Future.value(widget.initialTimetable)
+              : UserTimetableService.getTimetable()),
       widget.initialAttendanceSubjectsOverride != null
           ? Future.value(widget.initialAttendanceSubjectsOverride!)
           : UserTimetableService.fetchAttendanceSubjectNames(),
@@ -219,7 +225,12 @@ class _CustomTimetableScreenState extends State<CustomTimetableScreen>
 
   void _autoSaveLocally() {
     if (widget.initialAttendanceSubjectsOverride != null ||
-        _isEditingPublished) {
+        _isEditingPublished ||
+        widget.createNew ||
+        widget.isFork ||
+        widget.isAiImport ||
+        widget.initialTimetable == null ||
+        !widget.initialTimetable!.userConfirmed) {
       return;
     }
     unawaited(UserTimetableService.saveLocalTimetable(_buildTimetableObject()));
@@ -677,12 +688,14 @@ class _CustomTimetableScreenState extends State<CustomTimetableScreen>
       week: week,
       subjectMeta: _subjectMeta,
       title: _title,
+      localId: _localId,
       publicId: _existingPublicId,
       isPublic: _isPublic,
       forkedFromId: _forkedFromId,
       forkedFromTitle: _forkedFromTitle,
       forkedFromAuthor: _forkedFromAuthor,
       mergeSamePeriods: _mergeSamePeriods,
+      userConfirmed: true,
     );
   }
 
@@ -895,7 +908,12 @@ class _CustomTimetableScreenState extends State<CustomTimetableScreen>
           title: title,
         );
       } else {
-        await UserTimetableService.saveTimetable(timetable);
+        await UserTimetableService.saveTimetable(
+          timetable,
+          source: widget.isAiImport
+              ? 'ai'
+              : (widget.isFork ? 'public' : 'custom'),
+        );
       }
 
       if (widget.isFork && _forkedFromId != null && _forkedFromId!.isNotEmpty) {
@@ -920,6 +938,54 @@ class _CustomTimetableScreenState extends State<CustomTimetableScreen>
     } finally {
       if (mounted) setState(() => _saving = false);
     }
+  }
+
+  Future<void> _editTitleDialog() async {
+    final ui = TimetableUiColors.of(context);
+    final ctrl = TextEditingController(text: _title);
+    final next = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: ui.surfaceElevated,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
+        title: Text(
+          'Timetable Name',
+          style: GoogleFonts.inter(
+            fontWeight: FontWeight.w800,
+            fontSize: 18,
+            color: ui.text,
+          ),
+        ),
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          textCapitalization: TextCapitalization.words,
+          style: GoogleFonts.inter(color: ui.text),
+          decoration: InputDecoration(
+            hintText: 'e.g. CSE 3-B · Sem 5',
+            filled: true,
+            fillColor: ui.surface,
+            border: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(14),
+              borderSide: BorderSide.none,
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
+            child: const Text('Set'),
+          ),
+        ],
+      ),
+    );
+    if (next == null || !mounted) return;
+    setState(() => _title = next);
+    _autoSaveLocally();
   }
 
   Future<String?> _promptPublishTitle() async {
@@ -1604,8 +1670,55 @@ class _CustomTimetableScreenState extends State<CustomTimetableScreen>
                           ),
                         ),
                       ),
+                      if (!_isEditingPublished)
+                        InkWell(
+                          onTap: _loading ? null : _editTitleDialog,
+                          borderRadius: BorderRadius.circular(999),
+                          child: Container(
+                            margin: const EdgeInsets.only(right: 4),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 5,
+                            ),
+                            decoration: BoxDecoration(
+                              color: ui.surface,
+                              borderRadius: BorderRadius.circular(999),
+                            ),
+                            child: ConstrainedBox(
+                              constraints: const BoxConstraints(maxWidth: 120),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Flexible(
+                                    child: Text(
+                                      _title.trim().isNotEmpty
+                                          ? _title.trim()
+                                          : 'Name',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: GoogleFonts.inter(
+                                        fontSize: 11.5,
+                                        fontWeight: FontWeight.w700,
+                                        color: _title.trim().isNotEmpty
+                                            ? ui.text
+                                            : ui.textMuted,
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 4),
+                                  Icon(
+                                    Icons.edit_outlined,
+                                    size: 12,
+                                    color: ui.textMuted,
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
                       if ((widget.isFork &&
-                              (_forkedFromTitle?.isNotEmpty ?? false)) ||
+                              (_forkedFromTitle?.isNotEmpty ?? false) &&
+                              _forkedFromTitle!.trim() != _title.trim()) ||
                           _isEditingPublished)
                         Container(
                           margin: const EdgeInsets.only(right: 4),

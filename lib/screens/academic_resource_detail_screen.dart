@@ -20,6 +20,7 @@ import '../services/chat_service.dart';
 import '../services/device_download_service.dart';
 import '../services/follow_service.dart';
 import '../services/google_icon_service.dart';
+import '../services/link_metadata_service.dart';
 import '../services/pdf_preview_service.dart';
 import '../services/role_service.dart';
 import '../theme/m3_expressive_theme.dart';
@@ -269,21 +270,19 @@ class _AcademicResourceDetailScreenState
                 (Platform.isIOS || Platform.isMacOS) &&
                 !widget.isOfflineMode &&
                 _resource.hasAttachmentFile))) {
-      final path = await PdfPreviewService.instance.resolveLocalPdfPath(
-        localPath: _resource.localFilePath,
-        remoteUrl: widget.isOfflineMode ? null : _resource.fileUrl,
-      );
-      if (!mounted) return;
+      final localPath = _hasLocalFileOnDisk ? _resource.localFilePath! : '';
       final remoteUrl = widget.isOfflineMode ? null : _resource.fileUrl;
-      if (path != null || (remoteUrl != null && remoteUrl.trim().isNotEmpty)) {
+      if (localPath.isNotEmpty ||
+          (remoteUrl != null && remoteUrl.trim().isNotEmpty)) {
         Navigator.push(
           context,
           MaterialPageRoute(
             builder: (_) => MinimalPdfViewerScreen(
               title: _resource.title,
-              localPdfPath: path ?? '',
+              localPdfPath: localPath,
               remoteUrl: remoteUrl,
-              onOpenExternal: path != null ? () => OpenFilex.open(path) : null,
+              onOpenExternal:
+                  localPath.isNotEmpty ? () => OpenFilex.open(localPath) : null,
             ),
           ),
         );
@@ -375,7 +374,6 @@ class _AcademicResourceDetailScreenState
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
-      useSafeArea: true,
       backgroundColor: Colors.transparent,
       builder: (_) => AcademicShareSheet(resource: _resource),
     );
@@ -1398,86 +1396,30 @@ class _AcademicResourceDetailScreenState
 
   Widget _buildLinkCard(ColorScheme cs) {
     final url = _resource.externalUrl!;
-    return Container(
-      decoration: BoxDecoration(
-        color: cs.surfaceContainer,
-        borderRadius: BorderRadius.circular(22),
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: Material(
-        color: Colors.transparent,
-        child: InkWell(
-          onTap: _launchExternalUrl,
-          child: Padding(
-            padding: const EdgeInsets.all(16),
-            child: Row(
-              children: [
-                Container(
-                  width: 38,
-                  height: 38,
-                  decoration: BoxDecoration(
-                    color: cs.surfaceContainerHigh,
-                    borderRadius: BorderRadius.circular(11),
-                  ),
-                  child: Icon(
-                    Icons.link_rounded,
-                    size: 19,
-                    color: cs.onSurfaceVariant,
-                  ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'External Link',
-                        style: GoogleFonts.inter(
-                          fontSize: 11.5,
-                          fontWeight: FontWeight.w600,
-                          color: cs.onSurfaceVariant,
-                        ),
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
-                        url,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: GoogleFonts.inter(
-                          fontSize: 13.5,
-                          color: cs.onSurface,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(width: 4),
-                IconButton(
-                  tooltip: 'Copy link',
-                  onPressed: () {
-                    Clipboard.setData(ClipboardData(text: url));
-                    showUtopiaSnackBar(
-                      context,
-                      message: 'Link copied to clipboard',
-                      tone: UtopiaSnackBarTone.info,
-                    );
-                  },
-                  icon: Icon(
-                    Icons.copy_rounded,
-                    size: 18,
-                    color: cs.onSurfaceVariant,
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
+    return AcademicLinkPreviewCard(
+      url: url,
+      onTap: _launchExternalUrl,
+      onCopy: () {
+        Clipboard.setData(ClipboardData(text: url));
+        showUtopiaSnackBar(
+          context,
+          message: 'Link copied to clipboard',
+          tone: UtopiaSnackBarTone.info,
+        );
+      },
     );
   }
 
   Widget _buildNotesCard(ColorScheme cs) {
+    final embeddedUrls = widget.isOfflineMode
+        ? const <String>[]
+        : LinkMetadataService.extractLinks(_resource.description)
+            .map((l) => l.url)
+            .where((u) => u != _resource.externalUrl)
+            .toSet()
+            .take(2)
+            .toList();
+
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.all(20),
@@ -1532,6 +1474,14 @@ class _AcademicResourceDetailScreenState
           ),
           const SizedBox(height: 8),
           MinimalMarkdownView(data: _resource.description),
+          if (embeddedUrls.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            for (final url in embeddedUrls)
+              AcademicLinkPreviewCard(
+                url: url,
+                compact: true,
+              ),
+          ],
         ],
       ),
     );
@@ -2058,7 +2008,12 @@ class _AcademicShareSheetState extends State<AcademicShareSheet> {
     return ListView.separated(
       controller: scrollCtrl,
       keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-      padding: const EdgeInsets.fromLTRB(20, 2, 20, 24),
+      padding: EdgeInsets.fromLTRB(
+        20,
+        2,
+        20,
+        24 + MediaQuery.paddingOf(context).bottom,
+      ),
       itemCount: friends.length,
       separatorBuilder: (_, _) => const SizedBox(height: 6),
       itemBuilder: (_, i) {
@@ -2212,10 +2167,13 @@ class _AcademicShareSheetState extends State<AcademicShareSheet> {
 
     return Padding(
       padding: EdgeInsets.only(bottom: bottomInset),
-      child: Center(
-        heightFactor: 1.0,
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 620),
+      child: SafeArea(
+        bottom: false,
+        child: Align(
+          alignment: Alignment.bottomCenter,
+          heightFactor: 1.0,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 620),
           child: DraggableScrollableSheet(
             initialChildSize: 0.80,
             minChildSize: 0.45,
@@ -2681,6 +2639,7 @@ class _AcademicShareSheetState extends State<AcademicShareSheet> {
           ),
         ),
       ),
+    ),
     );
   }
 }

@@ -13,9 +13,10 @@ class PdfPreviewService {
   PdfPreviewService._();
 
   static const MethodChannel _channel = MethodChannel('utopia_app/pdf_renderer');
-  static const int _maxCachedPages = 16;
+  static const int _maxCachedPages = 48;
 
   final LinkedHashMap<String, Uint8List> _pageCache = LinkedHashMap();
+  final Map<String, Future<Uint8List?>> _inFlightRenders = {};
 
   bool get isNativePdfSupported => !kIsWeb && Platform.isAndroid;
 
@@ -78,6 +79,35 @@ class PdfPreviewService {
     return count ?? 0;
   }
 
+  Future<List<double>> getPageAspectRatios(String localPdfPath) async {
+    if (!isNativePdfSupported) return const [];
+    try {
+      final raw = await _channel.invokeMethod<List<dynamic>>(
+        'getPageAspectRatios',
+        {'path': localPdfPath},
+      );
+      if (raw == null) return const [];
+      return raw
+          .map((e) => (e is num ? e.toDouble() : 1 / 1.414).clamp(0.25, 4.0))
+          .toList(growable: false);
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  Uint8List? getCachedPage(
+    String localPdfPath, {
+    required int pageIndex,
+    int widthPx = 1080,
+  }) {
+    final cacheKey = '$localPdfPath#$pageIndex@$widthPx';
+    final cached = _pageCache.remove(cacheKey);
+    if (cached != null) {
+      _pageCache[cacheKey] = cached;
+    }
+    return cached;
+  }
+
   Future<Uint8List?> renderPage(
     String localPdfPath, {
     required int pageIndex,
@@ -92,6 +122,27 @@ class PdfPreviewService {
       return cached;
     }
 
+    final pending = _inFlightRenders[cacheKey];
+    if (pending != null) return pending;
+
+    final future = _renderPageInternal(
+      cacheKey: cacheKey,
+      localPdfPath: localPdfPath,
+      pageIndex: pageIndex,
+      widthPx: widthPx,
+    ).whenComplete(() {
+      _inFlightRenders.remove(cacheKey);
+    });
+    _inFlightRenders[cacheKey] = future;
+    return future;
+  }
+
+  Future<Uint8List?> _renderPageInternal({
+    required String cacheKey,
+    required String localPdfPath,
+    required int pageIndex,
+    required int widthPx,
+  }) async {
     final bytes = await _channel.invokeMethod<Uint8List>(
       'renderPage',
       {

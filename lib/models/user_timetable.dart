@@ -107,6 +107,17 @@ String formatMinutesAsClock(int totalMinutes, {bool compact = false}) {
   return '$h12:$mStr ${isPm ? 'PM' : 'AM'}';
 }
 
+/// Formats minutes from midnight with explicit minutes (e.g. "10:20a", "12:00p").
+String formatMinutesPreciseCompact(int totalMinutes) {
+  final clamped = totalMinutes.clamp(0, 23 * 60 + 59);
+  final h24 = clamped ~/ 60;
+  final m = clamped % 60;
+  final isPm = h24 >= 12;
+  final h12 = h24 % 12 == 0 ? 12 : h24 % 12;
+  final mStr = m.toString().padLeft(2, '0');
+  return '$h12:$mStr${isPm ? 'p' : 'a'}';
+}
+
 /// Formats a duration in minutes cleanly (e.g. "50m", "1h 40m", "2h").
 String formatDurationCompact(int minutes) {
   if (minutes <= 0) return '';
@@ -291,31 +302,43 @@ class UserTimetable {
   final List<TimetableDay> week;
   final Map<String, TimetableSubjectMeta> subjectMeta;
   final String title;
+  final String? localId;
   final String? publicId;
   final bool isPublic;
   final String? forkedFromId;
   final String? forkedFromTitle;
   final String? forkedFromAuthor;
   final bool mergeSamePeriods;
+  final bool userConfirmed;
 
   const UserTimetable({
     required this.periods,
     required this.week,
     this.subjectMeta = const {},
     this.title = '',
+    this.localId,
     this.publicId,
     this.isPublic = false,
     this.forkedFromId,
     this.forkedFromTitle,
     this.forkedFromAuthor,
     this.mergeSamePeriods = true,
+    this.userConfirmed = false,
   });
+
+  bool get hasAnyClasses => week.any(
+        (d) => d.slots.any(
+          (s) => s.trim().isNotEmpty && s.trim().toLowerCase() != 'free',
+        ),
+      );
 
   UserTimetable copyWith({
     List<TimetablePeriod>? periods,
     List<TimetableDay>? week,
     Map<String, TimetableSubjectMeta>? subjectMeta,
     String? title,
+    String? localId,
+    bool clearLocalId = false,
     String? publicId,
     bool clearPublicId = false,
     bool? isPublic,
@@ -323,18 +346,21 @@ class UserTimetable {
     String? forkedFromTitle,
     String? forkedFromAuthor,
     bool? mergeSamePeriods,
+    bool? userConfirmed,
   }) {
     return UserTimetable(
       periods: periods ?? this.periods,
       week: week ?? this.week,
       subjectMeta: subjectMeta ?? this.subjectMeta,
       title: title ?? this.title,
+      localId: clearLocalId ? null : (localId ?? this.localId),
       publicId: clearPublicId ? null : (publicId ?? this.publicId),
       isPublic: isPublic ?? this.isPublic,
       forkedFromId: forkedFromId ?? this.forkedFromId,
       forkedFromTitle: forkedFromTitle ?? this.forkedFromTitle,
       forkedFromAuthor: forkedFromAuthor ?? this.forkedFromAuthor,
       mergeSamePeriods: mergeSamePeriods ?? this.mergeSamePeriods,
+      userConfirmed: userConfirmed ?? this.userConfirmed,
     );
   }
 
@@ -525,12 +551,14 @@ class UserTimetable {
           .toList(),
       subjectMeta: parsedMeta,
       title: (json['title'] as String? ?? '').trim(),
+      localId: (json['localId'] as String?)?.trim(),
       publicId: (json['publicId'] as String?)?.trim(),
       isPublic: json['isPublic'] == true,
       forkedFromId: (json['forkedFromId'] as String?)?.trim(),
       forkedFromTitle: (json['forkedFromTitle'] as String?)?.trim(),
       forkedFromAuthor: (json['forkedFromAuthor'] as String?)?.trim(),
       mergeSamePeriods: json['mergeSamePeriods'] != false,
+      userConfirmed: json['userConfirmed'] == true,
     );
   }
 
@@ -541,6 +569,8 @@ class UserTimetable {
       if (subjectMeta.isNotEmpty)
         'subjectMeta': subjectMeta.map((k, v) => MapEntry(k, v.toJson())),
       if (title.trim().isNotEmpty) 'title': title.trim(),
+      if (localId != null && localId!.trim().isNotEmpty)
+        'localId': localId!.trim(),
       if (publicId != null && publicId!.trim().isNotEmpty)
         'publicId': publicId!.trim(),
       'isPublic': isPublic,
@@ -551,6 +581,7 @@ class UserTimetable {
       if (forkedFromAuthor != null && forkedFromAuthor!.trim().isNotEmpty)
         'forkedFromAuthor': forkedFromAuthor!.trim(),
       if (!mergeSamePeriods) 'mergeSamePeriods': false,
+      if (userConfirmed) 'userConfirmed': true,
     };
   }
 }
@@ -679,6 +710,54 @@ class PublicTimetable {
       'timetable': timetable.toJson(),
       'useCount': useCount,
       if (!includeServerTimestamp) 'updatedAt': updatedAt.millisecondsSinceEpoch,
+    };
+  }
+}
+
+/// A saved timetable in the user's personal switcher library.
+class SavedTimetableEntry {
+  final String id;
+  final String title;
+  final String source; // 'custom' | 'public' | 'ai' | 'portal' | 'previous'
+  final DateTime updatedAt;
+  final UserTimetable timetable;
+
+  const SavedTimetableEntry({
+    required this.id,
+    required this.title,
+    this.source = 'custom',
+    required this.updatedAt,
+    required this.timetable,
+  });
+
+  String get displayTitle {
+    final t = title.trim().isNotEmpty ? title.trim() : timetable.title.trim();
+    return t.isNotEmpty ? t : 'My Timetable';
+  }
+
+  factory SavedTimetableEntry.fromJson(Map<String, dynamic> json) {
+    final rawTt = json['timetable'];
+    final ttMap =
+        rawTt is Map ? Map<String, dynamic>.from(rawTt) : <String, dynamic>{};
+    final updatedMs = (json['updatedAt'] as num?)?.toInt();
+    return SavedTimetableEntry(
+      id: (json['id'] as String? ?? '').trim(),
+      title: (json['title'] as String? ?? '').trim(),
+      source: (json['source'] as String? ?? 'custom').trim(),
+      updatedAt: updatedMs != null
+          ? DateTime.fromMillisecondsSinceEpoch(updatedMs)
+          : DateTime.now(),
+      timetable: UserTimetable.fromJson(ttMap),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    return {
+      'id': id,
+      'title': title,
+      'source': source,
+      'updatedAt': updatedAt.millisecondsSinceEpoch,
+      'timetable': timetable.toJson(),
     };
   }
 }

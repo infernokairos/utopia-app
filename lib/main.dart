@@ -18,8 +18,10 @@ import 'package:supabase_flutter/supabase_flutter.dart' hide User;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'firebase_options.dart';
 
+import 'services/appearance_prefs.dart';
 import 'services/cache_service.dart';
 import 'services/chat_service.dart';
+import 'services/do_you_know_service.dart';
 import 'services/notification_service.dart';
 import 'services/platform_support.dart';
 import 'screens/app_shell.dart';
@@ -29,6 +31,7 @@ import 'screens/login_screen.dart';
 import 'screens/suspended_account_screen.dart';
 import 'services/focus_supabase_service.dart';
 import 'services/moderation_service.dart';
+import 'services/quick_auth_service.dart';
 import 'services/role_service.dart';
 
 import 'screens/academic_resource_detail_screen.dart';
@@ -1091,6 +1094,98 @@ const List<_ChromePaletteSpec> _chromePaletteSpecs = [
   ),
 ];
 
+const _antiqueBlackDark = AppTheme(
+  key: 'antique-black-dark',
+  accentId: 'antique',
+  label: 'Antique Black',
+  description: 'Pure black & white monochrome',
+  mermaidPrimary: '#FFFFFF',
+  mermaidBackground: '#1A1A1A',
+  mermaidLine: '#FFFFFF',
+  colorScheme: ColorScheme(
+    brightness: Brightness.dark,
+    primary: Color(0xFFFFFFFF),
+    onPrimary: Color(0xFF000000),
+    primaryContainer: Color(0xFF2B2B2B),
+    onPrimaryContainer: Color(0xFFFFFFFF),
+    secondary: Color(0xFFE0E0E0),
+    onSecondary: Color(0xFF000000),
+    secondaryContainer: Color(0xFF212121),
+    onSecondaryContainer: Color(0xFFF2F2F2),
+    tertiary: Color(0xFFC4C4C4),
+    onTertiary: Color(0xFF000000),
+    tertiaryContainer: Color(0xFF262626),
+    onTertiaryContainer: Color(0xFFEBEBEB),
+    error: Color(0xFFFFB4AB),
+    onError: Color(0xFF690005),
+    errorContainer: Color(0xFF93000A),
+    onErrorContainer: Color(0xFFFFDAD6),
+    surface: Color(0xFF000000),
+    onSurface: Color(0xFFFFFFFF),
+    onSurfaceVariant: Color(0xFFB8B8B8),
+    surfaceDim: Color(0xFF000000),
+    surfaceBright: Color(0xFF383838),
+    surfaceContainerLowest: Color(0xFF000000),
+    surfaceContainerLow: Color(0xFF0D0D0D),
+    surfaceContainer: Color(0xFF1A1A1A),
+    surfaceContainerHigh: Color(0xFF262626),
+    surfaceContainerHighest: Color(0xFF333333),
+    outline: Color(0xFF8E8E8E),
+    outlineVariant: Color(0xFF3A3A3A),
+    shadow: Colors.black,
+    scrim: Colors.black,
+    inverseSurface: Color(0xFFFFFFFF),
+    onInverseSurface: Color(0xFF000000),
+    inversePrimary: Color(0xFF000000),
+  ),
+);
+
+const _antiqueWhiteLight = AppTheme(
+  key: 'antique-white-light',
+  accentId: 'antique',
+  label: 'Antique White',
+  description: 'Pure white & black monochrome',
+  mermaidPrimary: '#000000',
+  mermaidBackground: '#EBEBEB',
+  mermaidLine: '#000000',
+  colorScheme: ColorScheme(
+    brightness: Brightness.light,
+    primary: Color(0xFF000000),
+    onPrimary: Color(0xFFFFFFFF),
+    primaryContainer: Color(0xFFDFDFDF),
+    onPrimaryContainer: Color(0xFF000000),
+    secondary: Color(0xFF2B2B2B),
+    onSecondary: Color(0xFFFFFFFF),
+    secondaryContainer: Color(0xFFE6E6E6),
+    onSecondaryContainer: Color(0xFF121212),
+    tertiary: Color(0xFF454545),
+    onTertiary: Color(0xFFFFFFFF),
+    tertiaryContainer: Color(0xFFE0E0E0),
+    onTertiaryContainer: Color(0xFF141414),
+    error: Color(0xFFBA1A1A),
+    onError: Color(0xFFFFFFFF),
+    errorContainer: Color(0xFFFFDAD6),
+    onErrorContainer: Color(0xFF410002),
+    surface: Color(0xFFFFFFFF),
+    onSurface: Color(0xFF000000),
+    onSurfaceVariant: Color(0xFF454545),
+    surfaceDim: Color(0xFFDCDCDC),
+    surfaceBright: Color(0xFFFFFFFF),
+    surfaceContainerLowest: Color(0xFFFFFFFF),
+    surfaceContainerLow: Color(0xFFF5F5F5),
+    surfaceContainer: Color(0xFFEBEBEB),
+    surfaceContainerHigh: Color(0xFFE0E0E0),
+    surfaceContainerHighest: Color(0xFFD4D4D4),
+    outline: Color(0xFF6E6E6E),
+    outlineVariant: Color(0xFFC2C2C2),
+    shadow: Colors.black,
+    scrim: Colors.black,
+    inverseSurface: Color(0xFF121212),
+    onInverseSurface: Color(0xFFFFFFFF),
+    inversePrimary: Color(0xFFFFFFFF),
+  ),
+);
+
 List<AppTheme> _buildAppThemes() {
   List<AppTheme> buildForBrightness(bool isDark) {
     final brightness = isDark ? Brightness.dark : Brightness.light;
@@ -1106,6 +1201,7 @@ List<AppTheme> _buildAppThemes() {
           brightness: brightness,
           variant: spec.variant,
         ),
+      isDark ? _antiqueBlackDark : _antiqueWhiteLight,
       isDark ? _interceptorDefaultDark : _interceptorDefaultLight,
     ];
   }
@@ -1125,12 +1221,15 @@ final ValueNotifier<int> appLoadingCounter = ValueNotifier<int>(0);
 
 void _applySystemUiForTheme(AppTheme theme) {
   final isDark = theme.isDark;
+  final navBg = (isDark && AppearancePrefs.amoledDarkNotifier.value)
+      ? const Color(0xFF000000)
+      : theme.bg;
   SystemChrome.setSystemUIOverlayStyle(
     SystemUiOverlayStyle(
       statusBarColor: Colors.transparent,
       statusBarIconBrightness: isDark ? Brightness.light : Brightness.dark,
       statusBarBrightness: isDark ? Brightness.dark : Brightness.light,
-      systemNavigationBarColor: theme.bg,
+      systemNavigationBarColor: navBg,
       systemNavigationBarIconBrightness: isDark ? Brightness.light : Brightness.dark,
       systemNavigationBarDividerColor: Colors.transparent,
       systemNavigationBarContrastEnforced: false,
@@ -1238,6 +1337,7 @@ Future<AppInitializationState> _initializeApp() async {
       options: DefaultFirebaseOptions.currentPlatform,
     );
     if (PlatformSupport.supportsNotifications) {
+      NotificationService.registerDelveCallbacks();
       FirebaseMessaging.onBackgroundMessage(firebaseMessagingBackgroundHandler);
       unawaited(NotificationService.initialize());
     }
@@ -1348,6 +1448,20 @@ void main() async {
         await HomeAttendancePrefs.load();
       } catch (e) {
         debugPrint('Failed to preload attendance card prefs: $e');
+      }
+    }(),
+    () async {
+      try {
+        await DoYouKnowService.instance.load();
+      } catch (e) {
+        debugPrint('Failed to preload do you know prefs: $e');
+      }
+    }(),
+    () async {
+      try {
+        await AppearancePrefs.load();
+      } catch (e) {
+        debugPrint('Failed to preload appearance prefs: $e');
       }
     }(),
   ]);
@@ -1648,15 +1762,31 @@ class UtopiaApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return ValueListenableBuilder<AppTheme>(
-      valueListenable: appThemeNotifier,
-      builder: (context, theme, _) {
-        final colorScheme = theme.colorScheme;
+    return ListenableBuilder(
+      listenable: Listenable.merge([
+        appThemeNotifier,
+        AppearancePrefs.revisionNotifier,
+      ]),
+      builder: (context, _) {
+        final theme = appThemeNotifier.value;
+        final amoled = AppearancePrefs.amoledDarkNotifier.value && theme.isDark;
+        final colorScheme = amoled
+            ? theme.colorScheme.copyWith(
+                surfaceContainerLowest: const Color(0xFF000000),
+                surfaceDim: const Color(0xFF000000),
+                surface: const Color(0xFF050507),
+                surfaceContainerLow: const Color(0xFF0B0B0F),
+                surfaceContainer: const Color(0xFF121218),
+                surfaceContainerHigh: const Color(0xFF1B1B22),
+                surfaceContainerHighest: const Color(0xFF25252E),
+              )
+            : theme.colorScheme;
         final m3Theme = M3ThemeFactory.createThemeData(
           colorScheme: colorScheme,
           text: theme.text,
           sub: theme.sub,
           border: theme.border,
+          fontStyle: AppearancePrefs.fontStyleNotifier.value,
         );
 
         return MaterialApp(
@@ -1686,6 +1816,7 @@ class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
   bool _wasLoggedOut = false;
   bool _showLoginHandoff = false;
   String? _syncedThemeUid;
+  String? _syncedAppearanceUid;
 
   @override
   void initState() {
@@ -1902,7 +2033,89 @@ class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
                           }
                         }
 
+                        final remoteAppearance =
+                            userSnapshot.data?.data()?['appearancePrefs'];
+                        if (remoteAppearance is Map &&
+                            _syncedAppearanceUid != currentUid) {
+                          _syncedAppearanceUid = currentUid;
+                          WidgetsBinding.instance.addPostFrameCallback((_) {
+                            unawaited(
+                              AppearancePrefs.syncFromFirestoreMap(
+                                remoteAppearance,
+                              ),
+                            );
+                          });
+                        }
+
                         final userData = userSnapshot.data?.data();
+                        if (QuickAuthService.isTempQuickAccountExpired(
+                          snapshot.data,
+                          userData,
+                        )) {
+                          WidgetsBinding.instance.addPostFrameCallback((_) {
+                            unawaited(
+                              QuickAuthService.instance
+                                  .cleanupExpiredSelfAndSignOut(),
+                            );
+                          });
+                          return Scaffold(
+                            backgroundColor: Theme.of(context)
+                                .colorScheme
+                                .surfaceContainerLowest,
+                            body: Center(
+                              child: Padding(
+                                padding: const EdgeInsets.all(32),
+                                child: ConstrainedBox(
+                                  constraints: const BoxConstraints(maxWidth: 360),
+                                  child: Column(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(
+                                        Icons.timer_off_outlined,
+                                        size: 44,
+                                        color: Theme.of(context).colorScheme.error,
+                                      ),
+                                      const SizedBox(height: 14),
+                                      Text(
+                                        'Temporary Quick Login expired',
+                                        textAlign: TextAlign.center,
+                                        style: GoogleFonts.inter(
+                                          fontSize: 18,
+                                          fontWeight: FontWeight.w700,
+                                          color: Theme.of(context)
+                                              .colorScheme
+                                              .onSurface,
+                                        ),
+                                      ),
+                                      const SizedBox(height: 8),
+                                      Text(
+                                        'This 24-hour Quick Login account has expired and is being permanently deleted.',
+                                        textAlign: TextAlign.center,
+                                        style: GoogleFonts.inter(
+                                          fontSize: 13.5,
+                                          color: Theme.of(context)
+                                              .colorScheme
+                                              .onSurfaceVariant,
+                                        ),
+                                      ),
+                                      const SizedBox(height: 20),
+                                      FilledButton(
+                                        onPressed: () {
+                                          unawaited(
+                                            QuickAuthService.instance
+                                                .cleanupExpiredSelfAndSignOut(),
+                                          );
+                                        },
+                                        child: const Text('Back to Sign In'),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
+                          );
+                        }
+
                         final moderationState = UserModerationState.fromMap(userData);
                         ModerationService.instance.updateCachedState(
                           snapshot.data!.uid,
@@ -1959,6 +2172,7 @@ class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
                   _wasLoggedOut = true;
                   _showLoginHandoff = false;
                   _syncedThemeUid = null;
+                  _syncedAppearanceUid = null;
                   if (FocusScreen.hideTitleForHandoff.value) {
                     FocusScreen.hideTitleForHandoff.value = false;
                   }

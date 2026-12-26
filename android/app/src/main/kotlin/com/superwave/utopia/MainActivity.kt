@@ -14,6 +14,7 @@ import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.provider.MediaStore
 import android.provider.Settings
+import android.view.WindowManager
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -76,6 +77,24 @@ class MainActivity : FlutterActivity() {
                     }
                 }
 
+                "getPageAspectRatios" -> {
+                    val path = call.argument<String>("path")
+                    if (path.isNullOrBlank()) {
+                        result.error("INVALID_PATH", "PDF path is required", null)
+                        return@setMethodCallHandler
+                    }
+                    pdfExecutor.execute {
+                        try {
+                            val ratios = readPdfPageAspectRatios(path)
+                            mainHandler.post { result.success(ratios) }
+                        } catch (e: Exception) {
+                            mainHandler.post {
+                                result.error("PDF_ERROR", e.message ?: "Failed to read PDF metadata", null)
+                            }
+                        }
+                    }
+                }
+
                 "renderPage" -> {
                     val path = call.argument<String>("path")
                     val pageIndex = call.argument<Int>("pageIndex") ?: 0
@@ -129,6 +148,43 @@ class MainActivity : FlutterActivity() {
                 else -> result.notImplemented()
             }
         }
+
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "utopia_app/display",
+        ).setMethodCallHandler { call, result ->
+            when (call.method) {
+                "getBrightness" -> {
+                    val lp = window.attributes
+                    if (lp.screenBrightness >= 0f) {
+                        result.success(lp.screenBrightness.toDouble().coerceIn(0.0, 1.0))
+                    } else {
+                        result.success(null)
+                    }
+                }
+
+                "setBrightness" -> {
+                    val value = call.argument<Double>("brightness")
+                    val lp = window.attributes
+                    lp.screenBrightness = if (value == null) {
+                        WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+                    } else {
+                        value.toFloat().coerceIn(0.01f, 1.0f)
+                    }
+                    window.attributes = lp
+                    result.success(null)
+                }
+
+                "resetBrightness" -> {
+                    val lp = window.attributes
+                    lp.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+                    window.attributes = lp
+                    result.success(null)
+                }
+
+                else -> result.notImplemented()
+            }
+        }
     }
 
     override fun onDestroy() {
@@ -146,6 +202,28 @@ class MainActivity : FlutterActivity() {
         pfd.use { descriptor ->
             PdfRenderer(descriptor).use { renderer ->
                 return renderer.pageCount
+            }
+        }
+    }
+
+    private fun readPdfPageAspectRatios(path: String): List<Double> {
+        val file = File(path)
+        if (!file.exists()) {
+            throw IllegalStateException("PDF file does not exist")
+        }
+        val pfd = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+        pfd.use { descriptor ->
+            PdfRenderer(descriptor).use { renderer ->
+                val count = renderer.pageCount
+                val ratios = ArrayList<Double>(count)
+                for (i in 0 until count) {
+                    renderer.openPage(i).use { page ->
+                        val w = page.width.coerceAtLeast(1).toDouble()
+                        val h = page.height.coerceAtLeast(1).toDouble()
+                        ratios.add((w / h).coerceIn(0.25, 4.0))
+                    }
+                }
+                return ratios
             }
         }
     }
@@ -184,7 +262,7 @@ class MainActivity : FlutterActivity() {
                             PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY,
                         )
                         val stream = ByteArrayOutputStream()
-                        bitmap.compress(Bitmap.CompressFormat.PNG, 92, stream)
+                        bitmap.compress(Bitmap.CompressFormat.JPEG, 90, stream)
                         return stream.toByteArray()
                     } finally {
                         bitmap.recycle()

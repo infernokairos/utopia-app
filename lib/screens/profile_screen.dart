@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_animate/flutter_animate.dart';
@@ -16,7 +17,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../main.dart';
 import '../services/app_update_service.dart';
-import '../services/attendance_cache_service.dart';
+import '../services/appearance_prefs.dart';
 import '../services/cache_service.dart';
 import '../services/email_service.dart';
 import '../services/file_upload_service.dart';
@@ -24,18 +25,16 @@ import '../services/people_interaction_service.dart';
 import '../services/platform_support.dart';
 import '../services/quick_auth_service.dart';
 import '../services/role_service.dart';
-import '../services/secure_storage_service.dart';
 import '../widgets/home_attendance_cards.dart';
 import '../widgets/instagram_badge.dart';
+import '../widgets/link_google_account_dialog.dart';
 import '../widgets/m3_expressive_shape_loader.dart';
 import '../widgets/superuser_badge.dart';
+import '../widgets/theme_style_sheet.dart';
 import '../widgets/wave_count_badge.dart';
-import '../models/project_model.dart';
-import '../services/project_service.dart';
-import 'create_project_screen.dart';
-import 'project_detail_screen.dart';
 import 'admin_controls_screen.dart';
 import 'app_shell.dart';
+import 'appearance_screen.dart';
 import 'become_moderator_screen.dart';
 import 'developer_panel_screen.dart';
 import 'university_selection_screen.dart';
@@ -45,6 +44,7 @@ import 'whatsapp_profile_crop_screen.dart';
 import '../theme/m3_expressive_theme.dart';
 import '../widgets/app_motion.dart';
 import '../widgets/desktop_shell_scope.dart';
+import '../widgets/do_you_know_box.dart';
 
 const List<String> kBTechBranches = [
   'Agri Engg',
@@ -99,12 +99,12 @@ class ProfileScreen extends StatefulWidget {
 
 class _ProfileScreenState extends State<ProfileScreen> {
   AppUserRole _userRole = AppUserRole.user;
-  bool _updatingTheme = false;
 
   @override
   void initState() {
     super.initState();
     unawaited(HomeAttendancePrefs.load());
+    unawaited(AppearancePrefs.load());
     PeopleInteractionService().syncMyWavesCount();
     unawaited(QuickAuthService.instance.ensureCredentialsForCurrentUser());
     RoleService().getCurrentRole().then((role) {
@@ -125,19 +125,33 @@ class _ProfileScreenState extends State<ProfileScreen> {
   Future<void> _signOut() async {
     RoleService().clearCache();
     QuickAuthService.instance.resetSessionCache();
-    await CacheService().deleteAppSetting('cached_university_id');
-    await CacheService().deleteAppSetting('cached_university_name');
+    try {
+      await CacheService().deleteAppSetting('cached_university_id');
+      await CacheService().deleteAppSetting('cached_university_name');
+    } catch (e) {
+      debugPrint('Sign-out cache cleanup failed: $e');
+    }
     AppShell.resetSession();
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.remove('app_open_count');
-    await prefs.remove('last_seen_popup_event_id');
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.remove('app_open_count');
+      await prefs.remove('last_seen_popup_event_id');
+    } catch (e) {
+      debugPrint('Sign-out prefs cleanup failed: $e');
+    }
     U.clearCachedUniversity();
-    if (PlatformSupport.supportsGoogleSignIn) {
-      await GoogleSignIn.instance.initialize(
-        serverClientId:
-            '402670858978-94eqn0qvvrtv59ijne3hn1g5flr4ahve.apps.googleusercontent.com',
-      );
-      await GoogleSignIn.instance.signOut();
+    // Web signs in via FirebaseAuth.signInWithPopup and never initializes GoogleSignIn.
+    // Calling GoogleSignIn.instance on web fails serverClientId assertions or hangs on _initialized.
+    if (!kIsWeb && PlatformSupport.supportsGoogleSignIn) {
+      try {
+        await GoogleSignIn.instance.initialize(
+          serverClientId:
+              '402670858978-94eqn0qvvrtv59ijne3hn1g5flr4ahve.apps.googleusercontent.com',
+        );
+        await GoogleSignIn.instance.signOut();
+      } catch (e) {
+        debugPrint('GoogleSignIn sign-out failed: $e');
+      }
     }
     await FirebaseAuth.instance.signOut();
     if (mounted) {
@@ -245,87 +259,11 @@ class _ProfileScreenState extends State<ProfileScreen> {
     );
   }
 
-  Future<void> _selectThemeStyle() async {
-    final user = FirebaseAuth.instance.currentUser;
-    if (user == null || _updatingTheme) return;
-
-    final initialThemeKey = U.currentThemeKey;
-    final selectedKey = await showModalBottomSheet<String>(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: Colors.transparent,
-      builder: (context) => _ThemeStyleSheet(currentKey: initialThemeKey),
-    );
-
-    final finalKey = selectedKey ?? U.currentThemeKey;
-    if (finalKey != initialThemeKey) {
-      setState(() => _updatingTheme = true);
-      U.applyTheme(finalKey);
-      await CacheService().saveAppSetting('theme_accent', finalKey);
-      try {
-        await FirebaseFirestore.instance.collection('users').doc(user.uid).set({
-          'themeAccent': finalKey,
-        }, SetOptions(merge: true));
-      } catch (e) {
-        debugPrint('Error saving theme: $e');
-      }
-
-      if (mounted) {
-        setState(() => _updatingTheme = false);
-      }
-    }
-  }
-
   Future<void> _toggleDarkMode(bool isDark) async {
     HapticFeedback.selectionClick();
     final nextKey = U.counterpartKey(U.currentThemeKey, isDark);
-    U.applyTheme(nextKey);
-    await CacheService().saveAppSetting('theme_accent', nextKey);
-    final user = FirebaseAuth.instance.currentUser;
-    if (user != null) {
-      try {
-        await FirebaseFirestore.instance.collection('users').doc(user.uid).set({
-          'themeAccent': nextKey,
-        }, SetOptions(merge: true));
-      } catch (e) {
-        debugPrint('Error saving dark mode: $e');
-      }
-    }
+    await persistSelectedThemeKey(nextKey);
     if (mounted) setState(() {});
-  }
-
-  Future<void> _openAttendanceCardStylePicker() async {
-    HomeAttendanceSnapshot? preview;
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      final savedTarget = prefs.getDouble('attendance_target');
-      final targetRatio =
-          (savedTarget == 0.65 || savedTarget == 0.75) ? savedTarget! : 0.75;
-      final credentials = await SecureStorageService.getCredentials();
-      final roll = credentials?['rollNumber'];
-      if (roll != null && roll.isNotEmpty) {
-        final cached = await AttendanceCacheService.load(roll);
-        if (cached != null) {
-          final pct = (cached.data['overallPercentage'] as num?)?.toDouble();
-          final attended = (cached.data['totalAttended'] as num?)?.toInt() ?? 0;
-          final total = (cached.data['totalClasses'] as num?)?.toInt() ?? 0;
-          if (pct != null && pct > 0) {
-            preview = HomeAttendanceSnapshot(
-              hasSelectedUniversity: true,
-              isConnected: true,
-              overallPercentage: pct,
-              totalAttended: attended,
-              totalClasses: total,
-              targetRatio: targetRatio,
-              lastFetched: cached.cachedAt,
-            );
-          }
-        }
-      }
-    } catch (_) {}
-
-    if (!mounted) return;
-    await showAttendanceCardStyleSheet(context, previewSnapshot: preview);
   }
 
   Future<void> _openEditProfile({
@@ -343,7 +281,6 @@ class _ProfileScreenState extends State<ProfileScreen> {
     final updated = await showModalBottomSheet<bool>(
       context: context,
       isScrollControlled: true,
-      useSafeArea: true,
       backgroundColor: Colors.transparent,
       builder: (context) => _EditProfileSheet(
         initialName: name,
@@ -361,6 +298,126 @@ class _ProfileScreenState extends State<ProfileScreen> {
     if (updated == true && mounted) {
       setState(() {});
     }
+  }
+
+  Future<void> _openSocialLinksSheet({
+    required String instagramId,
+    required String githubId,
+    required String discordId,
+    required String letterboxdId,
+    required String websiteUrl,
+  }) async {
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (_) => _SocialLinksSheet(
+        instagramId: instagramId,
+        githubId: githubId,
+        discordId: discordId,
+        letterboxdId: letterboxdId,
+        websiteUrl: websiteUrl,
+      ),
+    );
+  }
+
+  Future<void> _openQuickCredentialsSheet() async {
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (_) => _QuickCredentialsSheet(
+        onEdit: (creds) async {
+          final updated = await showModalBottomSheet<bool>(
+            context: context,
+            isScrollControlled: true,
+            backgroundColor: Colors.transparent,
+            builder: (_) => _EditQuickCredentialsSheet(
+              initialUsername: creds?.username ?? '',
+              initialPassword: creds?.password ?? '',
+            ),
+          );
+          if (updated == true && mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                content: Text(
+                  'Quick login credentials updated',
+                  style: GoogleFonts.inter(fontSize: 13),
+                ),
+                behavior: SnackBarBehavior.floating,
+                duration: const Duration(milliseconds: 1800),
+              ),
+            );
+          }
+        },
+      ),
+    );
+  }
+
+  Future<void> _openAppearanceStudio() async {
+    await Navigator.push(
+      context,
+      buildForwardRoute(const AppearanceScreen()),
+    );
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _openModerationSheet(AppUserRole effectiveRole) async {
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (sheetCtx) => _ModerationControlsSheet(
+        effectiveRole: effectiveRole,
+        onBecomeModerator: () async {
+          Navigator.pop(sheetCtx);
+          await Navigator.push(
+            context,
+            buildForwardRoute(const BecomeModeratorScreen()),
+          );
+          _refreshRole();
+        },
+        onAdminControls: () async {
+          Navigator.pop(sheetCtx);
+          await Navigator.push(
+            context,
+            buildForwardRoute(const AdminControlsScreen()),
+          );
+          _refreshRole();
+        },
+        onSuperControls: () async {
+          Navigator.pop(sheetCtx);
+          await Navigator.push(
+            context,
+            buildForwardRoute(const DeveloperPanelScreen()),
+          );
+          _refreshRole();
+        },
+      ),
+    );
+  }
+
+  Future<void> _openAboutSupportSheet() async {
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (sheetCtx) => _AboutSupportSheet(
+        onAboutUtopia: () {
+          Navigator.pop(sheetCtx);
+          Navigator.push(
+            context,
+            MaterialPageRoute(
+              builder: (_) => const UtopiaSectionScreen(),
+            ),
+          );
+        },
+        onFeedbackSupport: () {
+          Navigator.pop(sheetCtx);
+          _openRaiseIssue();
+        },
+      ),
+    );
   }
 
   void _openRaiseIssue() {
@@ -389,6 +446,9 @@ class _ProfileScreenState extends State<ProfileScreen> {
           stream: userDocStream,
           builder: (context, snapshot) {
             final userData = snapshot.data?.data() ?? {};
+            final effectiveRole = snapshot.hasData
+                ? RoleService.parseRoleFromUserData(userData)
+                : _userRole;
             final displayName = UtopiaApp.sanitizeDisplayName(
               (userData['displayName'] as String?) ?? user?.displayName,
             );
@@ -411,11 +471,33 @@ class _ProfileScreenState extends State<ProfileScreen> {
             final email = user?.email ?? '';
             final isDesktop = isDesktopLayout(context);
 
-            final hasSocialLinks = instagramId.isNotEmpty ||
-                githubId.isNotEmpty ||
-                discordId.isNotEmpty ||
-                letterboxdId.isNotEmpty ||
-                websiteUrl.isNotEmpty;
+            final socialLinkCount = [
+              instagramId,
+              githubId,
+              discordId,
+              letterboxdId,
+              websiteUrl,
+            ].where((v) => v.isNotEmpty).length;
+            final hasSocialLinks = socialLinkCount > 0;
+            final joinedDate = user?.metadata.creationTime;
+            final hasChips = branch.isNotEmpty ||
+                wavesCount > 0 ||
+                (rollNumber.isNotEmpty && showRollNumber) ||
+                joinedDate != null;
+            final universityLabel = () {
+              final userUniName =
+                  (userData['universityName'] ?? userData['university'] ?? '')
+                      .toString()
+                      .trim();
+              final userUniId =
+                  (userData['selectedUniversityId'] ?? '').toString().trim();
+              if (userUniName.isNotEmpty) return userUniName;
+              if (U.cachedUniversityName.isNotEmpty) {
+                return U.cachedUniversityName;
+              }
+              if (userUniId.isNotEmpty) return userUniId;
+              return 'Not selected';
+            }();
 
             final headerRow = Padding(
               padding: const EdgeInsets.symmetric(horizontal: 4),
@@ -451,7 +533,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     Text.rich(
                       TextSpan(
                         text: 'profile',
-                        style: GoogleFonts.inter(
+                        style: AppearancePrefs.displayStyle(
                           fontSize: 32,
                           fontWeight: FontWeight.w700,
                           letterSpacing: -1.2,
@@ -508,7 +590,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
             );
 
             final identityCard = Container(
-              padding: const EdgeInsets.all(20),
+              padding: const EdgeInsets.all(16),
               decoration: BoxDecoration(
                 color: cs.surfaceContainer,
                 borderRadius: BorderRadius.circular(20),
@@ -519,7 +601,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                   Row(
                     children: [
                       CircleAvatar(
-                        radius: 30,
+                        radius: 26,
                         backgroundColor: cs.primaryContainer,
                         backgroundImage:
                             displayPhotoUrl != null && displayPhotoUrl.isNotEmpty
@@ -531,13 +613,13 @@ class _ProfileScreenState extends State<ProfileScreen> {
                                     .toUpperCase(),
                                 style: GoogleFonts.inter(
                                   color: cs.onPrimaryContainer,
-                                  fontSize: 22,
+                                  fontSize: 20,
                                   fontWeight: FontWeight.w700,
                                 ),
                               )
                             : null,
                       ),
-                      const SizedBox(width: 16),
+                      const SizedBox(width: 14),
                       Expanded(
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
@@ -549,7 +631,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                                     displayName,
                                     style: GoogleFonts.inter(
                                       color: cs.onSurface,
-                                      fontSize: 19,
+                                      fontSize: 18,
                                       fontWeight: FontWeight.w700,
                                       letterSpacing: -0.4,
                                     ),
@@ -557,9 +639,9 @@ class _ProfileScreenState extends State<ProfileScreen> {
                                     overflow: TextOverflow.ellipsis,
                                   ),
                                 ),
-                                if (_userRole != AppUserRole.user) ...[
+                                if (effectiveRole != AppUserRole.user) ...[
                                   const SizedBox(width: 6),
-                                  RoleBadge(role: _userRole, size: 16),
+                                  RoleBadge(role: effectiveRole, size: 15),
                                 ],
                               ],
                             ),
@@ -583,7 +665,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                                   email,
                                   style: GoogleFonts.inter(
                                     color: cs.onSurfaceVariant,
-                                    fontSize: 12.5,
+                                    fontSize: 12,
                                   ),
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
@@ -593,29 +675,69 @@ class _ProfileScreenState extends State<ProfileScreen> {
                           ],
                         ),
                       ),
+                      const SizedBox(width: 8),
+                      FilledButton.tonalIcon(
+                        onPressed: () => _openEditProfile(
+                          name: displayName,
+                          bio: bio,
+                          instagram: instagramId,
+                          github: githubId,
+                          discord: discordId,
+                          letterboxd: letterboxdId,
+                          website: websiteUrl,
+                          branch: branch,
+                          rollNumber: rollNumber,
+                          photoUrl: displayPhotoUrl,
+                        ),
+                        icon: Icon(
+                          Icons.edit_outlined,
+                          size: 15,
+                          color: cs.onSurface,
+                        ),
+                        label: Text(
+                          'Edit',
+                          style: GoogleFonts.inter(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w600,
+                            color: cs.onSurface,
+                          ),
+                        ),
+                        style: FilledButton.styleFrom(
+                          backgroundColor: cs.surfaceContainerHigh,
+                          foregroundColor: cs.onSurface,
+                          elevation: 0,
+                          visualDensity: VisualDensity.compact,
+                          minimumSize: const Size(0, 34),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 8,
+                          ),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                        ),
+                      ),
                     ],
                   ),
                   if (bio.isNotEmpty) ...[
-                    const SizedBox(height: 14),
+                    const SizedBox(height: 11),
                     Text(
                       bio,
                       style: GoogleFonts.inter(
                         color: cs.onSurfaceVariant,
-                        fontSize: 13.5,
-                        height: 1.45,
+                        fontSize: 13,
+                        height: 1.4,
                       ),
-                      maxLines: 3,
+                      maxLines: 2,
                       overflow: TextOverflow.ellipsis,
                     ),
                   ],
-                  if (branch.isNotEmpty ||
-                      wavesCount > 0 ||
-                      (rollNumber.isNotEmpty && showRollNumber)) ...[
-                    const SizedBox(height: 14),
+                  if (hasChips) ...[
+                    const SizedBox(height: 11),
                     Wrap(
                       crossAxisAlignment: WrapCrossAlignment.center,
-                      spacing: 8,
-                      runSpacing: 8,
+                      spacing: 6,
+                      runSpacing: 6,
                       children: [
                         if (branch.isNotEmpty)
                           _FlatChip(
@@ -630,240 +752,130 @@ class _ProfileScreenState extends State<ProfileScreen> {
                             color: cs.onSurfaceVariant,
                           ),
                         WaveCountBadge(count: wavesCount),
+                        if (joinedDate != null)
+                          _JoinedDateChip(joinedDate: joinedDate),
                       ],
                     ),
                   ],
-                  const SizedBox(height: 12),
-                  // ── Joined date ──
-                  if (user?.metadata.creationTime != null)
-                    _JoinedDateRow(joinedDate: user!.metadata.creationTime!),
-                  const SizedBox(height: 12),
-                  SizedBox(
-                    width: double.infinity,
-                    child: FilledButton.tonalIcon(
-                      onPressed: () => _openEditProfile(
-                        name: displayName,
-                        bio: bio,
-                        instagram: instagramId,
-                        github: githubId,
-                        discord: discordId,
-                        letterboxd: letterboxdId,
-                        website: websiteUrl,
-                        branch: branch,
-                        rollNumber: rollNumber,
-                        photoUrl: displayPhotoUrl,
-                      ),
-                      icon: Icon(Icons.edit_outlined, size: 16, color: cs.onSurface),
-                      label: Text(
-                        'Edit profile',
-                        style: GoogleFonts.inter(
-                          fontSize: 13.5,
-                          fontWeight: FontWeight.w600,
-                          color: cs.onSurface,
-                        ),
-                      ),
-                      style: FilledButton.styleFrom(
-                        backgroundColor: cs.surfaceContainerHigh,
-                        foregroundColor: cs.onSurface,
-                        elevation: 0,
-                        padding: const EdgeInsets.symmetric(vertical: 11),
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(12),
-                        ),
-                      ),
-                    ),
-                  ),
                   if (hasSocialLinks) ...[
-                    const SizedBox(height: 16),
-                    Divider(
-                      height: 1,
-                      thickness: 1,
-                      color: cs.outlineVariant.withValues(alpha: 0.22),
-                    ),
                     const SizedBox(height: 12),
-                    _SocialLinksDropdown(
-                      instagramId: instagramId,
-                      githubId: githubId,
-                      discordId: discordId,
-                      letterboxdId: letterboxdId,
-                      websiteUrl: websiteUrl,
+                    Row(
+                      children: [
+                        Expanded(
+                          child: _CardActionPill(
+                            icon: Icons.link_rounded,
+                            label: 'Links',
+                            count: socialLinkCount,
+                            onTap: () => _openSocialLinksSheet(
+                              instagramId: instagramId,
+                              githubId: githubId,
+                              discordId: discordId,
+                              letterboxdId: letterboxdId,
+                              websiteUrl: websiteUrl,
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
-                  ],
-                  if (user != null) ...[
-                    const SizedBox(height: 16),
-                    Divider(
-                      height: 1,
-                      thickness: 1,
-                      color: cs.outlineVariant.withValues(alpha: 0.22),
-                    ),
-                    const SizedBox(height: 12),
-                    _UserProjectsProfileSection(userId: user.uid),
                   ],
                 ],
               ),
             );
 
-            final settingsColumnItems = <Widget>[
-              // ── Section 0: Quick Browser Login Credentials ──
-              const _ProfileSectionHeader('Quick Login'),
-              _QuickCredentialsCard(
-                onEdit: (creds) async {
-                  final updated = await showModalBottomSheet<bool>(
-                    context: context,
-                    isScrollControlled: true,
-                    useSafeArea: true,
-                    backgroundColor: Colors.transparent,
-                    builder: (_) => _EditQuickCredentialsSheet(
-                      initialUsername: creds?.username ?? '',
-                      initialPassword: creds?.password ?? '',
-                    ),
-                  );
-                  if (updated == true && context.mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(
-                        content: Text(
-                          'Quick login credentials updated',
-                          style: GoogleFonts.inter(fontSize: 13),
-                        ),
-                        behavior: SnackBarBehavior.floating,
-                        duration: const Duration(milliseconds: 1800),
-                      ),
-                    );
-                  }
-                },
-              ),
-              const SizedBox(height: 24),
+            final isQuickOnly = QuickAuthService.isQuickOnlyAccount(user, userData);
+            final isTempQuick = QuickAuthService.isTempQuickAccount(user, userData);
+            final quickExpiresAt = QuickAuthService.quickExpiresAt(userData);
+            final quickRemaining = quickExpiresAt != null
+                ? QuickAuthService.formatRemainingTime(quickExpiresAt)
+                : null;
 
-              // ── Section 1: Appearance (exact Interceptor Chrome M3 Settings layout) ──
-              const _ProfileSectionHeader('Appearance'),
+            final settingsColumnItems = <Widget>[
+              // ── Section 1: Account & Campus ──
+              const _ProfileSectionHeader('Account'),
               _ProfileSettingsGroup(
                 children: [
-                  _ProfileSettingsTile(
-                    leading: Icon(
-                      Icons.dark_mode_outlined,
-                      size: 22,
-                      color: cs.onSurfaceVariant,
-                    ),
-                    title: 'Dark theme',
-                    subtitle: theme.isDark ? 'On' : 'Off',
-                    trailing: Switch.adaptive(
-                      value: theme.isDark,
-                      activeTrackColor: cs.primary,
-                      onChanged: _toggleDarkMode,
-                    ),
-                    onTap: () => _toggleDarkMode(!theme.isDark),
-                  ),
-                  _ProfileSettingsTile(
-                    leading: Icon(
-                      Icons.palette_outlined,
-                      size: 22,
-                      color: cs.onSurfaceVariant,
-                    ),
-                    title: 'Theme accent',
-                    subtitle: _updatingTheme
-                        ? 'Updating...'
-                        : U.themeForKey(U.currentThemeKey).label,
-                    trailing: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Container(
-                          width: 14,
-                          height: 14,
-                          decoration: BoxDecoration(
-                            color: cs.primary,
-                            shape: BoxShape.circle,
+                  if (isQuickOnly)
+                    _ProfileSettingsTile(
+                      leading: Icon(
+                        isTempQuick ? Icons.timer_outlined : Icons.link_rounded,
+                        size: 21,
+                        color: isTempQuick ? cs.error : cs.primary,
+                      ),
+                      title: isTempQuick
+                          ? 'Link Google account (Temp 24h)'
+                          : 'Link Google account',
+                      subtitle: isTempQuick
+                          ? (quickRemaining != null && quickRemaining != 'Expired'
+                              ? 'Deletes in $quickRemaining · Tap to keep permanently'
+                              : 'Tap to link Google & keep your account')
+                          : 'Transfer data to Google & remove old Quick Login',
+                      trailing: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 5,
+                        ),
+                        decoration: BoxDecoration(
+                          color: isTempQuick
+                              ? cs.errorContainer
+                              : cs.primaryContainer,
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                        child: Text(
+                          'Link',
+                          style: GoogleFonts.inter(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                            color: isTempQuick
+                                ? cs.onErrorContainer
+                                : cs.onPrimaryContainer,
                           ),
                         ),
-                        const SizedBox(width: 8),
-                        Icon(
-                          Icons.chevron_right_rounded,
-                          size: 20,
-                          color: cs.onSurfaceVariant.withValues(alpha: 0.6),
-                        ),
-                      ],
+                      ),
+                      onTap: () async {
+                        final linked = await runLinkOrTransferGoogleFlow(context);
+                        if (linked && mounted) {
+                          setState(() {});
+                        }
+                      },
                     ),
-                    onTap: _selectThemeStyle,
-                  ),
-                  ValueListenableBuilder<HomeAttendanceVariant>(
-                    valueListenable: HomeAttendancePrefs.variantNotifier,
-                    builder: (context, selectedVariant, _) {
-                      final idx =
-                          HomeAttendanceVariant.values.indexOf(selectedVariant) +
-                          1;
+                  StreamBuilder<QuickCredentials?>(
+                    stream: QuickAuthService.instance.streamCurrentCredentials(),
+                    builder: (context, credSnap) {
+                      final username = credSnap.data?.username ?? '';
                       return _ProfileSettingsTile(
                         leading: Icon(
-                          Icons.style_outlined,
-                          size: 22,
+                          Icons.key_outlined,
+                          size: 21,
                           color: cs.onSurfaceVariant,
                         ),
-                        title: 'Attendance card style',
-                        subtitle: '$idx · ${selectedVariant.shortLabel}',
-                        trailing: Icon(
-                          Icons.chevron_right_rounded,
-                          size: 20,
-                          color: cs.onSurfaceVariant.withValues(alpha: 0.6),
+                        title: 'Browser quick login',
+                        subtitle: username.isNotEmpty
+                            ? '@$username · utopia.infernokairos.in'
+                            : 'Assigning username & password...',
+                        trailing: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            if (username.isNotEmpty)
+                              _InlineCopyIconButton(value: username),
+                            Icon(
+                              Icons.chevron_right_rounded,
+                              size: 20,
+                              color: cs.onSurfaceVariant.withValues(alpha: 0.6),
+                            ),
+                          ],
                         ),
-                        onTap: _openAttendanceCardStylePicker,
+                        onTap: _openQuickCredentialsSheet,
                       );
                     },
                   ),
-                  ValueListenableBuilder<bool>(
-                    valueListenable:
-                        HomeAttendancePrefs.colorByPercentageNotifier,
-                    builder: (context, colorByPct, _) {
-                      return _ProfileSettingsTile(
-                        leading: Icon(
-                          Icons.water_drop_outlined,
-                          size: 22,
-                          color: cs.onSurfaceVariant,
-                        ),
-                        title: 'Color by attendance %',
-                        subtitle: colorByPct
-                            ? 'Red, orange, yellow & green'
-                            : 'Follow app theme',
-                        trailing: Switch.adaptive(
-                          value: colorByPct,
-                          activeTrackColor: cs.primary,
-                          onChanged: HomeAttendancePrefs.setColorByPercentage,
-                        ),
-                        onTap: () => HomeAttendancePrefs.setColorByPercentage(
-                          !colorByPct,
-                        ),
-                      );
-                    },
-                  ),
-                ],
-              ),
-              const SizedBox(height: 24),
-
-              // ── Section 2: General ──
-              const _ProfileSectionHeader('General'),
-              _ProfileSettingsGroup(
-                children: [
                   _ProfileSettingsTile(
                     leading: Icon(
                       Icons.school_outlined,
-                      size: 22,
+                      size: 21,
                       color: cs.onSurfaceVariant,
                     ),
-                    title: 'University Campus',
-                    subtitle: () {
-                      final userUniName = (userData['universityName'] ??
-                              userData['university'] ??
-                              '')
-                          .toString()
-                          .trim();
-                      final userUniId =
-                          (userData['selectedUniversityId'] ?? '')
-                              .toString()
-                              .trim();
-                      if (userUniName.isNotEmpty) return userUniName;
-                      if (U.cachedUniversityName.isNotEmpty) {
-                        return U.cachedUniversityName;
-                      }
-                      if (userUniId.isNotEmpty) return userUniId;
-                      return 'Not selected';
-                    }(),
+                    title: 'University campus',
+                    subtitle: universityLabel,
                     trailing: Icon(
                       Icons.chevron_right_rounded,
                       size: 20,
@@ -879,76 +891,107 @@ class _ProfileScreenState extends State<ProfileScreen> {
                       if (mounted) setState(() {});
                     },
                   ),
+                ],
+              ),
+              const SizedBox(height: 16),
+
+              // ── Section 2: Preferences & App ──
+              const _ProfileSectionHeader('Preferences & App'),
+              _ProfileSettingsGroup(
+                children: [
                   _ProfileSettingsTile(
                     leading: Icon(
-                      Icons.verified_user_outlined,
-                      size: 22,
+                      Icons.dark_mode_outlined,
+                      size: 21,
                       color: cs.onSurfaceVariant,
                     ),
-                    title: 'Become moderator',
-                    subtitle: 'Verify student status to upload Academics files',
-                    trailing: Icon(
-                      Icons.chevron_right_rounded,
-                      size: 20,
-                      color: cs.onSurfaceVariant.withValues(alpha: 0.6),
+                    title: 'Dark theme',
+                    subtitle: theme.isDark ? 'On' : 'Off',
+                    trailing: Switch.adaptive(
+                      value: theme.isDark,
+                      activeTrackColor: cs.primary,
+                      onChanged: _toggleDarkMode,
                     ),
-                    onTap: () async {
-                      await Navigator.push(
-                        context,
-                        buildForwardRoute(const BecomeModeratorScreen()),
+                    onTap: () => _toggleDarkMode(!theme.isDark),
+                  ),
+                  ListenableBuilder(
+                    listenable: Listenable.merge([
+                      HomeAttendancePrefs.variantNotifier,
+                      AppearancePrefs.revisionNotifier,
+                    ]),
+                    builder: (context, _) {
+                      return _ProfileSettingsTile(
+                        leading: Icon(
+                          Icons.palette_outlined,
+                          size: 21,
+                          color: cs.onSurfaceVariant,
+                        ),
+                        title: 'Appearance',
+                        subtitle: 'Make Utopia your own',
+                        trailing: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Container(
+                              width: 13,
+                              height: 13,
+                              decoration: BoxDecoration(
+                                color: cs.primary,
+                                shape: BoxShape.circle,
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Icon(
+                              Icons.chevron_right_rounded,
+                              size: 20,
+                              color: cs.onSurfaceVariant.withValues(alpha: 0.6),
+                            ),
+                          ],
+                        ),
+                        onTap: _openAppearanceStudio,
                       );
-                      _refreshRole();
                     },
                   ),
-                  if (_userRole == AppUserRole.superuser)
+                  if (effectiveRole == AppUserRole.user)
                     _ProfileSettingsTile(
                       leading: Icon(
-                        Icons.admin_panel_settings_outlined,
-                        size: 22,
-                        color: cs.primary,
-                      ),
-                      title: 'Super controls',
-                      subtitle: 'Analytics, moderation & release config',
-                      trailing: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          const RoleBadge(
-                            role: AppUserRole.superuser,
-                            size: 15,
-                          ),
-                          const SizedBox(width: 8),
-                          Icon(
-                            Icons.chevron_right_rounded,
-                            size: 20,
-                            color: cs.onSurfaceVariant.withValues(alpha: 0.6),
-                          ),
-                        ],
-                      ),
-                      onTap: () async {
-                        await Navigator.push(
-                          context,
-                          buildForwardRoute(const DeveloperPanelScreen()),
-                        );
-                        _refreshRole();
-                      },
-                    ),
-                  if (_userRole == AppUserRole.superuser ||
-                      _userRole == AppUserRole.admin)
-                    _ProfileSettingsTile(
-                      leading: Icon(
-                        Icons.shield_outlined,
-                        size: 22,
+                        Icons.verified_user_outlined,
+                        size: 21,
                         color: cs.onSurfaceVariant,
                       ),
-                      title: 'Admin controls',
-                      subtitle: 'Verification, access & community moderation',
+                      title: 'Become moderator',
+                      subtitle: 'Verify student status for Academics',
+                      trailing: Icon(
+                        Icons.chevron_right_rounded,
+                        size: 20,
+                        color: cs.onSurfaceVariant.withValues(alpha: 0.6),
+                      ),
+                      onTap: () async {
+                        await Navigator.push(
+                          context,
+                          buildForwardRoute(const BecomeModeratorScreen()),
+                        );
+                        _refreshRole();
+                      },
+                    )
+                  else
+                    _ProfileSettingsTile(
+                      leading: Icon(
+                        effectiveRole == AppUserRole.superuser
+                            ? Icons.admin_panel_settings_outlined
+                            : Icons.shield_outlined,
+                        size: 21,
+                        color: effectiveRole == AppUserRole.superuser
+                            ? cs.primary
+                            : cs.onSurfaceVariant,
+                      ),
+                      title: 'Moderation & controls',
+                      subtitle: effectiveRole == AppUserRole.superuser
+                          ? 'Moderator, admin & super controls'
+                          : 'Moderator & admin controls',
                       trailing: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          const RoleBadge(
-                            role: AppUserRole.admin,
-                            size: 15,
-                          ),
+                          RoleBadge(role: effectiveRole, size: 15),
                           const SizedBox(width: 8),
                           Icon(
                             Icons.chevron_right_rounded,
@@ -957,52 +1000,64 @@ class _ProfileScreenState extends State<ProfileScreen> {
                           ),
                         ],
                       ),
-                      onTap: () async {
-                        await Navigator.push(
-                          context,
-                          buildForwardRoute(const AdminControlsScreen()),
-                        );
-                        _refreshRole();
-                      },
+                      onTap: () => _openModerationSheet(effectiveRole),
                     ),
                   _ProfileSettingsTile(
                     leading: Icon(
                       Icons.info_outline_rounded,
-                      size: 22,
+                      size: 21,
                       color: cs.onSurfaceVariant,
                     ),
-                    title: 'About UTOPIA',
-                    subtitle: 'Info & releases',
+                    title: 'About & support',
+                    subtitle: 'App info, releases & feedback',
                     trailing: Icon(
                       Icons.chevron_right_rounded,
                       size: 20,
                       color: cs.onSurfaceVariant.withValues(alpha: 0.6),
                     ),
-                    onTap: () => Navigator.push(
-                      context,
-                      MaterialPageRoute(
-                        builder: (_) => const UtopiaSectionScreen(),
-                      ),
-                    ),
-                  ),
-                  _ProfileSettingsTile(
-                    leading: Icon(
-                      Icons.chat_bubble_outline_rounded,
-                      size: 22,
-                      color: cs.onSurfaceVariant,
-                    ),
-                    title: 'Feedback & Support',
-                    subtitle: 'Bugs & features',
-                    trailing: Icon(
-                      Icons.chevron_right_rounded,
-                      size: 20,
-                      color: cs.onSurfaceVariant.withValues(alpha: 0.6),
-                    ),
-                    onTap: _openRaiseIssue,
+                    onTap: _openAboutSupportSheet,
                   ),
                 ],
               ),
-              const SizedBox(height: 28),
+              const SizedBox(height: 16),
+
+              DoYouKnowBox(
+                sectionId: 'profile',
+                tips: [
+                  DoYouKnowTip(
+                    title: 'Make Utopia your own',
+                    description:
+                        'Customize colors, fonts, cards & shortcuts.',
+                    actionLabel: 'Customize',
+                    onAction: _openAppearanceStudio,
+                  ),
+                  const DoYouKnowTip(
+                    title: 'Fast lab PC sign-in',
+                    description:
+                        'Use your quick login at utopia.infernokairos.in.',
+                  ),
+                  if (user != null)
+                    DoYouKnowTip(
+                      title: 'See your public view',
+                      description:
+                          'Tap the top-right arrow to preview your profile.',
+                      actionLabel: 'Preview',
+                      onAction: () {
+                        Navigator.of(context).push(
+                          buildForwardRoute(
+                            UserProfileScreen(
+                              uid: user.uid,
+                              displayName: displayName,
+                              email: email,
+                              photoUrl: displayPhotoUrl,
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                ],
+              ),
+              const SizedBox(height: 18),
 
               // ── Sign Out ──
               Center(
@@ -1010,13 +1065,13 @@ class _ProfileScreenState extends State<ProfileScreen> {
                   onPressed: _showSignOutDialog,
                   icon: Icon(
                     Icons.logout_rounded,
-                    size: 18,
+                    size: 17,
                     color: cs.error,
                   ),
                   label: Text(
                     'Sign out',
                     style: GoogleFonts.inter(
-                      fontSize: 14,
+                      fontSize: 13.5,
                       fontWeight: FontWeight.w600,
                       letterSpacing: -0.2,
                       color: cs.error,
@@ -1026,10 +1081,10 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     backgroundColor: cs.error.withValues(alpha: 0.1),
                     foregroundColor: cs.error,
                     elevation: 0,
-                    minimumSize: const Size(0, 44),
+                    minimumSize: const Size(0, 42),
                     padding: const EdgeInsets.symmetric(
-                      horizontal: 22,
-                      vertical: 11,
+                      horizontal: 20,
+                      vertical: 10,
                     ),
                     shape: RoundedRectangleBorder(
                       borderRadius: M3Shapes.fullRadius,
@@ -1037,7 +1092,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                   ),
                 ),
               ),
-              const SizedBox(height: 24),
+              const SizedBox(height: 14),
 
               Center(
                 child: Text(
@@ -1064,7 +1119,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
                           headerRow,
-                          const SizedBox(height: 24),
+                          const SizedBox(height: 22),
                           Row(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
@@ -1089,12 +1144,12 @@ class _ProfileScreenState extends State<ProfileScreen> {
 
             return ListView(
               physics: const BouncingScrollPhysics(),
-              padding: const EdgeInsets.fromLTRB(20, 24, 20, 36),
+              padding: const EdgeInsets.fromLTRB(20, 16, 20, 28),
               children: [
                 headerRow,
-                const SizedBox(height: 22),
+                const SizedBox(height: 16),
                 identityCard,
-                const SizedBox(height: 24),
+                const SizedBox(height: 18),
                 ...settingsColumnItems,
               ]
                   .animate(interval: 30.ms)
@@ -1107,8 +1162,261 @@ class _ProfileScreenState extends State<ProfileScreen> {
   }
 }
 
-class _SocialLinksDropdown extends StatefulWidget {
-  const _SocialLinksDropdown({
+class _CardActionPill extends StatelessWidget {
+  const _CardActionPill({
+    required this.icon,
+    required this.label,
+    required this.onTap,
+    this.count,
+  });
+
+  final IconData icon;
+  final String label;
+  final int? count;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    return Material(
+      color: cs.surfaceContainerHigh,
+      borderRadius: BorderRadius.circular(12),
+      child: InkWell(
+        onTap: () {
+          HapticFeedback.selectionClick();
+          onTap();
+        },
+        borderRadius: BorderRadius.circular(12),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(icon, size: 16, color: cs.primary),
+              const SizedBox(width: 7),
+              Flexible(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: GoogleFonts.inter(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                    color: cs.onSurface,
+                  ),
+                ),
+              ),
+              if (count != null) ...[
+                const SizedBox(width: 6),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 6,
+                    vertical: 1,
+                  ),
+                  decoration: BoxDecoration(
+                    color: cs.surfaceContainerLowest,
+                    borderRadius: M3Shapes.fullRadius,
+                  ),
+                  child: Text(
+                    '$count',
+                    style: GoogleFonts.inter(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w600,
+                      color: cs.onSurfaceVariant,
+                    ),
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _JoinedDateChip extends StatelessWidget {
+  const _JoinedDateChip({required this.joinedDate});
+  final DateTime joinedDate;
+
+  String _format(DateTime dt) {
+    const months = [
+      'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+      'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+    ];
+    return 'Joined ${months[dt.month - 1]} ${dt.year}';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+      decoration: BoxDecoration(
+        color: cs.surfaceContainerHigh.withValues(alpha: 0.7),
+        borderRadius: M3Shapes.fullRadius,
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(
+            Icons.calendar_today_outlined,
+            size: 12,
+            color: cs.onSurfaceVariant.withValues(alpha: 0.8),
+          ),
+          const SizedBox(width: 5),
+          Text(
+            _format(joinedDate),
+            style: GoogleFonts.inter(
+              color: cs.onSurfaceVariant,
+              fontSize: 11.5,
+              fontWeight: FontWeight.w500,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _InlineCopyIconButton extends StatefulWidget {
+  const _InlineCopyIconButton({required this.value});
+  final String value;
+
+  @override
+  State<_InlineCopyIconButton> createState() => _InlineCopyIconButtonState();
+}
+
+class _InlineCopyIconButtonState extends State<_InlineCopyIconButton> {
+  bool _copied = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    return IconButton(
+      onPressed: () {
+        HapticFeedback.selectionClick();
+        Clipboard.setData(ClipboardData(text: widget.value));
+        setState(() => _copied = true);
+        Future.delayed(const Duration(milliseconds: 1400), () {
+          if (mounted) setState(() => _copied = false);
+        });
+      },
+      tooltip: 'Copy username',
+      visualDensity: VisualDensity.compact,
+      constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+      padding: EdgeInsets.zero,
+      icon: Icon(
+        _copied ? Icons.check_rounded : Icons.copy_rounded,
+        size: 16,
+        color: _copied ? cs.primary : cs.onSurfaceVariant,
+      ),
+    );
+  }
+}
+
+class _ProfileSheetShell extends StatelessWidget {
+  const _ProfileSheetShell({
+    required this.title,
+    required this.child,
+    this.subtitle,
+    this.action,
+  });
+
+  final String title;
+  final String? subtitle;
+  final Widget? action;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    return SafeArea(
+      bottom: false,
+      child: Align(
+        alignment: Alignment.bottomCenter,
+        heightFactor: 1.0,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 480),
+        child: Container(
+          decoration: BoxDecoration(
+            color: cs.surfaceContainerHigh,
+            borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+          ),
+          padding: const EdgeInsets.fromLTRB(20, 12, 20, 24),
+          child: SafeArea(
+            top: false,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Center(
+                  child: Container(
+                    width: 36,
+                    height: 4,
+                    decoration: BoxDecoration(
+                      color: cs.outlineVariant.withValues(alpha: 0.7),
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 14),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            title,
+                            style: GoogleFonts.inter(
+                              fontSize: 19,
+                              fontWeight: FontWeight.w700,
+                              letterSpacing: -0.4,
+                              color: cs.onSurface,
+                            ),
+                          ),
+                          if (subtitle != null) ...[
+                            const SizedBox(height: 2),
+                            Text(
+                              subtitle!,
+                              style: GoogleFonts.inter(
+                                fontSize: 12.5,
+                                color: cs.onSurfaceVariant,
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                    if (action != null) ...[
+                      action!,
+                      const SizedBox(width: 4),
+                    ],
+                    IconButton(
+                      onPressed: () => Navigator.pop(context),
+                      icon: Icon(
+                        Icons.close_rounded,
+                        size: 20,
+                        color: cs.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 14),
+                Flexible(child: child),
+              ],
+            ),
+          ),
+        ),
+      ),
+    ),
+    );
+  }
+}
+
+class _SocialLinksSheet extends StatelessWidget {
+  const _SocialLinksSheet({
     required this.instagramId,
     required this.githubId,
     required this.discordId,
@@ -1123,170 +1431,180 @@ class _SocialLinksDropdown extends StatefulWidget {
   final String websiteUrl;
 
   @override
-  State<_SocialLinksDropdown> createState() => _SocialLinksDropdownState();
-}
-
-class _SocialLinksDropdownState extends State<_SocialLinksDropdown> {
-  bool _isExpanded = false;
-
-  int get _linkCount => [
-        widget.instagramId,
-        widget.githubId,
-        widget.discordId,
-        widget.letterboxdId,
-        widget.websiteUrl,
-      ].where((value) => value.isNotEmpty).length;
-
-  @override
   Widget build(BuildContext context) {
-    final cs = Theme.of(context).colorScheme;
-    final hasBadges = widget.instagramId.isNotEmpty ||
-        widget.githubId.isNotEmpty ||
-        widget.discordId.isNotEmpty ||
-        widget.letterboxdId.isNotEmpty;
+    final hasBadges = instagramId.isNotEmpty ||
+        githubId.isNotEmpty ||
+        discordId.isNotEmpty ||
+        letterboxdId.isNotEmpty;
 
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        InkWell(
-          onTap: () {
-            HapticFeedback.selectionClick();
-            setState(() => _isExpanded = !_isExpanded);
-          },
-          borderRadius: BorderRadius.circular(10),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(vertical: 4),
-            child: Row(
-              children: [
-                Icon(
-                  Icons.link_rounded,
-                  color: cs.primary,
-                  size: 19,
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Flexible(
-                        child: Text(
-                          'Social links',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: GoogleFonts.inter(
-                            fontSize: 14,
-                            fontWeight: FontWeight.w600,
-                            letterSpacing: -0.2,
-                            color: cs.onSurface,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 6),
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 7,
-                          vertical: 1.5,
-                        ),
-                        decoration: BoxDecoration(
-                          color: cs.surfaceContainerHigh,
-                          borderRadius: M3Shapes.fullRadius,
-                        ),
-                        child: Text(
-                          '$_linkCount',
-                          style: GoogleFonts.inter(
-                            fontSize: 11,
-                            fontWeight: FontWeight.w600,
-                            color: cs.onSurfaceVariant,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                Icon(
-                  _isExpanded
-                      ? Icons.keyboard_arrow_up_rounded
-                      : Icons.keyboard_arrow_down_rounded,
-                  color: cs.onSurfaceVariant,
-                  size: 20,
-                ),
-              ],
-            ),
-          ),
+    return _ProfileSheetShell(
+      title: 'Social links',
+      child: SingleChildScrollView(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (websiteUrl.isNotEmpty) ...[
+              WebsiteInlineLink(url: websiteUrl),
+              if (hasBadges) const SizedBox(height: 12),
+            ],
+            if (hasBadges)
+              Wrap(
+                crossAxisAlignment: WrapCrossAlignment.center,
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  if (instagramId.isNotEmpty)
+                    InstagramBadge(handle: instagramId),
+                  if (githubId.isNotEmpty) GithubBadge(handle: githubId),
+                  if (discordId.isNotEmpty) DiscordBadge(handle: discordId),
+                  if (letterboxdId.isNotEmpty)
+                    LetterboxdBadge(handle: letterboxdId),
+                ],
+              ),
+          ],
         ),
-        AnimatedSize(
-          duration: const Duration(milliseconds: 200),
-          curve: Curves.easeOutCubic,
-          alignment: Alignment.topCenter,
-          child: _isExpanded
-              ? Padding(
-                  padding: const EdgeInsets.only(top: 10),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      if (widget.websiteUrl.isNotEmpty) ...[
-                        WebsiteInlineLink(url: widget.websiteUrl),
-                        if (hasBadges) const SizedBox(height: 10),
-                      ],
-                      if (hasBadges)
-                        Wrap(
-                          crossAxisAlignment: WrapCrossAlignment.center,
-                          spacing: 8,
-                          runSpacing: 8,
-                          children: [
-                            if (widget.instagramId.isNotEmpty)
-                              InstagramBadge(handle: widget.instagramId),
-                            if (widget.githubId.isNotEmpty)
-                              GithubBadge(handle: widget.githubId),
-                            if (widget.discordId.isNotEmpty)
-                              DiscordBadge(handle: widget.discordId),
-                            if (widget.letterboxdId.isNotEmpty)
-                              LetterboxdBadge(handle: widget.letterboxdId),
-                          ],
-                        ),
-                    ],
-                  ),
-                )
-              : const SizedBox.shrink(),
-        ),
-      ],
+      ),
     );
   }
 }
 
-class _JoinedDateRow extends StatelessWidget {
-  const _JoinedDateRow({required this.joinedDate});
-  final DateTime joinedDate;
+class _ModerationControlsSheet extends StatelessWidget {
+  const _ModerationControlsSheet({
+    required this.effectiveRole,
+    required this.onBecomeModerator,
+    required this.onAdminControls,
+    required this.onSuperControls,
+  });
 
-  String _format(DateTime dt) {
-    const months = [
-      'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
-      'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
-    ];
-    return 'Joined ${months[dt.month - 1]} ${dt.year}';
-  }
+  final AppUserRole effectiveRole;
+  final VoidCallback onBecomeModerator;
+  final VoidCallback onAdminControls;
+  final VoidCallback onSuperControls;
 
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Icon(
-          Icons.calendar_today_outlined,
-          size: 12.5,
-          color: cs.onSurfaceVariant.withValues(alpha: 0.6),
-        ),
-        const SizedBox(width: 5),
-        Text(
-          _format(joinedDate),
-          style: GoogleFonts.inter(
-            color: cs.onSurfaceVariant.withValues(alpha: 0.6),
-            fontSize: 12,
-            fontWeight: FontWeight.w500,
+    return _ProfileSheetShell(
+      title: 'Moderation & controls',
+      child: _ProfileSettingsGroup(
+        children: [
+          _ProfileSettingsTile(
+            leading: Icon(
+              Icons.verified_user_outlined,
+              size: 21,
+              color: cs.onSurfaceVariant,
+            ),
+            title: 'Become moderator',
+            subtitle: 'Verify student status to upload Academics files',
+            trailing: Icon(
+              Icons.chevron_right_rounded,
+              size: 20,
+              color: cs.onSurfaceVariant.withValues(alpha: 0.6),
+            ),
+            onTap: onBecomeModerator,
           ),
-        ),
-      ],
+          if (effectiveRole == AppUserRole.superuser ||
+              effectiveRole == AppUserRole.admin)
+            _ProfileSettingsTile(
+              leading: Icon(
+                Icons.shield_outlined,
+                size: 21,
+                color: cs.onSurfaceVariant,
+              ),
+              title: 'Admin controls',
+              subtitle: 'Verification, access & community moderation',
+              trailing: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const RoleBadge(role: AppUserRole.admin, size: 15),
+                  const SizedBox(width: 8),
+                  Icon(
+                    Icons.chevron_right_rounded,
+                    size: 20,
+                    color: cs.onSurfaceVariant.withValues(alpha: 0.6),
+                  ),
+                ],
+              ),
+              onTap: onAdminControls,
+            ),
+          if (effectiveRole == AppUserRole.superuser)
+            _ProfileSettingsTile(
+              leading: Icon(
+                Icons.admin_panel_settings_outlined,
+                size: 21,
+                color: cs.primary,
+              ),
+              title: 'Super controls',
+              subtitle: 'Analytics, moderation & release config',
+              trailing: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const RoleBadge(role: AppUserRole.superuser, size: 15),
+                  const SizedBox(width: 8),
+                  Icon(
+                    Icons.chevron_right_rounded,
+                    size: 20,
+                    color: cs.onSurfaceVariant.withValues(alpha: 0.6),
+                  ),
+                ],
+              ),
+              onTap: onSuperControls,
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _AboutSupportSheet extends StatelessWidget {
+  const _AboutSupportSheet({
+    required this.onAboutUtopia,
+    required this.onFeedbackSupport,
+  });
+
+  final VoidCallback onAboutUtopia;
+  final VoidCallback onFeedbackSupport;
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    return _ProfileSheetShell(
+      title: 'About & support',
+      child: _ProfileSettingsGroup(
+        children: [
+          _ProfileSettingsTile(
+            leading: Icon(
+              Icons.info_outline_rounded,
+              size: 21,
+              color: cs.onSurfaceVariant,
+            ),
+            title: 'About UTOPIA',
+            subtitle: 'Version, updates & policies',
+            trailing: Icon(
+              Icons.chevron_right_rounded,
+              size: 20,
+              color: cs.onSurfaceVariant.withValues(alpha: 0.6),
+            ),
+            onTap: onAboutUtopia,
+          ),
+          _ProfileSettingsTile(
+            leading: Icon(
+              Icons.chat_bubble_outline_rounded,
+              size: 21,
+              color: cs.onSurfaceVariant,
+            ),
+            title: 'Feedback & Support',
+            subtitle: 'Report bugs or suggest features',
+            trailing: Icon(
+              Icons.chevron_right_rounded,
+              size: 20,
+              color: cs.onSurfaceVariant.withValues(alpha: 0.6),
+            ),
+            onTap: onFeedbackSupport,
+          ),
+        ],
+      ),
     );
   }
 }
@@ -1327,13 +1645,14 @@ class _ProfileSettingsGroup extends StatelessWidget {
         borderRadius: BorderRadius.circular(20),
       ),
       child: Column(
+        mainAxisSize: MainAxisSize.min,
         children: [
           for (var i = 0; i < children.length; i++) ...[
-            if (i > 0 && children[i] is! ValueListenableBuilder)
+            if (i > 0)
               Divider(
                 height: 1,
                 thickness: 1,
-                indent: 68,
+                indent: 66,
                 endIndent: 16,
                 color: cs.outlineVariant.withValues(alpha: 0.22),
               ),
@@ -1368,11 +1687,11 @@ class _ProfileSettingsTile extends StatelessWidget {
       child: InkWell(
         onTap: onTap,
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
           child: Row(
             children: [
               SizedBox(
-                width: 38,
+                width: 36,
                 child: Center(child: leading),
               ),
               const SizedBox(width: 14),
@@ -1384,22 +1703,22 @@ class _ProfileSettingsTile extends StatelessWidget {
                     Text(
                       title,
                       style: GoogleFonts.inter(
-                        fontSize: 15.5,
+                        fontSize: 15,
                         fontWeight: FontWeight.w500,
                         letterSpacing: -0.2,
                         color: cs.onSurface,
                       ),
                     ),
                     if (subtitle != null) ...[
-                      const SizedBox(height: 2),
+                      const SizedBox(height: 1.5),
                       Text(
                         subtitle!,
                         style: GoogleFonts.inter(
-                          fontSize: 12.5,
+                          fontSize: 12,
                           height: 1.25,
-                          color: cs.onSurfaceVariant.withValues(alpha: 0.8),
+                          color: cs.onSurfaceVariant.withValues(alpha: 0.82),
                         ),
-                        maxLines: 2,
+                        maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                       ),
                     ],
@@ -1721,12 +2040,14 @@ class _EditProfileSheetState extends State<_EditProfileSheet> {
 
     return Padding(
       padding: EdgeInsets.only(bottom: bottomInset),
-      child: DraggableScrollableSheet(
-        initialChildSize: 0.90,
-        minChildSize: 0.50,
-        maxChildSize: 0.96,
-        expand: false,
-        builder: (context, scrollController) {
+      child: SafeArea(
+        bottom: false,
+        child: DraggableScrollableSheet(
+          initialChildSize: 0.90,
+          minChildSize: 0.50,
+          maxChildSize: 0.96,
+          expand: false,
+          builder: (context, scrollController) {
           return Container(
             decoration: BoxDecoration(
               color: U.surfaceContainerHigh,
@@ -2137,6 +2458,7 @@ class _EditProfileSheetState extends State<_EditProfileSheet> {
             ),
           );
         },
+        ),
       ),
     );
   }
@@ -2182,709 +2504,6 @@ class _EditProfileSheetState extends State<_EditProfileSheet> {
       focusedBorder: OutlineInputBorder(
         borderRadius: BorderRadius.circular(16),
         borderSide: BorderSide(color: theme.primary, width: 1.5),
-      ),
-    );
-  }
-}
-
-// ── Chrome-style Theme Selector Sheet (Dark/Light + 15 Tri-Tone Swatches + Custom) ──
-class _ThemeStyleSheet extends StatefulWidget {
-  const _ThemeStyleSheet({required this.currentKey});
-
-  final String currentKey;
-
-  @override
-  State<_ThemeStyleSheet> createState() => _ThemeStyleSheetState();
-}
-
-class _ThemeStyleSheetState extends State<_ThemeStyleSheet> {
-  Future<void> _openCustomColorPicker(AppTheme activeTheme) async {
-    final isDark = activeTheme.isDark;
-    final initialColor =
-        U.parseCustomThemeColor(activeTheme.key) ?? activeTheme.primary;
-    final picked = await showModalBottomSheet<Color>(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: Colors.transparent,
-      builder: (_) => _CustomColorPickerSheet(
-        initialColor: initialColor,
-        isDark: isDark,
-      ),
-    );
-    if (picked != null && mounted) {
-      HapticFeedback.selectionClick();
-      U.applyTheme(U.customThemeKey(picked, isDark));
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return ValueListenableBuilder<AppTheme>(
-      valueListenable: appThemeNotifier,
-      builder: (context, activeTheme, _) {
-        final cs = activeTheme.colorScheme;
-        final isDark = activeTheme.isDark;
-        final accents = U.themesForBrightness(isDark);
-        final isCustomActive = U.isCustomThemeKey(activeTheme.key);
-
-        return Container(
-          decoration: BoxDecoration(
-            color: cs.surfaceContainer,
-            borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
-          ),
-          child: SafeArea(
-            top: false,
-            child: SingleChildScrollView(
-              padding: const EdgeInsets.fromLTRB(20, 12, 20, 24),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Center(
-                    child: Container(
-                      width: 36,
-                      height: 4,
-                      decoration: BoxDecoration(
-                        color: cs.onSurfaceVariant.withValues(alpha: 0.4),
-                        borderRadius: BorderRadius.circular(2),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 16),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            'Theme color',
-                            style: GoogleFonts.inter(
-                              fontSize: 20,
-                              fontWeight: FontWeight.w700,
-                              color: cs.onSurface,
-                            ),
-                          ),
-                          const SizedBox(height: 2),
-                          Text(
-                            isCustomActive
-                                ? '${activeTheme.label} · ${activeTheme.description}'
-                                : activeTheme.label,
-                            style: GoogleFonts.inter(
-                              fontSize: 12.5,
-                              fontWeight: FontWeight.w500,
-                              color: cs.primary,
-                            ),
-                          ),
-                        ],
-                      ),
-                      IconButton(
-                        icon: Icon(
-                          Icons.close_rounded,
-                          color: cs.onSurfaceVariant,
-                          size: 20,
-                        ),
-                        onPressed: () =>
-                            Navigator.pop(context, activeTheme.key),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 14),
-
-                  // Dark Theme Toggle
-                  InkWell(
-                    onTap: () {
-                      HapticFeedback.selectionClick();
-                      final nextKey = U.counterpartKey(
-                        activeTheme.key,
-                        !isDark,
-                      );
-                      U.applyTheme(nextKey);
-                    },
-                    borderRadius: BorderRadius.circular(16),
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 16,
-                        vertical: 11,
-                      ),
-                      decoration: BoxDecoration(
-                        color: cs.surfaceContainerHigh,
-                        borderRadius: BorderRadius.circular(16),
-                      ),
-                      child: Row(
-                        children: [
-                          Icon(
-                            isDark
-                                ? Icons.dark_mode_outlined
-                                : Icons.light_mode_outlined,
-                            color: cs.primary,
-                            size: 22,
-                          ),
-                          const SizedBox(width: 14),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  'Dark theme',
-                                  style: GoogleFonts.inter(
-                                    fontSize: 15,
-                                    fontWeight: FontWeight.w600,
-                                    color: cs.onSurface,
-                                  ),
-                                ),
-                                Text(
-                                  isDark ? 'On' : 'Off',
-                                  style: GoogleFonts.inter(
-                                    fontSize: 12,
-                                    color: cs.onSurfaceVariant,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                          Switch.adaptive(
-                            value: isDark,
-                            activeTrackColor: cs.primary,
-                            onChanged: (val) {
-                              HapticFeedback.selectionClick();
-                              final nextKey = U.counterpartKey(
-                                activeTheme.key,
-                                val,
-                              );
-                              U.applyTheme(nextKey);
-                            },
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 16),
-
-                  // Chrome-style 4x4 Tri-Tone Color Grid + Custom Eyedropper
-                  GridView.builder(
-                    shrinkWrap: true,
-                    physics: const NeverScrollableScrollPhysics(),
-                    gridDelegate:
-                        const SliverGridDelegateWithFixedCrossAxisCount(
-                          crossAxisCount: 4,
-                          crossAxisSpacing: 10,
-                          mainAxisSpacing: 10,
-                          childAspectRatio: 1.0,
-                        ),
-                    itemCount: accents.length + 1,
-                    itemBuilder: (context, index) {
-                      if (index == accents.length) {
-                        return _ChromeColorTile(
-                          tileColor: cs.surfaceContainerHigh,
-                          isSelected: isCustomActive,
-                          checkBgColor: cs.primary,
-                          checkFgColor: cs.onPrimary,
-                          tooltip: 'Custom color',
-                          onTap: () => _openCustomColorPicker(activeTheme),
-                          child: Container(
-                            decoration: BoxDecoration(
-                              color: cs.primaryContainer,
-                              shape: BoxShape.circle,
-                            ),
-                            child: Center(
-                              child: Icon(
-                                Icons.colorize_rounded,
-                                size: 22,
-                                color: cs.onPrimaryContainer,
-                              ),
-                            ),
-                          ),
-                        );
-                      }
-
-                      final t = accents[index];
-                      final isSelected = t.key == activeTheme.key;
-
-                      return _ChromeColorTile(
-                        tileColor: cs.surfaceContainerHigh,
-                        isSelected: isSelected,
-                        checkBgColor: cs.primary,
-                        checkFgColor: cs.onPrimary,
-                        tooltip: t.label,
-                        onTap: () {
-                          HapticFeedback.selectionClick();
-                          U.applyTheme(t.key);
-                        },
-                        child: _ChromeTriToneSwatch(theme: t),
-                      );
-                    },
-                  ),
-                ],
-              ),
-            ),
-          ),
-        );
-      },
-    );
-  }
-}
-
-class _ChromeColorTile extends StatelessWidget {
-  const _ChromeColorTile({
-    required this.tileColor,
-    required this.isSelected,
-    required this.checkBgColor,
-    required this.checkFgColor,
-    required this.tooltip,
-    required this.onTap,
-    required this.child,
-  });
-
-  final Color tileColor;
-  final bool isSelected;
-  final Color checkBgColor;
-  final Color checkFgColor;
-  final String tooltip;
-  final VoidCallback onTap;
-  final Widget child;
-
-  @override
-  Widget build(BuildContext context) {
-    return Tooltip(
-      message: tooltip,
-      child: Material(
-        color: tileColor,
-        borderRadius: BorderRadius.circular(16),
-        clipBehavior: Clip.antiAlias,
-        child: InkWell(
-          onTap: onTap,
-          borderRadius: BorderRadius.circular(16),
-          child: Padding(
-            padding: const EdgeInsets.all(11),
-            child: Stack(
-              clipBehavior: Clip.none,
-              children: [
-                Positioned.fill(child: child),
-                if (isSelected)
-                  Positioned(
-                    top: -2,
-                    right: -2,
-                    child: Container(
-                      width: 21,
-                      height: 21,
-                      decoration: BoxDecoration(
-                        color: checkBgColor,
-                        shape: BoxShape.circle,
-                        border: Border.all(
-                          color: tileColor,
-                          width: 2,
-                        ),
-                      ),
-                      child: Icon(
-                        Icons.check_rounded,
-                        size: 13,
-                        color: checkFgColor,
-                      ),
-                    ),
-                  ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _ChromeTriToneSwatch extends StatelessWidget {
-  const _ChromeTriToneSwatch({required this.theme});
-
-  final AppTheme theme;
-
-  @override
-  Widget build(BuildContext context) {
-    final cs = theme.colorScheme;
-    final isDark = theme.isDark;
-    final topColor = isDark ? cs.primaryContainer : cs.primary;
-    final bottomLeftColor = isDark ? cs.primary : cs.primaryContainer;
-    final bottomRightColor = Color.lerp(
-      cs.secondaryContainer,
-      cs.outline,
-      isDark ? 0.42 : 0.25,
-    )!;
-
-    return ClipOval(
-      child: Column(
-        children: [
-          Expanded(
-            child: Container(color: topColor),
-          ),
-          Expanded(
-            child: Row(
-              children: [
-                Expanded(child: Container(color: bottomLeftColor)),
-                Expanded(child: Container(color: bottomRightColor)),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _CustomColorPickerSheet extends StatefulWidget {
-  const _CustomColorPickerSheet({
-    required this.initialColor,
-    required this.isDark,
-  });
-
-  final Color initialColor;
-  final bool isDark;
-
-  @override
-  State<_CustomColorPickerSheet> createState() =>
-      _CustomColorPickerSheetState();
-}
-
-class _CustomColorPickerSheetState extends State<_CustomColorPickerSheet> {
-  late HSVColor _hsv;
-  late final TextEditingController _hexController;
-  bool _editingHex = false;
-
-  @override
-  void initState() {
-    super.initState();
-    _hsv = HSVColor.fromColor(widget.initialColor);
-    _hexController = TextEditingController(text: _formatHex(_hsv.toColor()));
-  }
-
-  @override
-  void dispose() {
-    _hexController.dispose();
-    super.dispose();
-  }
-
-  String _formatHex(Color color) {
-    final rgb = color.toARGB32() & 0x00FFFFFF;
-    return rgb.toRadixString(16).padLeft(6, '0').toUpperCase();
-  }
-
-  void _updateHsv(HSVColor next) {
-    setState(() {
-      _hsv = next;
-      if (!_editingHex) {
-        _hexController.text = _formatHex(next.toColor());
-      }
-    });
-  }
-
-  void _onHexChanged(String value) {
-    final clean = value.replaceAll('#', '').trim();
-    if (clean.length == 6) {
-      final parsed = int.tryParse(clean, radix: 16);
-      if (parsed != null) {
-        setState(() {
-          _hsv = HSVColor.fromColor(Color(0xFF000000 | parsed));
-        });
-      }
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final pickedColor = _hsv.toColor();
-    final previewTheme = AppTheme.fromSeed(
-      key: 'preview',
-      accentId: 'custom',
-      label: 'Custom',
-      description: '#${_formatHex(pickedColor)}',
-      seedColor: pickedColor,
-      brightness: widget.isDark ? Brightness.dark : Brightness.light,
-    );
-    final cs = previewTheme.colorScheme;
-
-    return Padding(
-      padding: EdgeInsets.only(
-        bottom: MediaQuery.viewInsetsOf(context).bottom,
-      ),
-      child: Container(
-        decoration: BoxDecoration(
-          color: cs.surfaceContainer,
-          borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
-        ),
-        child: SafeArea(
-          top: false,
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.fromLTRB(20, 12, 20, 24),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Center(
-                  child: Container(
-                    width: 36,
-                    height: 4,
-                    decoration: BoxDecoration(
-                      color: cs.onSurfaceVariant.withValues(alpha: 0.4),
-                      borderRadius: BorderRadius.circular(2),
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 16),
-                Row(
-                  children: [
-                    SizedBox(
-                      width: 42,
-                      height: 42,
-                      child: _ChromeTriToneSwatch(theme: previewTheme),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            'Custom color',
-                            style: GoogleFonts.inter(
-                              fontSize: 18,
-                              fontWeight: FontWeight.w700,
-                              color: cs.onSurface,
-                            ),
-                          ),
-                          Text(
-                            '#${_formatHex(pickedColor)}',
-                            style: GoogleFonts.inter(
-                              fontSize: 12.5,
-                              fontWeight: FontWeight.w500,
-                              color: cs.onSurfaceVariant,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    IconButton(
-                      icon: Icon(
-                        Icons.close_rounded,
-                        color: cs.onSurfaceVariant,
-                        size: 20,
-                      ),
-                      onPressed: () => Navigator.pop(context),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 16),
-
-                // 2D Saturation / Value Picker
-                LayoutBuilder(
-                  builder: (context, constraints) {
-                    final width = constraints.maxWidth;
-                    const height = 176.0;
-                    void updateFromLocal(Offset pos) {
-                      final s = (pos.dx / width).clamp(0.0, 1.0);
-                      final v = 1.0 - (pos.dy / height).clamp(0.0, 1.0);
-                      _editingHex = false;
-                      _updateHsv(_hsv.withSaturation(s).withValue(v));
-                    }
-
-                    return GestureDetector(
-                      onPanDown: (d) => updateFromLocal(d.localPosition),
-                      onPanUpdate: (d) => updateFromLocal(d.localPosition),
-                      child: SizedBox(
-                        width: width,
-                        height: height,
-                        child: ClipRRect(
-                          borderRadius: BorderRadius.circular(16),
-                          child: Stack(
-                            children: [
-                              Container(
-                                color: HSVColor.fromAHSV(1, _hsv.hue, 1, 1)
-                                    .toColor(),
-                              ),
-                              Container(
-                                decoration: const BoxDecoration(
-                                  gradient: LinearGradient(
-                                    colors: [Colors.white, Color(0x00FFFFFF)],
-                                  ),
-                                ),
-                              ),
-                              Container(
-                                decoration: const BoxDecoration(
-                                  gradient: LinearGradient(
-                                    begin: Alignment.topCenter,
-                                    end: Alignment.bottomCenter,
-                                    colors: [Color(0x00000000), Colors.black],
-                                  ),
-                                ),
-                              ),
-                              Positioned(
-                                left: (_hsv.saturation * width - 11).clamp(
-                                  0.0,
-                                  width - 22,
-                                ),
-                                top: ((1.0 - _hsv.value) * height - 11).clamp(
-                                  0.0,
-                                  height - 22,
-                                ),
-                                child: Container(
-                                  width: 22,
-                                  height: 22,
-                                  decoration: BoxDecoration(
-                                    color: pickedColor,
-                                    shape: BoxShape.circle,
-                                    border: Border.all(
-                                      color: Colors.white,
-                                      width: 2.5,
-                                    ),
-                                    boxShadow: const [
-                                      BoxShadow(
-                                        color: Colors.black38,
-                                        blurRadius: 4,
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    );
-                  },
-                ),
-                const SizedBox(height: 14),
-
-                // Rainbow Hue Bar
-                LayoutBuilder(
-                  builder: (context, constraints) {
-                    final width = constraints.maxWidth;
-                    const height = 28.0;
-                    void updateHue(Offset pos) {
-                      final hue = ((pos.dx / width).clamp(0.0, 1.0)) * 360.0;
-                      _editingHex = false;
-                      _updateHsv(_hsv.withHue(hue));
-                    }
-
-                    return GestureDetector(
-                      onPanDown: (d) => updateHue(d.localPosition),
-                      onPanUpdate: (d) => updateHue(d.localPosition),
-                      child: SizedBox(
-                        width: width,
-                        height: height,
-                        child: Stack(
-                          alignment: Alignment.centerLeft,
-                          children: [
-                            Container(
-                              height: 18,
-                              decoration: BoxDecoration(
-                                borderRadius: BorderRadius.circular(9),
-                                gradient: const LinearGradient(
-                                  colors: [
-                                    Color(0xFFFF0000),
-                                    Color(0xFFFFFF00),
-                                    Color(0xFF00FF00),
-                                    Color(0xFF00FFFF),
-                                    Color(0xFF0000FF),
-                                    Color(0xFFFF00FF),
-                                    Color(0xFFFF0000),
-                                  ],
-                                ),
-                              ),
-                            ),
-                            Positioned(
-                              left: ((_hsv.hue / 360.0) * width - 12).clamp(
-                                0.0,
-                                width - 24,
-                              ),
-                              child: Container(
-                                width: 24,
-                                height: 24,
-                                decoration: BoxDecoration(
-                                  color: HSVColor.fromAHSV(1, _hsv.hue, 1, 1)
-                                      .toColor(),
-                                  shape: BoxShape.circle,
-                                  border: Border.all(
-                                    color: Colors.white,
-                                    width: 2.5,
-                                  ),
-                                  boxShadow: const [
-                                    BoxShadow(
-                                      color: Colors.black38,
-                                      blurRadius: 4,
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    );
-                  },
-                ),
-                const SizedBox(height: 14),
-
-                // Hex input & Apply row
-                Row(
-                  children: [
-                    Expanded(
-                      child: TextField(
-                        controller: _hexController,
-                        onTap: () => _editingHex = true,
-                        onChanged: _onHexChanged,
-                        maxLength: 6,
-                        inputFormatters: [
-                          FilteringTextInputFormatter.allow(
-                            RegExp(r'[0-9a-fA-F]'),
-                          ),
-                        ],
-                        style: GoogleFonts.inter(
-                          fontSize: 14,
-                          fontWeight: FontWeight.w600,
-                          color: cs.onSurface,
-                        ),
-                        decoration: InputDecoration(
-                          counterText: '',
-                          prefixText: '# ',
-                          prefixStyle: GoogleFonts.inter(
-                            fontSize: 14,
-                            fontWeight: FontWeight.w600,
-                            color: cs.onSurfaceVariant,
-                          ),
-                          filled: true,
-                          fillColor: cs.surfaceContainerHigh,
-                          contentPadding: const EdgeInsets.symmetric(
-                            horizontal: 14,
-                            vertical: 12,
-                          ),
-                          border: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(14),
-                            borderSide: BorderSide.none,
-                          ),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-                    FilledButton(
-                      style: FilledButton.styleFrom(
-                        backgroundColor: cs.primary,
-                        foregroundColor: cs.onPrimary,
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 24,
-                          vertical: 14,
-                        ),
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(14),
-                        ),
-                      ),
-                      onPressed: () => Navigator.pop(context, pickedColor),
-                      child: Text(
-                        'Apply',
-                        style: GoogleFonts.inter(fontWeight: FontWeight.w600),
-                      ),
-                    ),
-                  ],
-                ),
-              ],
-            ),
-          ),
-        ),
       ),
     );
   }
@@ -3162,331 +2781,16 @@ class _RaiseIssueSheetState extends State<_RaiseIssueSheet> {
   }
 }
 
-/// Profile Section displaying projects authored or contributed to by the user.
-class _UserProjectsProfileSection extends StatefulWidget {
-  final String userId;
-
-  const _UserProjectsProfileSection({required this.userId});
-
-  @override
-  State<_UserProjectsProfileSection> createState() => _UserProjectsProfileSectionState();
-}
-
-class _UserProjectsProfileSectionState extends State<_UserProjectsProfileSection> {
-  bool _isExpanded = false;
-
-  @override
-  Widget build(BuildContext context) {
-    if (widget.userId.isEmpty) return const SizedBox.shrink();
-
-    final cs = Theme.of(context).colorScheme;
-
-    return StreamBuilder<List<ProjectModel>>(
-      stream: ProjectService().getUserProjectsStream(widget.userId),
-      builder: (context, snapshot) {
-        final projects = snapshot.data ?? [];
-
-        return Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            // Header (Tappable to Expand / Collapse)
-            InkWell(
-              onTap: () {
-                setState(() {
-                  _isExpanded = !_isExpanded;
-                });
-              },
-              borderRadius: BorderRadius.circular(10),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(vertical: 4),
-                child: Row(
-                  children: [
-                    Icon(
-                      Icons.rocket_launch_outlined,
-                      color: cs.primary,
-                      size: 19,
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Flexible(
-                            child: Text(
-                              'Projects',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: GoogleFonts.inter(
-                                fontSize: 14,
-                                fontWeight: FontWeight.w600,
-                                letterSpacing: -0.2,
-                                color: cs.onSurface,
-                              ),
-                            ),
-                          ),
-                          if (projects.isNotEmpty) ...[
-                            const SizedBox(width: 6),
-                            Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 7,
-                                vertical: 1.5,
-                              ),
-                              decoration: BoxDecoration(
-                                color: cs.surfaceContainerHigh,
-                                borderRadius: M3Shapes.fullRadius,
-                              ),
-                              child: Text(
-                                '${projects.length}',
-                                style: GoogleFonts.inter(
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.w600,
-                                  color: cs.onSurfaceVariant,
-                                ),
-                              ),
-                            ),
-                          ],
-                        ],
-                      ),
-                    ),
-                    const SizedBox(width: 4),
-                    TextButton.icon(
-                      onPressed: () {
-                        Navigator.of(context).push(
-                          MaterialPageRoute(
-                            builder: (_) => const CreateProjectScreen(),
-                          ),
-                        );
-                      },
-                      icon: const Icon(Icons.add_rounded, size: 16),
-                      label: const Text('Add'),
-                      style: TextButton.styleFrom(
-                        foregroundColor: cs.primary,
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 8,
-                          vertical: 4,
-                        ),
-                        minimumSize: Size.zero,
-                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                        textStyle: GoogleFonts.inter(
-                          fontSize: 12.5,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 4),
-                    Icon(
-                      _isExpanded
-                          ? Icons.keyboard_arrow_up_rounded
-                          : Icons.keyboard_arrow_down_rounded,
-                      color: cs.onSurfaceVariant,
-                      size: 20,
-                    ),
-                  ],
-                ),
-              ),
-            ),
-
-            if (_isExpanded) ...[
-              const SizedBox(height: 12),
-
-              if (projects.isEmpty)
-                Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.all(16),
-                  decoration: BoxDecoration(
-                    color: cs.surfaceContainerHigh.withValues(alpha: 0.45),
-                    borderRadius: BorderRadius.circular(14),
-                  ),
-                  child: Column(
-                    children: [
-                      Icon(
-                        Icons.lightbulb_outline_rounded,
-                        size: 24,
-                        color: cs.onSurfaceVariant,
-                      ),
-                      const SizedBox(height: 6),
-                      Text(
-                        'No projects showcased yet',
-                        style: GoogleFonts.inter(
-                          fontSize: 13.5,
-                          fontWeight: FontWeight.w600,
-                          color: cs.onSurface,
-                        ),
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
-                        'Publish your academic projects, hackathons, or apps to get recognized.',
-                        style: GoogleFonts.inter(
-                          fontSize: 12,
-                          color: cs.onSurfaceVariant,
-                        ),
-                        textAlign: TextAlign.center,
-                      ),
-                    ],
-                  ),
-                )
-              else
-                ListView.separated(
-                  shrinkWrap: true,
-                  physics: const NeverScrollableScrollPhysics(),
-                  itemCount: projects.length,
-                  separatorBuilder: (context, index) =>
-                      const SizedBox(height: 8),
-                  itemBuilder: (context, index) {
-                    final p = projects[index];
-                    final isOwner = p.ownerId == widget.userId;
-                    final role = isOwner
-                        ? 'Owner & Lead'
-                        : (p.contributors.firstWhere(
-                              (c) => c.userId == widget.userId,
-                              orElse: () => ProjectContributor(
-                                userId: widget.userId,
-                                name: '',
-                                role: 'Contributor',
-                              ),
-                            ).role ??
-                            'Contributor');
-
-                    return Material(
-                      color: Colors.transparent,
-                      child: InkWell(
-                        onTap: () {
-                          Navigator.of(context).push(
-                            MaterialPageRoute(
-                              builder: (_) => ProjectDetailScreen(
-                                projectId: p.id,
-                                initialProject: p,
-                              ),
-                            ),
-                          );
-                        },
-                        borderRadius: BorderRadius.circular(14),
-                        child: Container(
-                          padding: const EdgeInsets.all(10),
-                          decoration: BoxDecoration(
-                            color: cs.surfaceContainerLow,
-                            borderRadius: BorderRadius.circular(14),
-                          ),
-                          child: Row(
-                            children: [
-                              ClipRRect(
-                                borderRadius: BorderRadius.circular(10),
-                                child: Container(
-                                  width: 48,
-                                  height: 48,
-                                  color: cs.surfaceContainerHighest,
-                                  child: p.coverImage.isNotEmpty
-                                      ? CachedNetworkImage(
-                                          imageUrl: p.coverImage,
-                                          fit: BoxFit.cover,
-                                          placeholder: (context, url) => Center(
-                                            child: M3ExpressiveShapeLoader(
-                                              size: 24,
-                                              showContainer: false,
-                                              color: cs.primary,
-                                            ),
-                                          ),
-                                          errorWidget:
-                                              (context, url, error) => Icon(
-                                            Icons.code_rounded,
-                                            color: cs.onSurfaceVariant,
-                                            size: 20,
-                                          ),
-                                        )
-                                      : Icon(
-                                          Icons.palette_outlined,
-                                          color: cs.onSurfaceVariant,
-                                          size: 20,
-                                        ),
-                                ),
-                              ),
-                              const SizedBox(width: 12),
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text(
-                                      p.title,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: GoogleFonts.inter(
-                                        fontSize: 13.5,
-                                        fontWeight: FontWeight.w600,
-                                        color: cs.onSurface,
-                                      ),
-                                    ),
-                                    const SizedBox(height: 3),
-                                    Row(
-                                      children: [
-                                        Flexible(
-                                          child: Text(
-                                            '$role · ${p.relativeTime}',
-                                            maxLines: 1,
-                                            overflow: TextOverflow.ellipsis,
-                                            style: GoogleFonts.inter(
-                                              fontSize: 11.5,
-                                              color: cs.onSurfaceVariant,
-                                            ),
-                                          ),
-                                        ),
-                                        if (p.likesCount > 0) ...[
-                                          Text(
-                                            ' · ',
-                                            style: GoogleFonts.inter(
-                                              fontSize: 11.5,
-                                              color: cs.onSurfaceVariant,
-                                            ),
-                                          ),
-                                          Icon(
-                                            Icons.favorite_rounded,
-                                            size: 11,
-                                            color: cs.error,
-                                          ),
-                                          const SizedBox(width: 3),
-                                          Text(
-                                            '${p.likesCount}',
-                                            style: GoogleFonts.inter(
-                                              fontSize: 11.5,
-                                              color: cs.onSurfaceVariant,
-                                              fontWeight: FontWeight.w500,
-                                            ),
-                                          ),
-                                        ],
-                                      ],
-                                    ),
-                                  ],
-                                ),
-                              ),
-                              Icon(
-                                Icons.chevron_right_rounded,
-                                size: 18,
-                                color: cs.onSurfaceVariant.withValues(alpha: 0.6),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    );
-                  },
-                ),
-            ],
-          ],
-        );
-      },
-    );
-  }
-}
-
-class _QuickCredentialsCard extends StatefulWidget {
-  const _QuickCredentialsCard({required this.onEdit});
+class _QuickCredentialsSheet extends StatefulWidget {
+  const _QuickCredentialsSheet({required this.onEdit});
 
   final ValueChanged<QuickCredentials?> onEdit;
 
   @override
-  State<_QuickCredentialsCard> createState() => _QuickCredentialsCardState();
+  State<_QuickCredentialsSheet> createState() => _QuickCredentialsSheetState();
 }
 
-class _QuickCredentialsCardState extends State<_QuickCredentialsCard> {
+class _QuickCredentialsSheetState extends State<_QuickCredentialsSheet> {
   static const String _webAddress = 'utopia.infernokairos.in';
   static const String _webUrl = 'https://utopia.infernokairos.in';
 
@@ -3503,8 +2807,6 @@ class _QuickCredentialsCardState extends State<_QuickCredentialsCard> {
     if (value.isEmpty) return;
     HapticFeedback.selectionClick();
     Clipboard.setData(ClipboardData(text: value));
-    // Avoid showing an in-app bottom SnackBar since OS clipboard toasts
-    // already notify the user; show subtle inline check feedback instead.
     setState(() => _copiedField = field);
     Future.delayed(const Duration(milliseconds: 1400), () {
       if (mounted && _copiedField == field) {
@@ -3523,116 +2825,101 @@ class _QuickCredentialsCardState extends State<_QuickCredentialsCard> {
         final username = creds?.username ?? '';
         final password = creds?.password ?? '';
 
-        return Container(
-          padding: const EdgeInsets.all(16),
-          decoration: BoxDecoration(
-            color: cs.surfaceContainer,
-            borderRadius: BorderRadius.circular(20),
+        return _ProfileSheetShell(
+          title: 'Browser quick login',
+          subtitle: 'Sign in on any lab PC or browser without Google',
+          action: FilledButton.tonal(
+            onPressed: () => widget.onEdit(creds),
+            style: FilledButton.styleFrom(
+              visualDensity: VisualDensity.compact,
+              minimumSize: const Size(0, 34),
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              backgroundColor: cs.primaryContainer,
+              foregroundColor: cs.onPrimaryContainer,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(10),
+              ),
+            ),
+            child: Text(
+              'Edit',
+              style: GoogleFonts.inter(
+                fontSize: 12.5,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
           ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  Container(
-                    width: 36,
-                    height: 36,
-                    decoration: BoxDecoration(
-                      color: cs.primaryContainer,
-                      borderRadius: BorderRadius.circular(11),
-                    ),
-                    child: Icon(
-                      Icons.key_rounded,
-                      size: 18,
-                      color: cs.onPrimaryContainer,
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          'Browser quick login',
-                          style: GoogleFonts.inter(
-                            fontSize: 15,
-                            fontWeight: FontWeight.w600,
-                            color: cs.onSurface,
-                          ),
+          child: creds == null
+              ? Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 14),
+                  child: Row(
+                    children: [
+                      SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: cs.primary,
                         ),
-                        const SizedBox(height: 1),
-                        Text(
-                          'Sign in on any lab PC or browser without Google',
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Text(
+                          'Assigning your username & password...',
                           style: GoogleFonts.inter(
-                            fontSize: 12,
+                            fontSize: 13,
                             color: cs.onSurfaceVariant,
                           ),
                         ),
-                      ],
-                    ),
+                      ),
+                    ],
                   ),
-                  const SizedBox(width: 10),
-                  FilledButton.tonal(
-                    onPressed: () => widget.onEdit(creds),
-                    style: FilledButton.styleFrom(
-                      visualDensity: VisualDensity.compact,
-                      minimumSize: const Size(0, 34),
-                      padding: const EdgeInsets.symmetric(horizontal: 12),
-                      backgroundColor: cs.surfaceContainerHigh,
-                      foregroundColor: cs.onSurface,
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(10),
-                      ),
-                    ),
-                    child: Text(
-                      'Edit',
-                      style: GoogleFonts.inter(
-                        fontSize: 12.5,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 12),
-              if (creds == null)
-                Row(
-                  children: [
-                    SizedBox(
-                      width: 14,
-                      height: 14,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 2,
-                        color: cs.primary,
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Text(
-                        'Assigning your username & password...',
-                        style: GoogleFonts.inter(
-                          fontSize: 12.5,
-                          color: cs.onSurfaceVariant,
-                        ),
-                      ),
-                    ),
-                  ],
                 )
-              else
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                  decoration: BoxDecoration(
-                    color: cs.surfaceContainerLow,
-                    borderRadius: BorderRadius.circular(14),
-                  ),
-                  child: Column(
-                    children: [
-                      Row(
+              : Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (FirebaseAuth.instance.currentUser != null)
+                      StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
+                        stream: FirebaseFirestore.instance
+                            .collection('users')
+                            .doc(FirebaseAuth.instance.currentUser!.uid)
+                            .snapshots(),
+                        builder: (context, userSnap) {
+                          final user = FirebaseAuth.instance.currentUser;
+                          final userData = userSnap.data?.data();
+                          if (!QuickAuthService.isQuickOnlyAccount(user, userData)) {
+                            return const SizedBox.shrink();
+                          }
+                          return QuickLinkGoogleBanner(
+                            user: user,
+                            userData: userData,
+                            margin: const EdgeInsets.only(bottom: 12),
+                            onLinkTap: () async {
+                              final ok = await runLinkOrTransferGoogleFlow(context);
+                              if (ok && context.mounted) {
+                                Navigator.of(context).pop();
+                              }
+                            },
+                          );
+                        },
+                      ),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 12,
+                      ),
+                      decoration: BoxDecoration(
+                        color: cs.surfaceContainer,
+                        borderRadius: BorderRadius.circular(16),
+                      ),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
                         children: [
-                          Text(
-                            'Web address',
-                            style: GoogleFonts.inter(
-                              fontSize: 12,
+                          Row(
+                            children: [
+                              Text(
+                                'Web address',
+                                style: GoogleFonts.inter(
+                              fontSize: 12.5,
                               color: cs.onSurfaceVariant,
                             ),
                           ),
@@ -3677,7 +2964,7 @@ class _QuickCredentialsCardState extends State<_QuickCredentialsCard> {
                         ],
                       ),
                       Divider(
-                        height: 12,
+                        height: 14,
                         thickness: 0.7,
                         color: cs.outlineVariant.withValues(alpha: 0.22),
                       ),
@@ -3686,7 +2973,7 @@ class _QuickCredentialsCardState extends State<_QuickCredentialsCard> {
                           Text(
                             'Username',
                             style: GoogleFonts.inter(
-                              fontSize: 12,
+                              fontSize: 12.5,
                               color: cs.onSurfaceVariant,
                             ),
                           ),
@@ -3727,7 +3014,7 @@ class _QuickCredentialsCardState extends State<_QuickCredentialsCard> {
                         ],
                       ),
                       Divider(
-                        height: 12,
+                        height: 14,
                         thickness: 0.7,
                         color: cs.outlineVariant.withValues(alpha: 0.22),
                       ),
@@ -3736,7 +3023,7 @@ class _QuickCredentialsCardState extends State<_QuickCredentialsCard> {
                           Text(
                             'Password',
                             style: GoogleFonts.inter(
-                              fontSize: 12,
+                              fontSize: 12.5,
                               color: cs.onSurfaceVariant,
                             ),
                           ),
@@ -3770,7 +3057,9 @@ class _QuickCredentialsCardState extends State<_QuickCredentialsCard> {
                                 minHeight: 30,
                               ),
                               padding: EdgeInsets.zero,
-                              tooltip: _showPassword ? 'Hide password' : 'Show password',
+                              tooltip: _showPassword
+                                  ? 'Hide password'
+                                  : 'Show password',
                               icon: Icon(
                                 _showPassword
                                     ? Icons.visibility_off_outlined
@@ -3804,8 +3093,8 @@ class _QuickCredentialsCardState extends State<_QuickCredentialsCard> {
                     ],
                   ),
                 ),
-            ],
-          ),
+                  ],
+                ),
         );
       },
     );
@@ -3953,10 +3242,13 @@ class _EditQuickCredentialsSheetState extends State<_EditQuickCredentialsSheet> 
 
     return Padding(
       padding: EdgeInsets.only(bottom: bottomInset),
-      child: Center(
-        heightFactor: 1.0,
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 440),
+      child: SafeArea(
+        bottom: false,
+        child: Align(
+          alignment: Alignment.bottomCenter,
+          heightFactor: 1.0,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 440),
           child: Container(
             decoration: BoxDecoration(
               color: cs.surfaceContainerHigh,
@@ -4151,6 +3443,7 @@ class _EditQuickCredentialsSheetState extends State<_EditQuickCredentialsSheet> 
           ),
         ),
       ),
+    ),
     );
   }
 }

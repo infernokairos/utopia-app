@@ -23,6 +23,12 @@ class RoleService {
   AppUserRole? _cachedRole;
   String? _cachedUid;
 
+  AppUserRole? get cachedRole {
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    if (uid == null || _cachedUid != uid) return null;
+    return _cachedRole;
+  }
+
   Future<bool> _isOnline() async {
     final results = await Connectivity().checkConnectivity();
     return results.any((result) => result != ConnectivityResult.none);
@@ -107,10 +113,18 @@ class RoleService {
     }
 
     try {
-      final doc = await FirebaseFirestore.instance
-          .collection('users')
-          .doc(user.uid)
-          .get();
+      final docRef =
+          FirebaseFirestore.instance.collection('users').doc(user.uid);
+      DocumentSnapshot<Map<String, dynamic>> doc;
+      if (forceRefresh) {
+        try {
+          doc = await docRef.get(const GetOptions(source: Source.server));
+        } catch (_) {
+          doc = await docRef.get();
+        }
+      } else {
+        doc = await docRef.get();
+      }
       _cachedRole = doc.exists
           ? parseRoleFromUserData(doc.data())
           : AppUserRole.user;

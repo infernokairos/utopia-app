@@ -278,10 +278,47 @@ class ModeratorVerificationService {
   Future<void> setUserRole({
     required String targetUid,
     required AppUserRole role,
+    bool isSuperUser = false,
   }) async {
     if (role == AppUserRole.superuser) {
       throw ArgumentError('Superuser role cannot be assigned from client UI.');
     }
+    final callerUid = _auth.currentUser?.uid;
+    if (callerUid == null || callerUid.isEmpty) {
+      throw Exception('Please sign in first.');
+    }
+    if (targetUid == callerUid) {
+      throw Exception('You cannot change your own role here.');
+    }
+
+    // Level 1 Superusers have direct Firestore update permission in firestore.rules,
+    // which updates local persistence cache immediately and avoids stale server-only writes.
+    if (isSuperUser) {
+      final payload = <String, dynamic>{
+        'role': role.name,
+        'moderatedAt': FieldValue.serverTimestamp(),
+        'moderatedBy': callerUid,
+      };
+      if (role == AppUserRole.moderator) {
+        payload['moderatorVerified'] = true;
+        payload['moderatorMethod'] = 'admin_grant';
+        payload['lastModeratorActivityAt'] = FieldValue.serverTimestamp();
+        payload['moderatorExpiresAt'] = Timestamp.fromDate(
+          DateTime.now().add(const Duration(days: 30)),
+        );
+        payload['revokedReason'] = FieldValue.delete();
+      } else if (role == AppUserRole.user) {
+        payload['moderatorVerified'] = false;
+      }
+
+      try {
+        await _firestore.collection('users').doc(targetUid).update(payload);
+        return;
+      } catch (_) {
+        // Fall through to the backend API if direct Firestore update is rejected.
+      }
+    }
+
     await _postAction('admin_action', {
       'subAction': 'set_user_role',
       'targetUid': targetUid,

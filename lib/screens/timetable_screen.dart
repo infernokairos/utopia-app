@@ -10,9 +10,9 @@ import '../main.dart';
 import '../models/user_timetable.dart';
 import '../services/gas_timetable_service.dart';
 import '../services/google_icon_service.dart';
-import '../services/notification_service.dart';
 import '../services/secure_storage_service.dart';
 import '../services/user_timetable_service.dart';
+import '../widgets/do_you_know_box.dart';
 import '../widgets/m3_expressive_shape_loader.dart';
 import '../widgets/timetable_widgets.dart';
 import '../widgets/utopia_snackbar.dart';
@@ -35,14 +35,13 @@ class _TimetableScreenState extends State<TimetableScreen>
   late final TabController _dayTabController;
 
   UserTimetable? _userTimetable;
+  List<SavedTimetableEntry> _savedTimetables = const [];
   bool _loading = false;
   bool _isWeekView = false;
   bool _showingPublic = false;
   bool _campusOnlyFilter = false;
   bool _myPublishedOnlyFilter = false;
-
-  bool _notifEnabled = false;
-  TimeOfDay _notifTime = const TimeOfDay(hour: 7, minute: 0);
+  String? _adoptingPublicId;
 
   @override
   void initState() {
@@ -91,34 +90,38 @@ class _TimetableScreenState extends State<TimetableScreen>
   }
 
   Future<void> _refreshFromCacheOnly() async {
-    final cached = await UserTimetableService.getCachedTimetable();
+    final resolved = await UserTimetableService.resolveInitialState();
     if (mounted) {
-      setState(() => _userTimetable = cached);
+      setState(() {
+        _userTimetable = resolved.active;
+        _savedTimetables = resolved.saved;
+      });
     }
   }
 
   Future<void> _loadInstant() async {
-    // 1. Instant 0ms local cache load (no blocking spinner!)
-    final cached = await UserTimetableService.getCachedTimetable();
     final prefs = await SharedPreferences.getInstance();
+    final initial = await UserTimetableService.resolveInitialState();
     if (!mounted) return;
     setState(() {
-      _userTimetable = cached;
+      _userTimetable = initial.active;
+      _savedTimetables = initial.saved;
       _isWeekView = prefs.getBool('timetable_grid_view') ?? false;
-      _notifEnabled = prefs.getBool('timetable_notif_enabled') ?? false;
-      _notifTime = TimeOfDay(
-        hour: prefs.getInt('timetable_notif_hour') ?? 7,
-        minute: prefs.getInt('timetable_notif_minute') ?? 0,
-      );
-      _loading = cached == null;
+      _loading = false;
     });
 
-    // 2. Quiet cloud sync (only blocks UI if nothing was cached locally)
-    final synced = await UserTimetableService.getTimetable();
-    if (!mounted) return;
+    // Quiet cloud sync in background
+    final revBeforeCloud = UserTimetableService.timetableRevision.value;
+    final synced = await UserTimetableService.resolveInitialState(
+      forceCloud: true,
+    );
+    if (!mounted ||
+        UserTimetableService.timetableRevision.value != revBeforeCloud) {
+      return;
+    }
     setState(() {
-      _userTimetable = synced;
-      _loading = false;
+      _userTimetable = synced.active;
+      _savedTimetables = synced.saved;
     });
   }
 
@@ -135,6 +138,7 @@ class _TimetableScreenState extends State<TimetableScreen>
   Future<void> _openBuilder({
     UserTimetable? initial,
     bool isAiImport = false,
+    bool createNew = false,
   }) async {
     await Navigator.push<bool>(
       context,
@@ -142,6 +146,7 @@ class _TimetableScreenState extends State<TimetableScreen>
         builder: (_) => CustomTimetableScreen(
           initialTimetable: initial,
           isAiImport: isAiImport,
+          createNew: createNew,
         ),
       ),
     );
@@ -202,42 +207,6 @@ class _TimetableScreenState extends State<TimetableScreen>
         );
       }
     }
-  }
-
-  Future<void> _toggleNotif(bool val) async {
-    if (val) {
-      final success =
-          await NotificationService.scheduleDailyTimetableNotification(
-        hour: _notifTime.hour,
-        minute: _notifTime.minute,
-      );
-      if (!success && mounted) {
-        showUtopiaSnackBar(
-          context,
-          message: 'Failed to schedule reminder.',
-          tone: UtopiaSnackBarTone.error,
-        );
-        return;
-      }
-    } else {
-      await NotificationService.cancelTimetableNotification();
-    }
-    if (mounted) setState(() => _notifEnabled = val);
-  }
-
-  Future<void> _pickNotifTime() async {
-    final t = await showTimePicker(context: context, initialTime: _notifTime);
-    if (t == null || !mounted) return;
-    setState(() => _notifTime = t);
-    if (_notifEnabled) {
-      await NotificationService.scheduleDailyTimetableNotification(
-        hour: t.hour,
-        minute: t.minute,
-      );
-    }
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setInt('timetable_notif_hour', t.hour);
-    await prefs.setInt('timetable_notif_minute', t.minute);
   }
 
   Future<void> _openPublishSheet() async {
@@ -534,6 +503,7 @@ class _TimetableScreenState extends State<TimetableScreen>
   }
 
   Future<void> _adoptPublicTimetable(PublicTimetable item) async {
+    if (_adoptingPublicId != null) return;
     final ui = TimetableUiColors.of(context);
     if (_userTimetable != null) {
       final confirmed = await showDialog<bool>(
@@ -565,14 +535,18 @@ class _TimetableScreenState extends State<TimetableScreen>
           ],
         ),
       );
-      if (confirmed != true) return;
+      if (confirmed != true || !mounted) return;
     }
 
+    setState(() => _adoptingPublicId = item.id);
     try {
       final adopted = await UserTimetableService.adoptPublicTimetable(item);
+      final saved = await UserTimetableService.getSavedTimetables();
       if (mounted) {
         setState(() {
+          _adoptingPublicId = null;
           _userTimetable = adopted;
+          _savedTimetables = saved;
           _showingPublic = false;
         });
         showUtopiaSnackBar(
@@ -583,6 +557,7 @@ class _TimetableScreenState extends State<TimetableScreen>
       }
     } catch (e) {
       if (mounted) {
+        setState(() => _adoptingPublicId = null);
         showUtopiaSnackBar(
           context,
           message: 'Could not adopt: $e',
@@ -720,10 +695,12 @@ class _TimetableScreenState extends State<TimetableScreen>
                                 borderRadius: BorderRadius.circular(14),
                               ),
                             ),
-                            onPressed: () {
-                              Navigator.pop(ctx);
-                              _adoptPublicTimetable(item);
-                            },
+                            onPressed: _adoptingPublicId != null
+                                ? null
+                                : () {
+                                    Navigator.pop(ctx);
+                                    _adoptPublicTimetable(item);
+                                  },
                             child: Text(
                               'Use',
                               style: GoogleFonts.inter(
@@ -740,6 +717,112 @@ class _TimetableScreenState extends State<TimetableScreen>
               ),
             ],
           ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _selectSavedEntry(SavedTimetableEntry entry) async {
+    HapticFeedback.selectionClick();
+    final selected = await UserTimetableService.selectSavedTimetable(entry);
+    final saved = await UserTimetableService.getSavedTimetables();
+    if (!mounted) return;
+    setState(() {
+      _userTimetable = selected;
+      _savedTimetables = saved;
+    });
+  }
+
+  Future<void> _deleteSavedEntry(SavedTimetableEntry entry) async {
+    HapticFeedback.lightImpact();
+    await UserTimetableService.deleteSavedTimetable(entry.id);
+    await _refreshFromCacheOnly();
+  }
+
+  void _showTimetableChooserSheet() {
+    final ui = TimetableUiColors.of(context);
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: Colors.transparent,
+      isScrollControlled: true,
+      builder: (ctx) => Container(
+        padding: EdgeInsets.fromLTRB(
+          20,
+          18,
+          20,
+          MediaQuery.of(ctx).padding.bottom + 18,
+        ),
+        decoration: BoxDecoration(
+          color: ui.surfaceElevated,
+          borderRadius: const BorderRadius.vertical(top: Radius.circular(26)),
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              'Your Timetables',
+              style: GoogleFonts.inter(
+                fontSize: 18,
+                fontWeight: FontWeight.w800,
+                color: ui.text,
+              ),
+            ),
+            const SizedBox(height: 12),
+            for (final entry in _savedTimetables)
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: Icon(
+                  entry.id == _userTimetable?.localId
+                      ? Icons.check_circle_rounded
+                      : Icons.calendar_today_rounded,
+                  color: entry.id == _userTimetable?.localId
+                      ? ui.accent
+                      : ui.textMuted,
+                ),
+                title: Text(
+                  entry.displayTitle,
+                  style: GoogleFonts.inter(
+                    fontWeight: FontWeight.w700,
+                    color: ui.text,
+                  ),
+                ),
+                subtitle: Text(
+                  '${entry.timetable.periods.length} periods',
+                  style: GoogleFonts.inter(fontSize: 12, color: ui.textMuted),
+                ),
+                trailing: IconButton(
+                  icon: Icon(Icons.delete_outline_rounded, color: ui.nowColor),
+                  onPressed: () {
+                    Navigator.pop(ctx);
+                    unawaited(_deleteSavedEntry(entry));
+                  },
+                ),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  unawaited(_selectSavedEntry(entry));
+                },
+              ),
+            const SizedBox(height: 8),
+            FilledButton.icon(
+              style: FilledButton.styleFrom(
+                backgroundColor: ui.accent,
+                foregroundColor: ui.onAccent,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(14),
+                ),
+              ),
+              onPressed: () {
+                Navigator.pop(ctx);
+                _openBuilder(createNew: true);
+              },
+              icon: const Icon(Icons.add_rounded, size: 18),
+              label: Text(
+                'Create New Timetable',
+                style: GoogleFonts.inter(fontWeight: FontWeight.w700),
+              ),
+            ),
+          ],
         ),
       ),
     );
@@ -767,6 +850,36 @@ class _TimetableScreenState extends State<TimetableScreen>
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: Icon(Icons.swap_horiz_rounded, color: ui.accent),
+                title: Text(
+                  'Choose / Switch Timetable',
+                  style: GoogleFonts.inter(
+                    fontWeight: FontWeight.w700,
+                    color: ui.text,
+                  ),
+                ),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  _showTimetableChooserSheet();
+                },
+              ),
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: Icon(Icons.add_circle_outline_rounded, color: ui.accent),
+                title: Text(
+                  'Create New Timetable',
+                  style: GoogleFonts.inter(
+                    fontWeight: FontWeight.w700,
+                    color: ui.text,
+                  ),
+                ),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  _openBuilder(createNew: true);
+                },
+              ),
               if (_userTimetable != null) ...[
                 ListTile(
                   contentPadding: EdgeInsets.zero,
@@ -831,57 +944,6 @@ class _TimetableScreenState extends State<TimetableScreen>
                   _fetchFromCollege();
                 },
               ),
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                secondary: Icon(
-                  Icons.notifications_active_outlined,
-                  color: ui.accent,
-                ),
-                title: Text(
-                  'Daily Reminder',
-                  style: GoogleFonts.inter(
-                    fontWeight: FontWeight.w700,
-                    color: ui.text,
-                  ),
-                ),
-                subtitle: _notifEnabled
-                    ? Text(
-                        _notifTime.format(context),
-                        style: GoogleFonts.inter(
-                          fontSize: 12,
-                          color: ui.textMuted,
-                        ),
-                      )
-                    : null,
-                value: _notifEnabled,
-                onChanged: (val) async {
-                  await _toggleNotif(val);
-                  setModalState(() {});
-                },
-              ),
-              if (_notifEnabled)
-                ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  leading: Icon(Icons.access_time_rounded, color: ui.accent),
-                  title: Text(
-                    'Reminder Time',
-                    style: GoogleFonts.inter(
-                      fontWeight: FontWeight.w700,
-                      color: ui.text,
-                    ),
-                  ),
-                  trailing: Text(
-                    _notifTime.format(context),
-                    style: GoogleFonts.inter(
-                      fontWeight: FontWeight.w700,
-                      color: ui.accent,
-                    ),
-                  ),
-                  onTap: () async {
-                    await _pickNotifTime();
-                    setModalState(() {});
-                  },
-                ),
               if (_userTimetable != null) ...[
                 SwitchListTile(
                   contentPadding: EdgeInsets.zero,
@@ -975,7 +1037,9 @@ class _TimetableScreenState extends State<TimetableScreen>
                 ),
                 const SizedBox(height: 18),
                 Text(
-                  'No Timetable Yet',
+                  _savedTimetables.isNotEmpty
+                      ? 'Choose Your Timetable'
+                      : 'No Timetable Yet',
                   textAlign: TextAlign.center,
                   style: GoogleFonts.inter(
                     fontSize: 20,
@@ -983,6 +1047,68 @@ class _TimetableScreenState extends State<TimetableScreen>
                     color: ui.text,
                   ),
                 ),
+                if (_savedTimetables.isNotEmpty) ...[
+                  const SizedBox(height: 14),
+                  for (final entry in _savedTimetables) ...[
+                    Container(
+                      margin: const EdgeInsets.only(bottom: 10),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 10,
+                      ),
+                      decoration: BoxDecoration(
+                        color: ui.surfaceElevated,
+                        borderRadius: BorderRadius.circular(14),
+                      ),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  entry.displayTitle,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: GoogleFonts.inter(
+                                    fontSize: 14,
+                                    fontWeight: FontWeight.w700,
+                                    color: ui.text,
+                                  ),
+                                ),
+                                Text(
+                                  '${entry.timetable.periods.length} periods',
+                                  style: GoogleFonts.inter(
+                                    fontSize: 11.5,
+                                    color: ui.textMuted,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          TextButton(
+                            onPressed: () => _selectSavedEntry(entry),
+                            child: Text(
+                              'Use',
+                              style: GoogleFonts.inter(
+                                fontWeight: FontWeight.w700,
+                                color: ui.accent,
+                              ),
+                            ),
+                          ),
+                          IconButton(
+                            icon: Icon(
+                              Icons.delete_outline_rounded,
+                              size: 18,
+                              color: ui.textMuted,
+                            ),
+                            onPressed: () => _deleteSavedEntry(entry),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ],
                 const SizedBox(height: 20),
                 SizedBox(
                   width: double.infinity,
@@ -999,7 +1125,7 @@ class _TimetableScreenState extends State<TimetableScreen>
                         borderRadius: BorderRadius.circular(14),
                       ),
                     ),
-                    onPressed: () => _openBuilder(),
+                    onPressed: () => _openBuilder(createNew: true),
                     icon: const Icon(Icons.add_rounded, size: 20),
                     label: FittedBox(
                       fit: BoxFit.scaleDown,
@@ -1084,17 +1210,144 @@ class _TimetableScreenState extends State<TimetableScreen>
     );
   }
 
+  Widget _buildActiveTimetableBar(
+    TimetableUiColors ui,
+    UserTimetable timetable,
+  ) {
+    final activeTitle = timetable.title.trim().isNotEmpty
+        ? timetable.title.trim()
+        : 'My Timetable';
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+      child: Row(
+        children: [
+          Expanded(
+            child: InkWell(
+              onTap: _showTimetableChooserSheet,
+              borderRadius: BorderRadius.circular(999),
+              child: Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 7,
+                ),
+                decoration: BoxDecoration(
+                  color: ui.surface,
+                  borderRadius: BorderRadius.circular(999),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      Icons.calendar_today_rounded,
+                      size: 13,
+                      color: ui.accent,
+                    ),
+                    const SizedBox(width: 7),
+                    Flexible(
+                      child: Text(
+                        activeTitle,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: GoogleFonts.inter(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w700,
+                          color: ui.text,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 4),
+                    Icon(
+                      Icons.keyboard_arrow_down_rounded,
+                      size: 16,
+                      color: ui.textMuted,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(width: 8),
+          InkWell(
+            onTap: () => _openBuilder(createNew: true),
+            borderRadius: BorderRadius.circular(999),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+              decoration: BoxDecoration(
+                color: ui.accent.withValues(alpha: 0.14),
+                borderRadius: BorderRadius.circular(999),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(Icons.add_rounded, size: 14, color: ui.accent),
+                  const SizedBox(width: 4),
+                  Text(
+                    'New',
+                    style: GoogleFonts.inter(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                      color: ui.accent,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildMyTimetableBody(TimetableUiColors ui) {
     final timetable = _userTimetable;
     if (timetable == null) return _buildEmptyState(ui);
 
-    if (_isWeekView) {
-      return Padding(
-        padding: const EdgeInsets.fromLTRB(12, 2, 12, 16),
-        child: SingleChildScrollView(
-          physics: const BouncingScrollPhysics(),
-          child: TimetableWeekGrid(timetable: timetable),
+    final tipBox = DoYouKnowBox(
+      sectionId: 'timetable',
+      margin: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+      tips: [
+        DoYouKnowTip(
+          title: 'Switch Day & Week view',
+          description:
+              'Jump between today\'s timeline and the full weekly grid.',
+          actionLabel: _isWeekView ? 'Day' : 'Week',
+          onAction: _toggleWeekView,
         ),
+        DoYouKnowTip(
+          title: 'Use a classmate\'s timetable',
+          description:
+              'Browse Public schedules and import in one tap.',
+          actionLabel: 'Browse',
+          onAction: () {
+            HapticFeedback.selectionClick();
+            setState(() => _showingPublic = true);
+          },
+        ),
+        DoYouKnowTip(
+          title: 'Build with AI or Portal',
+          description:
+              'Open ⋯ to import via AI prompt or college portal.',
+          actionLabel: 'Options',
+          onAction: _showOptionsSheet,
+        ),
+      ],
+    );
+
+    if (_isWeekView) {
+      return Column(
+        children: [
+          _buildActiveTimetableBar(ui, timetable),
+          tipBox,
+          Expanded(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(12, 2, 12, 16),
+              child: SingleChildScrollView(
+                physics: const BouncingScrollPhysics(),
+                child: TimetableWeekGrid(timetable: timetable),
+              ),
+            ),
+          ),
+        ],
       );
     }
 
@@ -1104,6 +1357,8 @@ class _TimetableScreenState extends State<TimetableScreen>
 
     return Column(
       children: [
+        _buildActiveTimetableBar(ui, timetable),
+        tipBox,
         Padding(
           padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
           child: Row(
@@ -1517,11 +1772,22 @@ class _TimetableScreenState extends State<TimetableScreen>
                                     borderRadius: BorderRadius.circular(12),
                                   ),
                                 ),
-                                onPressed: () => _adoptPublicTimetable(item),
-                                child: const FittedBox(
-                                  fit: BoxFit.scaleDown,
-                                  child: Text('Use'),
-                                ),
+                                onPressed: _adoptingPublicId != null
+                                    ? null
+                                    : () => _adoptPublicTimetable(item),
+                                child: _adoptingPublicId == item.id
+                                    ? SizedBox(
+                                        width: 16,
+                                        height: 16,
+                                        child: CircularProgressIndicator(
+                                          strokeWidth: 2,
+                                          color: ui.onAccent,
+                                        ),
+                                      )
+                                    : const FittedBox(
+                                        fit: BoxFit.scaleDown,
+                                        child: Text('Use'),
+                                      ),
                               ),
                             ),
                           ],

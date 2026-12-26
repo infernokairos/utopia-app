@@ -15,6 +15,7 @@ import '../services/follow_service.dart';
 import '../theme/m3_expressive_theme.dart';
 import '../widgets/app_motion.dart';
 import '../widgets/desktop_shell_scope.dart';
+import '../widgets/do_you_know_box.dart';
 import '../widgets/m3_expressive_shape_loader.dart';
 import '../widgets/superuser_badge.dart';
 import '../widgets/utopia_snackbar.dart';
@@ -1265,6 +1266,48 @@ class _FriendsScreenState extends State<FriendsScreen> {
                 ),
               ),
 
+              // ── 3b. Discovery Tip Box ─────────────────────────────────────
+              SliverToBoxAdapter(
+                child: DoYouKnowBox(
+                  sectionId: 'friends',
+                  margin: const EdgeInsets.fromLTRB(20, 0, 20, 12),
+                  tips: [
+                    DoYouKnowTip(
+                      title: 'Filter unread or online',
+                      description:
+                          'Jump straight to unread chats or online friends.',
+                      actionLabel: _activeFilter == _FriendsFilter.unread
+                          ? 'All'
+                          : 'Unread',
+                      onAction: () => setState(() {
+                        _activeFilter = _activeFilter == _FriendsFilter.unread
+                            ? _FriendsFilter.all
+                            : _FriendsFilter.unread;
+                      }),
+                    ),
+                    DoYouKnowTip(
+                      title: 'Check pending link requests',
+                      description:
+                          'Tap the top-right icon to accept incoming requests.',
+                      actionLabel: 'Requests',
+                      onAction: () {
+                        _searchFocusNode.unfocus();
+                        Navigator.of(context).push(
+                          buildForwardRoute(
+                            FollowRequestsScreen(currentUid: _currentUid),
+                          ),
+                        );
+                      },
+                    ),
+                    const DoYouKnowTip(
+                      title: 'Wave from People',
+                      description:
+                          'Long-press anyone in People to quick-peek and wave.',
+                    ),
+                  ],
+                ),
+              ),
+
               // ── 4. Pending Link Requests Inline Banner ────────────────────
               if (_pendingRequestsCount > 0)
                 SliverToBoxAdapter(
@@ -1467,7 +1510,10 @@ class _FriendsScreenState extends State<FriendsScreen> {
       backgroundColor: cs.surfaceContainerLowest,
       body: Row(
         children: [
-          SizedBox(width: 360, child: listPane),
+          SizedBox(
+            width: (MediaQuery.sizeOf(context).width * 0.30).clamp(320.0, 400.0),
+            child: listPane,
+          ),
           VerticalDivider(
             width: 1,
             thickness: 1,

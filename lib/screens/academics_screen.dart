@@ -11,11 +11,13 @@ import '../main.dart';
 import '../models/academic_resource_model.dart';
 import '../services/academics_offline_service.dart';
 import '../services/academics_service.dart';
+import '../services/appearance_prefs.dart';
 import '../services/google_icon_service.dart';
 import '../services/moderation_service.dart';
 import '../theme/m3_expressive_theme.dart';
 import '../widgets/academics_widgets.dart';
 import '../widgets/app_motion.dart';
+import '../widgets/do_you_know_box.dart';
 import '../widgets/google_icon_picker.dart';
 import '../widgets/m3_expressive_shape_loader.dart';
 import '../widgets/utopia_snackbar.dart';
@@ -317,7 +319,6 @@ class _AcademicsScreenState extends State<AcademicsScreen> {
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
-      useSafeArea: true,
       backgroundColor: Colors.transparent,
       builder: (_) => AcademicShareSheet(resource: item),
     );
@@ -379,10 +380,10 @@ class _AcademicsScreenState extends State<AcademicsScreen> {
     final cs = Theme.of(context).colorScheme;
     final action = await showModalBottomSheet<String>(
       context: context,
-      useSafeArea: true,
       showDragHandle: true,
       backgroundColor: cs.surfaceContainerLow,
       builder: (sheetCtx) => SafeArea(
+        top: false,
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -1269,7 +1270,7 @@ class _AcademicsScreenState extends State<AcademicsScreen> {
                                 Text.rich(
                                   TextSpan(
                                     text: 'academics',
-                                    style: GoogleFonts.inter(
+                                    style: AppearancePrefs.displayStyle(
                                       color: cs.onSurface,
                                       fontSize: 32,
                                       fontWeight: FontWeight.w700,
@@ -1513,6 +1514,56 @@ class _AcademicsScreenState extends State<AcademicsScreen> {
                           ],
                         ),
                       ),
+                    ),
+                  ),
+
+                  SliverToBoxAdapter(
+                    child: DoYouKnowBox(
+                      sectionId: 'academics',
+                      margin: EdgeInsets.fromLTRB(
+                        isWide ? 24 : 20,
+                        0,
+                        isWide ? 24 : 20,
+                        14,
+                      ),
+                      tips: [
+                        DoYouKnowTip(
+                          title: 'Search all semesters at once',
+                          description:
+                              'Tap the Sem pill in search to toggle All Sem.',
+                          actionLabel: _searchScope ==
+                                  AcademicSearchScope.currentSemester
+                              ? 'All Sem'
+                              : 'Sem $_activeSemester',
+                          onAction: () {
+                            setState(() {
+                              _searchScope = _searchScope ==
+                                      AcademicSearchScope.currentSemester
+                                  ? AcademicSearchScope.allSemesters
+                                  : AcademicSearchScope.currentSemester;
+                            });
+                          },
+                        ),
+                        DoYouKnowTip(
+                          title: 'Switch sem or branch anytime',
+                          description:
+                              'Tap Sem $_activeSemester • $_selectedBranch above to change scope.',
+                          actionLabel: 'Change',
+                          onAction: _openContextSheet,
+                        ),
+                        DoYouKnowTip(
+                          title: 'Save notes for offline',
+                          description:
+                              'Download a semester to read without internet.',
+                          actionLabel: 'Downloads',
+                          onAction: _openDownloadScreen,
+                        ),
+                        const DoYouKnowTip(
+                          title: 'Paste a resource ID to open',
+                          description:
+                              'Long-press any note to share its ID, or paste in search.',
+                        ),
+                      ],
                     ),
                   ),
 

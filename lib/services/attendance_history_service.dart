@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -29,6 +30,60 @@ class SubjectDelta {
 
   bool get hasChanged =>
       deltaPercentage.abs() > 0.01 || attendedDelta != 0 || heldDelta != 0;
+}
+
+class TodaySubjectChange {
+  final String subjectName;
+  final int attendedDelta;
+  final int heldDelta;
+  final int missedDelta;
+  final double deltaPercentage;
+  final DateTime? lastIncreasedAt;
+  final DateTime? lastChangedAt;
+
+  const TodaySubjectChange({
+    required this.subjectName,
+    required this.attendedDelta,
+    required this.heldDelta,
+    required this.missedDelta,
+    required this.deltaPercentage,
+    this.lastIncreasedAt,
+    this.lastChangedAt,
+  });
+
+  bool get hasChange =>
+      attendedDelta != 0 || heldDelta != 0 || deltaPercentage.abs() >= 0.05;
+
+  /// True when the subject gained attendance today without a net drop in percentage.
+  bool get isIncreasedToday =>
+      deltaPercentage > 0.005 || (attendedDelta > 0 && deltaPercentage >= -0.005);
+}
+
+class TodayOverviewSummary {
+  final int attendedDelta;
+  final int heldDelta;
+  final int missedDelta;
+  final double deltaPercentage;
+  final Map<String, TodaySubjectChange> subjectChangesByKey;
+
+  const TodayOverviewSummary({
+    required this.attendedDelta,
+    required this.heldDelta,
+    required this.missedDelta,
+    required this.deltaPercentage,
+    required this.subjectChangesByKey,
+  });
+
+  static const empty = TodayOverviewSummary(
+    attendedDelta: 0,
+    heldDelta: 0,
+    missedDelta: 0,
+    deltaPercentage: 0.0,
+    subjectChangesByKey: {},
+  );
+
+  bool get hasChange =>
+      attendedDelta != 0 || heldDelta != 0 || deltaPercentage.abs() >= 0.05;
 }
 
 class AttendanceComparison {
@@ -149,9 +204,98 @@ class DailyAttendancePoint {
     final ampm = timestamp.hour >= 12 ? 'PM' : 'AM';
     return '$hour12:$minStr $ampm';
   }
+
+  /// True when this checkpoint was seeded from a saved snapshot on an earlier day.
+  bool get isPriorDayBaseline {
+    if (dateKey.isEmpty) return false;
+    final pointDate =
+        "${timestamp.year}-${timestamp.month.toString().padLeft(2, '0')}-${timestamp.day.toString().padLeft(2, '0')}";
+    return pointDate != dateKey;
+  }
+
+  String get dayTimeLabel {
+    if (!isPriorDayBaseline) return timeFormatted;
+    final ref = DateTime.tryParse(dateKey);
+    if (ref != null) {
+      final pointDay = DateTime(timestamp.year, timestamp.month, timestamp.day);
+      final refDay = DateTime(ref.year, ref.month, ref.day);
+      if (refDay.difference(pointDay).inDays == 1) {
+        return 'Yesterday, $timeFormatted';
+      }
+    }
+    const months = [
+      'Jan',
+      'Feb',
+      'Mar',
+      'Apr',
+      'May',
+      'Jun',
+      'Jul',
+      'Aug',
+      'Sep',
+      'Oct',
+      'Nov',
+      'Dec',
+    ];
+    return '${months[timestamp.month - 1]} ${timestamp.day}, $timeFormatted';
+  }
+
+  String get compactTimeLabel {
+    if (!isPriorDayBaseline) return timeFormatted;
+    final ref = DateTime.tryParse(dateKey);
+    if (ref != null) {
+      final pointDay = DateTime(timestamp.year, timestamp.month, timestamp.day);
+      final refDay = DateTime(ref.year, ref.month, ref.day);
+      if (refDay.difference(pointDay).inDays == 1) {
+        return 'Yesterday';
+      }
+    }
+    const months = [
+      'Jan',
+      'Feb',
+      'Mar',
+      'Apr',
+      'May',
+      'Jun',
+      'Jul',
+      'Aug',
+      'Sep',
+      'Oct',
+      'Nov',
+      'Dec',
+    ];
+    return '${months[timestamp.month - 1]} ${timestamp.day}';
+  }
 }
 
 class AttendanceHistoryService {
+  @visibleForTesting
+  static DateTime Function() nowProvider = DateTime.now;
+
+  static final Map<String, Future<void>> _rollQueues = {};
+
+  static Future<T> _enqueue<T>(
+    String roll,
+    Future<T> Function() action,
+  ) {
+    final prev = _rollQueues[roll] ?? Future<void>.value();
+    final completer = Completer<T>();
+    final next = prev.catchError((_) {}).then((_) async {
+      try {
+        final result = await action();
+        if (!completer.isCompleted) completer.complete(result);
+      } catch (e, st) {
+        if (!completer.isCompleted) completer.completeError(e, st);
+      }
+    });
+    _rollQueues[roll] = next.whenComplete(() {
+      if (identical(_rollQueues[roll], next)) {
+        _rollQueues.remove(roll);
+      }
+    });
+    return completer.future;
+  }
+
   static String _currKey(String roll) =>
       'attendance_history_curr_${roll.trim().toUpperCase()}';
   static String _prevKey(String roll) =>
@@ -160,26 +304,55 @@ class AttendanceHistoryService {
       'daily_attendance_bubbles_${roll.trim().toUpperCase()}';
   static String _dailyDateKey(String roll) =>
       'daily_attendance_date_${roll.trim().toUpperCase()}';
+  static String _carryoverKey(String roll) =>
+      'daily_attendance_carryover_${roll.trim().toUpperCase()}';
+  static String _carryoverConsumedDateKey(String roll) =>
+      'daily_attendance_seeded_date_${roll.trim().toUpperCase()}';
 
-  static String _todayDateKey() {
-    final now = DateTime.now();
-    return "${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}";
-  }
+  static String _dateKeyFor(DateTime dt) =>
+      "${dt.year}-${dt.month.toString().padLeft(2, '0')}-${dt.day.toString().padLeft(2, '0')}";
+
+  static String _todayDateKey() => _dateKeyFor(nowProvider());
 
   /// Fetches today's saved bubble points.
-  /// If stored points belong to a previous day (yesterday or older), clears them automatically!
+  /// When rolling over to a new day, archives the prior day's last point as
+  /// carryover before clearing the previous day's bubbles.
   static Future<List<DailyAttendancePoint>> getTodayDailyPoints(
       String rollNumber) async {
     final roll = rollNumber.trim().toUpperCase();
     if (roll.isEmpty) return const [];
+    return _enqueue(roll, () => _getTodayDailyPointsUnlocked(roll));
+  }
 
+  static Future<List<DailyAttendancePoint>> _getTodayDailyPointsUnlocked(
+      String roll) async {
     try {
       final prefs = await SharedPreferences.getInstance();
       final storedDate = prefs.getString(_dailyDateKey(roll));
       final todayStr = _todayDateKey();
 
-      // Refresh / wipe if stored date is NOT today!
+      // Archive prior day's final point before wiping stale bubbles.
       if (storedDate != todayStr) {
+        final staleRaw = prefs.getString(_dailyPointsKey(roll));
+        if (staleRaw != null && staleRaw.isNotEmpty) {
+          try {
+            final List<dynamic> decoded = jsonDecode(staleRaw);
+            final stalePoints = decoded
+                .map((item) =>
+                    DailyAttendancePoint.fromJson(item as Map<String, dynamic>))
+                .where((p) => p.overallPercentage > 0 || p.totalClasses > 0)
+                .toList();
+            if (stalePoints.isNotEmpty) {
+              final lastStale = stalePoints.last;
+              if (_dateKeyFor(lastStale.timestamp) != todayStr) {
+                await prefs.setString(
+                  _carryoverKey(roll),
+                  jsonEncode(lastStale.toJson()),
+                );
+              }
+            }
+          } catch (_) {}
+        }
         await prefs.remove(_dailyPointsKey(roll));
         await prefs.setString(_dailyDateKey(roll), todayStr);
         return const [];
@@ -200,6 +373,171 @@ class AttendanceHistoryService {
     }
   }
 
+  static List<Map<String, dynamic>> _normalizeSubjects(
+      List<dynamic> rawSubjects) {
+    return rawSubjects
+        .whereType<Map>()
+        .map((raw) {
+          final s = Map<String, dynamic>.from(raw);
+          return <String, dynamic>{
+            'subject': (s['subject'] ?? '').toString(),
+            'totalClasses': (s['totalClasses'] as num?)?.toInt() ?? 0,
+            'attendedClasses': (s['attendedClasses'] as num?)?.toInt() ?? 0,
+            'percentage': (s['percentage'] as num?)?.toDouble() ?? 0.0,
+          };
+        })
+        .toList();
+  }
+
+  static Map<String, dynamic>? _parseSnapshotCandidate(
+    String? rawJson,
+    String todayStr,
+    DateTime todayStart, {
+    bool isCacheWrapper = false,
+  }) {
+    if (rawJson == null || rawJson.isEmpty) return null;
+    try {
+      final decoded = jsonDecode(rawJson);
+      if (decoded is! Map<String, dynamic>) return null;
+
+      final String? tsStr;
+      final Map<String, dynamic> payload;
+      if (isCacheWrapper) {
+        tsStr = decoded['cachedAt'] as String?;
+        final rawData = decoded['data'];
+        if (rawData is! Map) return null;
+        payload = Map<String, dynamic>.from(rawData);
+      } else {
+        tsStr = decoded['timestamp'] as String?;
+        payload = decoded;
+      }
+
+      final ts = tsStr != null ? DateTime.tryParse(tsStr) : null;
+      if (ts == null) return null;
+      if (!ts.isBefore(todayStart) || _dateKeyFor(ts) == todayStr) return null;
+
+      final overall = (payload['overallPercentage'] as num?)?.toDouble() ?? 0.0;
+      final totalClasses = (payload['totalClasses'] as num?)?.toInt() ?? 0;
+      final totalAttended = (payload['totalAttended'] as num?)?.toInt() ?? 0;
+      if (overall <= 0 && totalClasses <= 0) return null;
+
+      return {
+        'timestamp': ts,
+        'overallPercentage': overall,
+        'totalClasses': totalClasses,
+        'totalAttended': totalAttended,
+        'subjects': _normalizeSubjects(
+          payload['subjects'] as List<dynamic>? ?? const [],
+        ),
+      };
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static Map<String, dynamic>? _findPriorDaySnapshot(
+    SharedPreferences prefs,
+    String roll,
+    String todayStr,
+    DateTime now, {
+    Map<String, dynamic>? explicitPriorSnapshot,
+  }) {
+    final todayStart = DateTime(now.year, now.month, now.day);
+    final candidates = <Map<String, dynamic>>[];
+
+    if (explicitPriorSnapshot != null) {
+      final tsStr = explicitPriorSnapshot['timestamp'] as String?;
+      final ts = tsStr != null ? DateTime.tryParse(tsStr) : null;
+      final overall =
+          (explicitPriorSnapshot['overallPercentage'] as num?)?.toDouble() ??
+              0.0;
+      final totalClasses =
+          (explicitPriorSnapshot['totalClasses'] as num?)?.toInt() ?? 0;
+      if (ts != null &&
+          ts.isBefore(todayStart) &&
+          _dateKeyFor(ts) != todayStr &&
+          (overall > 0 || totalClasses > 0)) {
+        candidates.add({
+          'timestamp': ts,
+          'overallPercentage': overall,
+          'totalClasses': totalClasses,
+          'totalAttended':
+              (explicitPriorSnapshot['totalAttended'] as num?)?.toInt() ?? 0,
+          'subjects': _normalizeSubjects(
+            explicitPriorSnapshot['subjects'] as List<dynamic>? ?? const [],
+          ),
+        });
+      }
+    }
+
+    for (final entry in <(String?, bool)>[
+      (prefs.getString(_currKey(roll)), false),
+      (prefs.getString(_prevKey(roll)), false),
+      (prefs.getString(_carryoverKey(roll)), false),
+      (prefs.getString('attendance_cache_local_$roll'), true),
+    ]) {
+      final parsed = _parseSnapshotCandidate(
+        entry.$1,
+        todayStr,
+        todayStart,
+        isCacheWrapper: entry.$2,
+      );
+      if (parsed != null) candidates.add(parsed);
+    }
+
+    if (candidates.isEmpty) return null;
+    candidates.sort(
+      (a, b) =>
+          (b['timestamp'] as DateTime).compareTo(a['timestamp'] as DateTime),
+    );
+    return candidates.first;
+  }
+
+  static bool _isCompatibleSnapshot(
+    Map<String, dynamic> prior,
+    int curTotalClasses,
+    List<Map<String, dynamic>> curSubjects,
+  ) {
+    final priorClasses = (prior['totalClasses'] as num?)?.toInt() ?? 0;
+    if (curTotalClasses >= priorClasses) return true;
+    final priorSubjects =
+        (prior['subjects'] as List<dynamic>? ?? const [])
+            .cast<Map<String, dynamic>>();
+    if (priorSubjects.isEmpty || curSubjects.isEmpty) return true;
+
+    final priorKeys = priorSubjects
+        .map((s) => (s['subject'] ?? '').toString().trim().toLowerCase())
+        .where((k) => k.isNotEmpty)
+        .toSet();
+    for (final s in curSubjects) {
+      final key = (s['subject'] ?? '').toString().trim().toLowerCase();
+      if (key.isNotEmpty && priorKeys.contains(key)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  static bool _hasSnapshotChanged(
+    Map<String, dynamic> prior,
+    double curOverall,
+    int curTotalClasses,
+    int curTotalAttended,
+    List<Map<String, dynamic>> curSubjects,
+  ) {
+    final priorOverall = (prior['overallPercentage'] as num?)?.toDouble() ?? 0.0;
+    final priorClasses = (prior['totalClasses'] as num?)?.toInt() ?? 0;
+    final priorAttended = (prior['totalAttended'] as num?)?.toInt() ?? 0;
+    final priorSubjects =
+        (prior['subjects'] as List<dynamic>? ?? const [])
+            .cast<Map<String, dynamic>>();
+
+    return (curOverall - priorOverall).abs() >= 0.001 ||
+        curTotalAttended != priorAttended ||
+        curTotalClasses != priorClasses ||
+        _subjectsChanged(priorSubjects, curSubjects);
+  }
+
   /// Records a new timed bubble point for today when attendance changes (or baseline),
   /// or whenever [force] is true for manual checkpoints.
   static Future<DailyAttendancePoint?> recordDailyPoint(
@@ -209,21 +547,168 @@ class AttendanceHistoryService {
   }) async {
     final roll = rollNumber.trim().toUpperCase();
     if (roll.isEmpty) return null;
+    return _enqueue(
+      roll,
+      () => _recordDailyPointUnlocked(roll, data, force: force),
+    );
+  }
 
+  static Future<DailyAttendancePoint?> _recordDailyPointUnlocked(
+    String roll,
+    Map<String, dynamic> data, {
+    bool force = false,
+    Map<String, dynamic>? explicitPriorSnapshot,
+  }) async {
     try {
       final prefs = await SharedPreferences.getInstance();
       final todayStr = _todayDateKey();
-      final existingPoints = await getTodayDailyPoints(roll);
+      var existingPoints = await _getTodayDailyPointsUnlocked(roll);
 
-      final now = DateTime.now();
+      final now = nowProvider();
       final overall = (data['overallPercentage'] as num?)?.toDouble() ?? 0.0;
       final totalClasses = (data['totalClasses'] as num?)?.toInt() ?? 0;
       final totalAttended = (data['totalAttended'] as num?)?.toInt() ?? 0;
 
       if (overall <= 0 && totalClasses <= 0) return null;
 
-      final subjectsList = (data['subjects'] as List<dynamic>? ?? const [])
-          .cast<Map<String, dynamic>>();
+      final subjectsList = _normalizeSubjects(
+        data['subjects'] as List<dynamic>? ?? const [],
+      );
+      final consumedDate = prefs.getString(_carryoverConsumedDateKey(roll));
+
+      // First sync of the day: seed baseline from prior saved attendance if
+      // attendance already changed since the last saved snapshot (e.g. morning
+      // classes added before the user opened the app in the afternoon).
+      if (existingPoints.isEmpty) {
+        if (consumedDate != todayStr) {
+          final prior = _findPriorDaySnapshot(
+            prefs,
+            roll,
+            todayStr,
+            now,
+            explicitPriorSnapshot: explicitPriorSnapshot,
+          );
+          if (prior != null &&
+              _isCompatibleSnapshot(prior, totalClasses, subjectsList) &&
+              _hasSnapshotChanged(
+                prior,
+                overall,
+                totalClasses,
+                totalAttended,
+                subjectsList,
+              )) {
+            final priorTs = prior['timestamp'] as DateTime;
+            final priorOverall =
+                (prior['overallPercentage'] as num?)?.toDouble() ?? 0.0;
+            final priorClasses = (prior['totalClasses'] as num?)?.toInt() ?? 0;
+            final priorAttended =
+                (prior['totalAttended'] as num?)?.toInt() ?? 0;
+            final priorSubjects =
+                (prior['subjects'] as List<dynamic>? ?? const [])
+                    .cast<Map<String, dynamic>>();
+
+            final baselinePoint = DailyAttendancePoint(
+              id: 'baseline_${priorTs.millisecondsSinceEpoch}',
+              timestamp: priorTs,
+              dateKey: todayStr,
+              overallPercentage: priorOverall,
+              totalClasses: priorClasses,
+              totalAttended: priorAttended,
+              deltaOverall: 0.0,
+              deltaAttended: 0,
+              deltaHeld: 0,
+              subjects: priorSubjects,
+            );
+
+            final currentPoint = DailyAttendancePoint(
+              id: '${now.millisecondsSinceEpoch}',
+              timestamp: now,
+              dateKey: todayStr,
+              overallPercentage: overall,
+              totalClasses: totalClasses,
+              totalAttended: totalAttended,
+              deltaOverall: overall - priorOverall,
+              deltaAttended: totalAttended - priorAttended,
+              deltaHeld: totalClasses - priorClasses,
+              subjects: subjectsList,
+            );
+
+            final seededList = [baselinePoint, currentPoint];
+            await prefs.setString(
+              _dailyPointsKey(roll),
+              jsonEncode(seededList.map((p) => p.toJson()).toList()),
+            );
+            await prefs.setString(_dailyDateKey(roll), todayStr);
+            await prefs.setString(_carryoverConsumedDateKey(roll), todayStr);
+            return currentPoint;
+          }
+        }
+        await prefs.setString(_carryoverConsumedDateKey(roll), todayStr);
+      } else if (consumedDate != todayStr &&
+          existingPoints.length == 1 &&
+          existingPoints.first.deltaHeld == 0 &&
+          existingPoints.first.deltaAttended == 0 &&
+          !existingPoints.first.isPriorDayBaseline) {
+        // Recover missing prior-day baseline if today's first point was stored
+        // before baseline carryover existed.
+        final first = existingPoints.first;
+        final prior = _findPriorDaySnapshot(
+          prefs,
+          roll,
+          todayStr,
+          now,
+          explicitPriorSnapshot: explicitPriorSnapshot,
+        );
+        if (prior != null &&
+            _isCompatibleSnapshot(prior, first.totalClasses, first.subjects) &&
+            _hasSnapshotChanged(
+              prior,
+              first.overallPercentage,
+              first.totalClasses,
+              first.totalAttended,
+              first.subjects,
+            )) {
+          final priorTs = prior['timestamp'] as DateTime;
+          final priorOverall =
+              (prior['overallPercentage'] as num?)?.toDouble() ?? 0.0;
+          final priorClasses = (prior['totalClasses'] as num?)?.toInt() ?? 0;
+          final priorAttended = (prior['totalAttended'] as num?)?.toInt() ?? 0;
+          final priorSubjects =
+              (prior['subjects'] as List<dynamic>? ?? const [])
+                  .cast<Map<String, dynamic>>();
+
+          final baselinePoint = DailyAttendancePoint(
+            id: 'baseline_${priorTs.millisecondsSinceEpoch}',
+            timestamp: priorTs,
+            dateKey: todayStr,
+            overallPercentage: priorOverall,
+            totalClasses: priorClasses,
+            totalAttended: priorAttended,
+            deltaOverall: 0.0,
+            deltaAttended: 0,
+            deltaHeld: 0,
+            subjects: priorSubjects,
+          );
+          final recomputedFirst = DailyAttendancePoint(
+            id: first.id,
+            timestamp: first.timestamp,
+            dateKey: first.dateKey,
+            overallPercentage: first.overallPercentage,
+            totalClasses: first.totalClasses,
+            totalAttended: first.totalAttended,
+            deltaOverall: first.overallPercentage - priorOverall,
+            deltaAttended: first.totalAttended - priorAttended,
+            deltaHeld: first.totalClasses - priorClasses,
+            subjects: first.subjects,
+          );
+          existingPoints = [baselinePoint, recomputedFirst];
+          await prefs.setString(
+            _dailyPointsKey(roll),
+            jsonEncode(existingPoints.map((p) => p.toJson()).toList()),
+          );
+        }
+        await prefs.setString(_carryoverConsumedDateKey(roll), todayStr);
+      }
 
       double deltaOverall = 0.0;
       int deltaAttended = 0;
@@ -258,18 +743,11 @@ class AttendanceHistoryService {
         deltaOverall: deltaOverall,
         deltaAttended: deltaAttended,
         deltaHeld: deltaHeld,
-        subjects: subjectsList
-            .map((s) => {
-                  'subject': (s['subject'] ?? '').toString(),
-                  'totalClasses': (s['totalClasses'] as num?)?.toInt() ?? 0,
-                  'attendedClasses':
-                      (s['attendedClasses'] as num?)?.toInt() ?? 0,
-                  'percentage': (s['percentage'] as num?)?.toDouble() ?? 0.0,
-                })
-            .toList(),
+        subjects: subjectsList,
       );
 
-      final updatedList = List<DailyAttendancePoint>.from(existingPoints)..add(newPoint);
+      final updatedList = List<DailyAttendancePoint>.from(existingPoints)
+        ..add(newPoint);
 
       await prefs.setString(
           _dailyPointsKey(roll),
@@ -308,10 +786,14 @@ class AttendanceHistoryService {
   static Future<void> deleteDailyPoint(String rollNumber, String pointId) async {
     final roll = rollNumber.trim().toUpperCase();
     if (roll.isEmpty || pointId.isEmpty) return;
+    return _enqueue(roll, () => _deleteDailyPointUnlocked(roll, pointId));
+  }
 
+  static Future<void> _deleteDailyPointUnlocked(
+      String roll, String pointId) async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      final existingPoints = await getTodayDailyPoints(roll);
+      final existingPoints = await _getTodayDailyPointsUnlocked(roll);
       final remaining =
           existingPoints.where((p) => p.id != pointId).toList();
 
@@ -357,6 +839,7 @@ class AttendanceHistoryService {
         _dailyPointsKey(roll),
         jsonEncode(recomputed.map((p) => p.toJson()).toList()),
       );
+      await prefs.setString(_carryoverConsumedDateKey(roll), _todayDateKey());
     } catch (e) {
       debugPrint('AttendanceHistoryService: deleteDailyPoint error: $e');
     }
@@ -413,18 +896,78 @@ class AttendanceHistoryService {
     return changes;
   }
 
+  /// Summarizes net today's changes and latest increase timestamps across [points].
+  static TodayOverviewSummary summarizeTodayPoints(
+    List<DailyAttendancePoint> points,
+  ) {
+    if (points.length < 2) return TodayOverviewSummary.empty;
+
+    final baseline = points.first;
+    final latest = points.last;
+
+    final lastIncreasedByKey = <String, DateTime>{};
+    final lastChangedByKey = <String, DateTime>{};
+
+    for (int i = 1; i < points.length; i++) {
+      final prev = points[i - 1];
+      final cur = points[i];
+      for (final diff in diffCheckpointSubjects(cur, prev)) {
+        final key = diff.subjectName.trim().toLowerCase();
+        if (key.isEmpty) continue;
+        lastChangedByKey[key] = cur.timestamp;
+        if (diff.deltaPercentage > 0.005 ||
+            (diff.attendedDelta > 0 && diff.deltaPercentage >= -0.005)) {
+          lastIncreasedByKey[key] = cur.timestamp;
+        }
+      }
+    }
+
+    final subjectChangesByKey = <String, TodaySubjectChange>{};
+    for (final diff in diffCheckpointSubjects(latest, baseline)) {
+      final key = diff.subjectName.trim().toLowerCase();
+      if (key.isEmpty) continue;
+      final missed = diff.heldDelta > diff.attendedDelta
+          ? diff.heldDelta - diff.attendedDelta
+          : 0;
+      subjectChangesByKey[key] = TodaySubjectChange(
+        subjectName: diff.subjectName,
+        attendedDelta: diff.attendedDelta,
+        heldDelta: diff.heldDelta,
+        missedDelta: missed,
+        deltaPercentage: diff.deltaPercentage,
+        lastIncreasedAt: lastIncreasedByKey[key],
+        lastChangedAt: lastChangedByKey[key],
+      );
+    }
+
+    final netHeld = latest.totalClasses - baseline.totalClasses;
+    final netAttended = latest.totalAttended - baseline.totalAttended;
+    final netMissed = netHeld > netAttended ? netHeld - netAttended : 0;
+
+    return TodayOverviewSummary(
+      attendedDelta: netAttended,
+      heldDelta: netHeld,
+      missedDelta: netMissed,
+      deltaPercentage: latest.overallPercentage - baseline.overallPercentage,
+      subjectChangesByKey: subjectChangesByKey,
+    );
+  }
+
   /// Clears stored daily bubble points for the roll number.
   static Future<void> clearDailyPoints(String rollNumber) async {
     final roll = rollNumber.trim().toUpperCase();
     if (roll.isEmpty) return;
-
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.remove(_dailyPointsKey(roll));
-      await prefs.remove(_dailyDateKey(roll));
-    } catch (e) {
-      debugPrint('AttendanceHistoryService: clearDailyPoints error: $e');
-    }
+    return _enqueue(roll, () async {
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.remove(_dailyPointsKey(roll));
+        await prefs.remove(_dailyDateKey(roll));
+        await prefs.remove(_carryoverKey(roll));
+        await prefs.remove(_carryoverConsumedDateKey(roll));
+      } catch (e) {
+        debugPrint('AttendanceHistoryService: clearDailyPoints error: $e');
+      }
+    });
   }
 
   /// Saves current snapshot and promotes earlier snapshot to previous snapshot if timestamp differs.
@@ -434,40 +977,47 @@ class AttendanceHistoryService {
   ) async {
     final roll = rollNumber.trim().toUpperCase();
     if (roll.isEmpty) return;
+    return _enqueue(roll, () => _recordSnapshotUnlocked(roll, data));
+  }
 
+  static Future<void> _recordSnapshotUnlocked(
+    String roll,
+    Map<String, dynamic> data,
+  ) async {
     try {
+      if (data['fromCache'] == true || data['attendanceUnavailable'] == true) {
+        return;
+      }
+      final overall = (data['overallPercentage'] as num?)?.toDouble() ?? 0.0;
+      final totalClasses = (data['totalClasses'] as num?)?.toInt() ?? 0;
+      final totalAttended = (data['totalAttended'] as num?)?.toInt() ?? 0;
+      final subjectsList = _normalizeSubjects(
+        data['subjects'] as List<dynamic>? ?? const [],
+      );
+      if (overall <= 0 && totalClasses <= 0 && subjectsList.isEmpty) {
+        return;
+      }
+
       final prefs = await SharedPreferences.getInstance();
       final currJson = prefs.getString(_currKey(roll));
-      final now = DateTime.now();
-
-      final subjectsList = (data['subjects'] as List<dynamic>? ?? const [])
-          .cast<Map<String, dynamic>>();
+      final now = nowProvider();
 
       final newSnapshot = {
         'timestamp': now.toIso8601String(),
-        'overallPercentage':
-            (data['overallPercentage'] as num?)?.toDouble() ?? 0.0,
-        'totalClasses': (data['totalClasses'] as num?)?.toInt() ?? 0,
-        'totalAttended': (data['totalAttended'] as num?)?.toInt() ?? 0,
-        'subjects': subjectsList
-            .map((s) => {
-                  'subject': (s['subject'] ?? '').toString(),
-                  'totalClasses': (s['totalClasses'] as num?)?.toInt() ?? 0,
-                  'attendedClasses':
-                      (s['attendedClasses'] as num?)?.toInt() ?? 0,
-                  'percentage': (s['percentage'] as num?)?.toDouble() ?? 0.0,
-                })
-            .toList(),
+        'overallPercentage': overall,
+        'totalClasses': totalClasses,
+        'totalAttended': totalAttended,
+        'subjects': subjectsList,
       };
 
+      Map<String, dynamic>? oldCurr;
       if (currJson != null) {
         try {
-          final Map<String, dynamic> oldCurr = jsonDecode(currJson);
+          oldCurr = jsonDecode(currJson) as Map<String, dynamic>;
           final oldTsStr = oldCurr['timestamp'] as String?;
           final oldTs = oldTsStr != null ? DateTime.tryParse(oldTsStr) : null;
 
-          if (oldTs != null &&
-              now.difference(oldTs).inMinutes >= 1) {
+          if (oldTs != null && now.difference(oldTs).inMinutes >= 1) {
             await prefs.setString(_prevKey(roll), currJson);
           }
         } catch (e) {
@@ -476,7 +1026,11 @@ class AttendanceHistoryService {
       }
 
       await prefs.setString(_currKey(roll), jsonEncode(newSnapshot));
-      await recordDailyPoint(roll, data);
+      await _recordDailyPointUnlocked(
+        roll,
+        data,
+        explicitPriorSnapshot: oldCurr,
+      );
     } catch (e) {
       debugPrint('AttendanceHistoryService: recordSnapshot failed: $e');
     }
@@ -488,7 +1042,7 @@ class AttendanceHistoryService {
     Map<String, dynamic> currentData,
   ) async {
     final roll = rollNumber.trim().toUpperCase();
-    final now = DateTime.now();
+    final now = nowProvider();
 
     final currentOverall =
         (currentData['overallPercentage'] as num?)?.toDouble() ?? 0.0;
@@ -620,14 +1174,19 @@ class AttendanceHistoryService {
   static Future<void> clearHistory(String rollNumber) async {
     final roll = rollNumber.trim().toUpperCase();
     if (roll.isEmpty) return;
-
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.remove(_currKey(roll));
-      await prefs.remove(_prevKey(roll));
-    } catch (e) {
-      debugPrint('AttendanceHistoryService: clearHistory failed: $e');
-    }
+    return _enqueue(roll, () async {
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.remove(_currKey(roll));
+        await prefs.remove(_prevKey(roll));
+        await prefs.remove(_dailyPointsKey(roll));
+        await prefs.remove(_dailyDateKey(roll));
+        await prefs.remove(_carryoverKey(roll));
+        await prefs.remove(_carryoverConsumedDateKey(roll));
+      } catch (e) {
+        debugPrint('AttendanceHistoryService: clearHistory failed: $e');
+      }
+    });
   }
 
   /// Formats DateTime as dd-MM-yyyy hh:mm a (e.g. 13-08-2026 06:13 PM)

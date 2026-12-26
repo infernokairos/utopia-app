@@ -44,7 +44,7 @@ class _CachedAecSession {
 }
 
 class AecAttendanceService {
-  static const String _portalHost = 'info.aec.edu.in';
+  static const String _portalHost = AttendanceService.portalHost;
   static const String _aesSecret = '8701661282118308';
 
   static const Duration _timeout = Duration(seconds: 20);
@@ -1016,7 +1016,7 @@ class AecAttendanceService {
         if (identical(_inFlightLogins[sessionKey], task)) {
           _inFlightLogins.remove(sessionKey);
         }
-      }),
+      }).then<void>((_) {}, onError: (_) {}),
     );
     return Map<String, String>.from(await task);
   }
@@ -1051,7 +1051,24 @@ class AecAttendanceService {
 
       if (!_looksLikeLoginPage(pageData.html) &&
           !pageData.hiddenFields.containsKey('__VIEWSTATE')) {
-        throw Exception('Could not reach the college portal login page');
+        throw AttendanceFailure(
+          category: AttendanceErrorCategory.authFlowError,
+          title: 'Login page did not load',
+          summary:
+              'The college website did not show the login screen.',
+          suggestion:
+              'The college portal may be under maintenance. Try again in a few minutes.',
+          failedStage: AttendanceFetchStage.loadingPage,
+          college: routes.collegeCode,
+          portalHost: _portalHost,
+          timestamp: DateTime.now(),
+          stepDetail: 'GET ${routes.loginPath}',
+          endpoint: routes.loginPath,
+          serverMessage: AttendanceFailureClassifier.sanitizeText(
+            _scrubSensitive(pageData.html),
+            maxLen: 140,
+          ),
+        );
       }
 
       final encSw = Stopwatch()..start();
@@ -1230,10 +1247,12 @@ class AecAttendanceService {
       }
 
       if (!loginSuccess) {
+        final portalMsg = _extractPortalErrorText(response.body) ??
+            _extractPortalErrorText(studentMaster.body);
         _debugFail(
           traceId: traceId,
           step: 'POST default.aspx (login)',
-          reason: 'Invalid credentials',
+          reason: portalMsg ?? 'Invalid credentials',
           statusCode: response.statusCode,
           hasSessionId: sessionId != null && sessionId.isNotEmpty,
           loginPageDetected: bodyLooksLikeLoginPage,
@@ -1241,7 +1260,48 @@ class AecAttendanceService {
           location: response.location,
           cookieKeys: cookies.keys.toList(),
         );
-        throw Exception('Invalid credentials');
+        if (response.statusCode >= 500 || studentMaster.statusCode >= 500) {
+          final code = response.statusCode >= 500
+              ? response.statusCode
+              : studentMaster.statusCode;
+          throw AttendanceFailure(
+            category: AttendanceErrorCategory.serverError,
+            title: 'College portal is down',
+            summary:
+                'The college website had a server problem while signing you in (Error $code).',
+            suggestion:
+                'This is on the college website’s side — your account is fine. Try again in a few minutes.',
+            failedStage: AttendanceFetchStage.signingIn,
+            college: routes.collegeCode,
+            portalHost: _portalHost,
+            timestamp: DateTime.now(),
+            stepDetail: 'POST ${routes.loginPath}',
+            endpoint: routes.loginPath,
+            httpStatusCode: code,
+            redirectLocation: response.location,
+            serverMessage: portalMsg,
+            responseLatencyMs: postSw.elapsedMilliseconds,
+          );
+        }
+        throw AttendanceFailure(
+          category: AttendanceErrorCategory.invalidCredentials,
+          title: 'Wrong roll number or password',
+          summary: portalMsg != null && portalMsg.isNotEmpty
+              ? portalMsg
+              : 'The college portal did not accept your roll number or password.',
+          suggestion:
+              'Check your roll number, password, and make sure ${routes.collegeCode.toUpperCase()} is the right college.',
+          failedStage: AttendanceFetchStage.signingIn,
+          college: routes.collegeCode,
+          portalHost: _portalHost,
+          timestamp: DateTime.now(),
+          stepDetail: 'POST ${routes.loginPath}',
+          endpoint: routes.loginPath,
+          httpStatusCode: response.statusCode,
+          redirectLocation: response.location,
+          serverMessage: portalMsg ?? 'Login page returned without auth cookie',
+          responseLatencyMs: postSw.elapsedMilliseconds,
+        );
       }
 
       _emit(
@@ -1276,6 +1336,14 @@ class AecAttendanceService {
         hasLoginPageMarkers: studentMasterLoginPage,
         bodyPreview: _scrubSensitive(studentMaster.body),
       );
+    } on AttendanceFailure {
+      rethrow;
+    } on SocketException {
+      rethrow;
+    } on TimeoutException {
+      rethrow;
+    } on HandshakeException {
+      rethrow;
     } on FormatException {
       rethrow;
     } catch (e) {
@@ -1284,7 +1352,13 @@ class AecAttendanceService {
               e.toString().contains('Could not reach'))) {
         rethrow;
       }
-      throw Exception('Could not sign in to the college portal');
+      throw AttendanceFailureClassifier.classify(
+        e,
+        college: routes.collegeCode,
+        stage: AttendanceFetchStage.signingIn,
+        stepDetail: 'POST ${routes.loginPath}',
+        endpoint: routes.loginPath,
+      );
     }
   }
 
@@ -1299,7 +1373,7 @@ class AecAttendanceService {
   }) async {
     final routes = _routesFor(college);
     final traceId = _generateTraceId();
-    final client = HttpClient()..connectionTimeout = _timeout;
+    final client = AttendanceService.createPortalHttpClient(timeout: _timeout);
     var cookies = <String, String>{};
     final overallSw = Stopwatch()..start();
 
@@ -1628,17 +1702,46 @@ class AecAttendanceService {
       }
 
       if (response.statusCode != HttpStatus.ok) {
+        final serverSnippet = AttendanceFailureClassifier.sanitizeText(
+          _scrubSensitive(response.body),
+          maxLen: 160,
+        );
         _debugFail(
           traceId: traceId,
           step: 'POST ShowAttendance',
-          reason: 'Could not fetch attendance',
+          reason: 'HTTP ${response.statusCode}',
           statusCode: response.statusCode,
           hasSessionId: cookies.containsKey('ASP.NET_SessionId'),
           hasToken: true,
           location: null,
           cookieKeys: cookies.keys.toList(),
         );
-        throw Exception('Could not fetch attendance right now');
+        throw AttendanceFailure(
+          category: response.statusCode >= 500
+              ? AttendanceErrorCategory.serverError
+              : (response.statusCode == HttpStatus.unauthorized ||
+                      response.statusCode == HttpStatus.forbidden
+                  ? AttendanceErrorCategory.authFlowError
+                  : AttendanceErrorCategory.unknown),
+          title: response.statusCode >= 500
+              ? 'College portal is down'
+              : 'Could not load attendance',
+          summary: response.statusCode >= 500
+              ? 'The college website had a server problem (Error ${response.statusCode}).'
+              : 'Your session expired or the portal rejected the request.',
+          suggestion: response.statusCode >= 500
+              ? 'This is on the college website’s side — try again in a few minutes.'
+              : 'Tap Retry to sign in fresh.',
+          failedStage: AttendanceFetchStage.fetchingAttendance,
+          college: routes.collegeCode,
+          portalHost: _portalHost,
+          timestamp: DateTime.now(),
+          stepDetail: 'POST ShowAttendance',
+          endpoint: routes.attendancePath,
+          httpStatusCode: response.statusCode,
+          serverMessage: serverSnippet.isEmpty ? null : serverSnippet,
+          responseLatencyMs: showAttSw.elapsedMilliseconds,
+        );
       }
 
       _emit(
@@ -1730,7 +1833,22 @@ class AecAttendanceService {
           hasToken: true,
           cookieKeys: cookies.keys.toList(),
         );
-        throw Exception('Attendance data was not found in the portal response');
+        throw AttendanceFailure(
+          category: AttendanceErrorCategory.dataFormatError,
+          title: 'Attendance not available yet',
+          summary:
+              'Signed in fine, but no attendance records were shown by the portal.',
+          suggestion:
+              'Your attendance for this semester may not be uploaded yet. Try again later.',
+          failedStage: AttendanceFetchStage.parsing,
+          college: routes.collegeCode,
+          portalHost: _portalHost,
+          timestamp: DateTime.now(),
+          stepDetail: 'Parse ShowAttendance response',
+          endpoint: routes.attendancePath,
+          httpStatusCode: response.statusCode,
+          responseLatencyMs: showAttSw.elapsedMilliseconds,
+        );
       }
 
       overallSw.stop();
@@ -1746,6 +1864,14 @@ class AecAttendanceService {
       }
 
       return parsed;
+    } on AttendanceFailure {
+      rethrow;
+    } on SocketException {
+      rethrow;
+    } on TimeoutException {
+      rethrow;
+    } on HandshakeException {
+      rethrow;
     } on FormatException catch (e) {
       final msg = e.toString();
       if (msg.contains('tokens')) {
@@ -1777,10 +1903,36 @@ class AecAttendanceService {
         hasSessionId: cookies.containsKey('ASP.NET_SessionId'),
         cookieKeys: cookies.keys.toList(),
       );
-      throw Exception('Unable to load attendance right now');
+      throw AttendanceFailureClassifier.classify(
+        e,
+        college: routes.collegeCode,
+        stage: AttendanceFetchStage.fetchingAttendance,
+        stepDetail: 'fetchAttendance',
+      );
     } finally {
       client.close(force: true);
     }
+  }
+
+  static String? _extractPortalErrorText(String html) {
+    final alertMatch = RegExp(
+      r'''alert\(\s*['"]([^'"]+)['"]\s*\)''',
+      caseSensitive: false,
+    ).firstMatch(html);
+    if (alertMatch != null) {
+      final text = AttendanceFailureClassifier.sanitizeText(alertMatch.group(1));
+      if (text.isNotEmpty) return text;
+    }
+    final lblMatch = RegExp(
+      r'''<span[^>]*id=["'][^"']*(?:lblMsg|lblError|lblStatus)[^"']*["'][^>]*>(.*?)</span>''',
+      caseSensitive: false,
+      dotAll: true,
+    ).firstMatch(html);
+    if (lblMatch != null) {
+      final text = AttendanceFailureClassifier.sanitizeText(lblMatch.group(1));
+      if (text.isNotEmpty) return text;
+    }
+    return null;
   }
 
   static Future<_PortalResponse> _sendRequest(
@@ -1800,56 +1952,76 @@ class AecAttendanceService {
     var redirectCount = 0;
 
     while (true) {
-      final request = await _openRequest(client, currentMethod, currentUri);
-      request.followRedirects = false;
+      final reqSw = Stopwatch()..start();
+      final HttpClientResponse response;
+      final String responseBody;
+      try {
+        final request = await _openRequest(client, currentMethod, currentUri)
+            .timeout(_timeout);
+        request.followRedirects = false;
 
-      final requestHeaders = <String, String>{
-        'User-Agent': _userAgent,
-        'Accept-Language': 'en-IN,en;q=0.9',
-      };
-      if (cookies.isNotEmpty) {
-        request.headers.set(HttpHeaders.cookieHeader, _cookieHeader(cookies));
-      }
-      if (contentType != null) {
-        request.headers.set(HttpHeaders.contentTypeHeader, contentType);
-        requestHeaders['Content-Type'] = contentType;
-      }
-      if (extraHeaders != null) {
-        for (final entry in extraHeaders.entries) {
-          request.headers.set(entry.key, entry.value);
-          requestHeaders[entry.key] = entry.value;
+        final requestHeaders = <String, String>{
+          'User-Agent': _userAgent,
+          'Accept-Language': 'en-IN,en;q=0.9',
+        };
+        if (cookies.isNotEmpty) {
+          request.headers.set(HttpHeaders.cookieHeader, _cookieHeader(cookies));
         }
-      }
-      request.headers.set(HttpHeaders.userAgentHeader, _userAgent);
-      request.headers.set(
-        HttpHeaders.acceptHeader,
-        'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-      );
-      request.headers.set(HttpHeaders.acceptLanguageHeader, 'en-IN,en;q=0.9');
+        if (contentType != null) {
+          request.headers.set(HttpHeaders.contentTypeHeader, contentType);
+          requestHeaders['Content-Type'] = contentType;
+        }
+        if (extraHeaders != null) {
+          for (final entry in extraHeaders.entries) {
+            request.headers.set(entry.key, entry.value);
+            requestHeaders[entry.key] = entry.value;
+          }
+        }
+        request.headers.set(HttpHeaders.userAgentHeader, _userAgent);
+        request.headers.set(
+          HttpHeaders.acceptHeader,
+          'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+        );
+        request.headers.set(HttpHeaders.acceptLanguageHeader, 'en-IN,en;q=0.9');
 
-      if (body != null) {
-        final bytes = utf8.encode(body);
-        request.contentLength = bytes.length;
-        request.add(bytes);
-      }
+        if (body != null) {
+          final bytes = utf8.encode(body);
+          request.contentLength = bytes.length;
+          request.add(bytes);
+        }
 
-      if (traceId != null && stepName != null) {
-        _debugRequest(
-          traceId: traceId,
-          step: stepName,
-          method: currentMethod,
-          url: currentUri.toString(),
-          contentType: contentType,
-          contentLength: body?.length ?? 0,
-          followRedirects: followRedirects,
-          cookieKeys: cookies.keys.toList(),
-          requestHeaders: requestHeaders,
-          body: body,
+        if (traceId != null && stepName != null) {
+          _debugRequest(
+            traceId: traceId,
+            step: stepName,
+            method: currentMethod,
+            url: currentUri.toString(),
+            contentType: contentType,
+            contentLength: body?.length ?? 0,
+            followRedirects: followRedirects,
+            cookieKeys: cookies.keys.toList(),
+            requestHeaders: requestHeaders,
+            body: body,
+          );
+        }
+
+        response = await request.close().timeout(_timeout);
+        responseBody = await _readResponseBody(response).timeout(_timeout);
+      } catch (e) {
+        reqSw.stop();
+        final collegeCode = currentUri.path.toLowerCase().startsWith('/aec')
+            ? 'aec'
+            : 'acet';
+        throw AttendanceFailureClassifier.classify(
+          e,
+          college: collegeCode,
+          stage: AttendanceFetchStage.connecting,
+          stepDetail: stepName ?? '$currentMethod ${currentUri.path}',
+          endpoint: currentUri.path,
+          responseLatencyMs: reqSw.elapsedMilliseconds,
         );
       }
-
-      final response = await request.close().timeout(_timeout);
-      final responseBody = await _readResponseBody(response);
+      reqSw.stop();
 
       final responseHeaders = <String, String>{};
       response.headers.forEach((name, values) {
@@ -1920,7 +2092,23 @@ class AecAttendanceService {
             cookieKeys: cookies.keys.toList(),
           );
         }
-        throw Exception('Portal redirected too many times');
+        final collegeCode = currentUri.path.toLowerCase().startsWith('/aec')
+            ? 'aec'
+            : 'acet';
+        throw AttendanceFailure(
+          category: AttendanceErrorCategory.authFlowError,
+          title: 'Portal kept reloading',
+          summary: 'The college website got stuck redirecting and never finished loading.',
+          suggestion: 'Wait a moment and tap Retry to start fresh.',
+          failedStage: AttendanceFetchStage.loadingPage,
+          college: collegeCode,
+          portalHost: _portalHost,
+          timestamp: DateTime.now(),
+          stepDetail: stepName ?? '$currentMethod ${currentUri.path}',
+          endpoint: currentUri.path,
+          httpStatusCode: response.statusCode,
+          redirectLocation: _truncateLocation(location),
+        );
       }
 
       if (traceId != null && stepName != null) {
@@ -2430,7 +2618,7 @@ class AecAttendanceService {
   }) async {
     final routes = _routesFor(college);
     final traceId = _generateTraceId();
-    final client = HttpClient()..connectionTimeout = _timeout;
+    final client = AttendanceService.createPortalHttpClient(timeout: _timeout);
 
     try {
       var cookies = await _ensureSessionCookies(

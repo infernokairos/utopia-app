@@ -300,7 +300,7 @@ class _TimetableDayTimelineState extends State<TimetableDayTimeline> {
     super.initState();
     _now = widget.nowOverride ?? DateTime.now();
     if (widget.nowOverride == null) {
-      _ticker = Timer.periodic(const Duration(seconds: 30), (_) {
+      _ticker = Timer.periodic(const Duration(seconds: 15), (_) {
         if (mounted) setState(() => _now = DateTime.now());
       });
     }
@@ -362,9 +362,9 @@ class _TimetableDayTimelineState extends State<TimetableDayTimeline> {
     final startMin = math.min(rawStart, (firstBlockMin ~/ 60) * 60);
     final endMin = math.max(rawEnd, ((lastBlockMin + 59) ~/ 60) * 60);
 
-    // 1.55 px per minute (~93 px per hour) gives crisp readability without wasted gaps
-    const double pxPerMin = 1.55;
-    const double railWidth = 54.0;
+    // 1.70 px per minute (~102 px per hour) gives room for precise boundary labels & 50m cards
+    const double pxPerMin = 1.70;
+    const double railWidth = 56.0;
     const double topPad = 14.0;
     const double bottomPad = 24.0;
     final double totalHeight =
@@ -396,6 +396,29 @@ class _TimetableDayTimelineState extends State<TimetableDayTimeline> {
     final startHour = startMin ~/ 60;
     final endHour = (endMin + 59) ~/ 60;
 
+    // Exact period start/end boundary minutes (e.g. 9:30a, 10:20a, 11:10a)
+    final boundarySet = <int>{};
+    for (final b in blocks) {
+      boundarySet.add(b.startMinutes);
+      boundarySet.add(b.endMinutes);
+    }
+    final sortedBoundaries = boundarySet.toList()..sort();
+    final visibleBoundaries = <int>[];
+    for (final m in sortedBoundaries) {
+      if (visibleBoundaries.isEmpty ||
+          (m - visibleBoundaries.last) * pxPerMin >= 15.0) {
+        visibleBoundaries.add(m);
+      }
+    }
+
+    bool overlapsNow(double y) => nowY != null && (y - nowY).abs() < 16.0;
+    bool overlapsBoundary(int minutes) {
+      final y = topPad + (minutes - startMin) * pxPerMin;
+      return visibleBoundaries.any(
+        (b) => ((topPad + (b - startMin) * pxPerMin) - y).abs() < 20.0,
+      );
+    }
+
     return Column(
       children: [
         if (widget.isToday && (activeBlock != null || nextBlock != null))
@@ -414,7 +437,7 @@ class _TimetableDayTimelineState extends State<TimetableDayTimeline> {
               child: Stack(
                 clipBehavior: Clip.none,
                 children: [
-                  // Hour markers & horizontal grid lines
+                  // Soft whole-hour markers & grid lines (hidden when colliding with exact boundary or NOW)
                   for (int h = startHour; h <= endHour; h++)
                     if (h * 60 >= startMin && h * 60 <= endMin)
                       Positioned(
@@ -425,24 +448,117 @@ class _TimetableDayTimelineState extends State<TimetableDayTimeline> {
                           children: [
                             SizedBox(
                               width: railWidth,
-                              child: Text(
-                                formatMinutesAsClock(h * 60, compact: true),
-                                textAlign: TextAlign.right,
-                                style: GoogleFonts.inter(
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.w600,
-                                  color: ui.textMuted,
-                                ),
-                              ),
+                              child: (!overlapsBoundary(h * 60) &&
+                                      !overlapsNow(
+                                        topPad + (h * 60 - startMin) * pxPerMin,
+                                      ))
+                                  ? Text(
+                                      formatMinutesAsClock(
+                                        h * 60,
+                                        compact: true,
+                                      ),
+                                      textAlign: TextAlign.right,
+                                      style: GoogleFonts.inter(
+                                        fontSize: 10.5,
+                                        fontWeight: FontWeight.w500,
+                                        color: ui.textMuted.withValues(
+                                          alpha: 0.68,
+                                        ),
+                                      ),
+                                    )
+                                  : const SizedBox.shrink(),
                             ),
                             const SizedBox(width: 10),
                             Expanded(
                               child: Container(
                                 height: 1,
-                                color: ui.gridLine,
+                                color: ui.gridLine.withValues(alpha: 0.55),
                               ),
                             ),
                           ],
+                        ),
+                      ),
+
+                  // Exact class boundary time markers (e.g. 9:30a, 10:20a, 11:10a)
+                  for (final m in visibleBoundaries)
+                    if (!overlapsNow(topPad + (m - startMin) * pxPerMin))
+                      Positioned(
+                        top: topPad + (m - startMin) * pxPerMin - 8,
+                        left: 0,
+                        right: 0,
+                        child: IgnorePointer(
+                          child: Row(
+                            children: [
+                              SizedBox(
+                                width: railWidth,
+                                child: Text(
+                                  formatMinutesPreciseCompact(m),
+                                  textAlign: TextAlign.right,
+                                  style: GoogleFonts.inter(
+                                    fontSize: 10.5,
+                                    fontWeight: FontWeight.w700,
+                                    color: ui.text.withValues(alpha: 0.78),
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 6),
+                              Container(
+                                width: 4,
+                                height: 4,
+                                decoration: BoxDecoration(
+                                  color: ui.accent.withValues(alpha: 0.65),
+                                  shape: BoxShape.circle,
+                                ),
+                              ),
+                              Expanded(
+                                child: Container(
+                                  height: 1,
+                                  color: ui.gridLine.withValues(alpha: 0.45),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+
+                  // Subtle break / free gap indicators between non-adjacent classes
+                  for (int i = 0; i + 1 < blocks.length; i++)
+                    if (blocks[i + 1].startMinutes - blocks[i].endMinutes >= 20)
+                      Positioned(
+                        top: topPad +
+                            (blocks[i].endMinutes - startMin) * pxPerMin +
+                            (((blocks[i + 1].startMinutes -
+                                            blocks[i].endMinutes) *
+                                        pxPerMin) /
+                                    2) -
+                            10,
+                        left: railWidth + 10,
+                        right: 0,
+                        child: IgnorePointer(
+                          child: Center(
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                                vertical: 3,
+                              ),
+                              decoration: BoxDecoration(
+                                color: ui.surface,
+                                borderRadius: BorderRadius.circular(999),
+                                border: Border.all(
+                                  color: ui.gridLine.withValues(alpha: 0.6),
+                                  width: 0.8,
+                                ),
+                              ),
+                              child: Text(
+                                '${formatMinutesPreciseCompact(blocks[i].endMinutes)} – ${formatMinutesPreciseCompact(blocks[i + 1].startMinutes)} · ${formatDurationCompact(blocks[i + 1].startMinutes - blocks[i].endMinutes)} free',
+                                style: GoogleFonts.inter(
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.w600,
+                                  color: ui.textMuted,
+                                ),
+                              ),
+                            ),
+                          ),
                         ),
                       ),
 
@@ -454,7 +570,7 @@ class _TimetableDayTimelineState extends State<TimetableDayTimeline> {
                       block: block,
                       top: topPad + (block.startMinutes - startMin) * pxPerMin,
                       height: math.max(
-                        48.0,
+                        54.0,
                         block.durationMinutes * pxPerMin - 3,
                       ),
                       left: railWidth + 10,
@@ -485,7 +601,7 @@ class _TimetableDayTimelineState extends State<TimetableDayTimeline> {
                               ),
                               alignment: Alignment.center,
                               child: Text(
-                                formatMinutesAsClock(nowMinutes, compact: true),
+                                formatMinutesPreciseCompact(nowMinutes),
                                 style: GoogleFonts.inter(
                                   fontSize: 10,
                                   fontWeight: FontWeight.w800,
@@ -608,6 +724,22 @@ class _TimetableDayTimelineState extends State<TimetableDayTimeline> {
               ),
             ),
           ),
+          const SizedBox(width: 8),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+            decoration: BoxDecoration(
+              color: ui.text.withValues(alpha: 0.08),
+              borderRadius: BorderRadius.circular(999),
+            ),
+            child: Text(
+              '${formatMinutesPreciseCompact(target.startMinutes)}–${formatMinutesPreciseCompact(target.endMinutes)}',
+              style: GoogleFonts.inter(
+                fontSize: 10.5,
+                fontWeight: FontWeight.w700,
+                color: ui.textMuted,
+              ),
+            ),
+          ),
           if (active != null) ...[
             const SizedBox(width: 10),
             SizedBox(
@@ -686,7 +818,7 @@ class _TimetableDayTimelineState extends State<TimetableDayTimeline> {
               ),
               padding: EdgeInsets.symmetric(
                 horizontal: 14,
-                vertical: compact ? 6 : 10,
+                vertical: compact ? 4 : 10,
               ),
               child: Row(
                 children: [
@@ -722,7 +854,7 @@ class _TimetableDayTimelineState extends State<TimetableDayTimeline> {
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: GoogleFonts.inter(
-                                  fontSize: compact ? 14.5 : 16,
+                                  fontSize: compact ? 13.5 : 16,
                                   fontWeight: FontWeight.w800,
                                   letterSpacing: -0.3,
                                   color: Colors.white,
@@ -766,6 +898,18 @@ class _TimetableDayTimelineState extends State<TimetableDayTimeline> {
                               color: Colors.white.withValues(alpha: 0.86),
                             ),
                           ),
+                        ] else ...[
+                          const SizedBox(height: 1),
+                          Text(
+                            '${formatMinutesPreciseCompact(block.startMinutes)} – ${formatMinutesPreciseCompact(block.endMinutes)}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: GoogleFonts.inter(
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.w600,
+                              color: Colors.white.withValues(alpha: 0.84),
+                            ),
+                          ),
                         ],
                       ],
                     ),
@@ -803,13 +947,19 @@ class _TimetableDayTimelineState extends State<TimetableDayTimeline> {
     TimetableBlock block,
     Color color,
   ) {
+    final meta = widget.timetable.metaForSubject(block.subject);
     _showTimetableSlotDetailModal(
       context: context,
       dayKey: widget.dayKey,
       periodLabel: block.periodTag,
+      periodCount: block.lastPeriod - block.firstPeriod + 1,
       timeRange: block.timeRangeLabel,
+      durationLabel: formatDurationCompact(block.durationMinutes),
       rawSubject: block.subject,
-      nickname: widget.timetable.metaForSubject(block.subject)?.nickname ?? '',
+      nickname: meta?.nickname ?? '',
+      googleIconId: meta?.resolvedGoogleIconId,
+      fallbackIcon: resolveTimetableSubjectIcon(meta?.iconKey),
+      attendanceTitle: meta?.attendanceTitle,
       color: color,
     );
   }
@@ -841,7 +991,7 @@ class _TimetableWeekGridState extends State<TimetableWeekGrid> {
     super.initState();
     _now = widget.nowOverride ?? DateTime.now();
     if (widget.nowOverride == null) {
-      _ticker = Timer.periodic(const Duration(seconds: 30), (_) {
+      _ticker = Timer.periodic(const Duration(seconds: 15), (_) {
         if (mounted) setState(() => _now = DateTime.now());
       });
     }
@@ -1083,9 +1233,14 @@ class _TimetableWeekGridState extends State<TimetableWeekGrid> {
                     context: context,
                     dayKey: dayKey,
                     periodLabel: block.periodTag,
+                    periodCount: block.lastPeriod - block.firstPeriod + 1,
                     timeRange: block.timeRangeLabel,
+                    durationLabel: formatDurationCompact(block.durationMinutes),
                     rawSubject: block.subject,
                     nickname: meta?.nickname ?? '',
+                    googleIconId: meta?.resolvedGoogleIconId,
+                    fallbackIcon: resolveTimetableSubjectIcon(meta?.iconKey),
+                    attendanceTitle: meta?.attendanceTitle,
                     color: color,
                   ),
           borderRadius: BorderRadius.circular(10),
@@ -1137,19 +1292,48 @@ class _TimetableWeekGridState extends State<TimetableWeekGrid> {
   }
 }
 
+String _fullDayName(String dayKey) {
+  switch (dayKey.trim().toLowerCase()) {
+    case 'mon':
+      return 'Monday';
+    case 'tue':
+      return 'Tuesday';
+    case 'wed':
+      return 'Wednesday';
+    case 'thu':
+      return 'Thursday';
+    case 'fri':
+      return 'Friday';
+    case 'sat':
+      return 'Saturday';
+    default:
+      return dayKey;
+  }
+}
+
 void _showTimetableSlotDetailModal({
   required BuildContext context,
   required String dayKey,
   required String periodLabel,
+  int periodCount = 1,
   required String timeRange,
+  String durationLabel = '',
   required String rawSubject,
   required String nickname,
+  String? googleIconId,
+  IconData? fallbackIcon,
+  String? attendanceTitle,
   required Color color,
 }) {
   final ui = TimetableUiColors.of(context);
+  final cleanNick = nickname.trim();
   final hasNick =
-      nickname.trim().isNotEmpty &&
-      nickname.trim().toLowerCase() != rawSubject.trim().toLowerCase();
+      cleanNick.isNotEmpty &&
+      cleanNick.toLowerCase() != rawSubject.trim().toLowerCase();
+  final cleanAttendance = (attendanceTitle ?? '').trim();
+  final hasLinkedAtt =
+      cleanAttendance.isNotEmpty &&
+      cleanAttendance.toLowerCase() != rawSubject.trim().toLowerCase();
 
   showModalBottomSheet<void>(
     context: context,
@@ -1159,7 +1343,7 @@ void _showTimetableSlotDetailModal({
         22,
         20,
         22,
-        MediaQuery.of(ctx).padding.bottom + 20,
+        MediaQuery.of(ctx).padding.bottom + 22,
       ),
       decoration: BoxDecoration(
         color: ui.surfaceElevated,
@@ -1172,51 +1356,136 @@ void _showTimetableSlotDetailModal({
           Row(
             children: [
               Container(
-                width: 12,
-                height: 12,
-                decoration: BoxDecoration(color: color, shape: BoxShape.circle),
-              ),
-              const SizedBox(width: 8),
-              Text(
-                '$dayKey · $periodLabel',
-                style: GoogleFonts.inter(
-                  fontSize: 12.5,
-                  fontWeight: FontWeight.w700,
-                  color: ui.textMuted,
+                width: 40,
+                height: 40,
+                decoration: BoxDecoration(
+                  color: color,
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Center(
+                  child: TimetableSubjectIconWidget(
+                    googleIconId: googleIconId,
+                    fallbackIcon: fallbackIcon ?? Icons.menu_book_rounded,
+                    size: 20,
+                    color: Colors.white,
+                  ),
                 ),
               ),
-              const Spacer(),
-              Text(
-                timeRange,
-                style: GoogleFonts.inter(
-                  fontSize: 12.5,
-                  fontWeight: FontWeight.w700,
-                  color: ui.textMuted,
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      _fullDayName(dayKey),
+                      style: GoogleFonts.inter(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w800,
+                        color: ui.text,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      periodCount > 1
+                          ? '$periodLabel · $periodCount merged periods'
+                          : periodLabel,
+                      style: GoogleFonts.inter(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: ui.textMuted,
+                      ),
+                    ),
+                  ],
                 ),
               ),
+              if (hasNick)
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 5,
+                  ),
+                  decoration: BoxDecoration(
+                    color: color.withValues(alpha: ui.isDark ? 0.24 : 0.14),
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                  child: Text(
+                    cleanNick,
+                    style: GoogleFonts.inter(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w800,
+                      color: ui.isDark
+                          ? Color.lerp(color, Colors.white, 0.45)!
+                          : Color.lerp(color, Colors.black, 0.35)!,
+                    ),
+                  ),
+                ),
             ],
           ),
-          const SizedBox(height: 12),
+          const SizedBox(height: 16),
           Text(
-            hasNick ? nickname.trim() : rawSubject,
+            rawSubject,
             style: GoogleFonts.inter(
-              fontSize: 22,
+              fontSize: 21,
               fontWeight: FontWeight.w800,
               letterSpacing: -0.5,
               color: ui.text,
             ),
           ),
-          if (hasNick) ...[
-            const SizedBox(height: 4),
-            Text(
-              rawSubject,
-              style: GoogleFonts.inter(
-                fontSize: 14,
-                fontWeight: FontWeight.w500,
-                color: ui.textMuted,
-              ),
+          const SizedBox(height: 14),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+            decoration: BoxDecoration(
+              color: ui.surface,
+              borderRadius: BorderRadius.circular(14),
             ),
-          ],
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Icon(Icons.schedule_rounded, size: 17, color: color),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        durationLabel.isNotEmpty
+                            ? '$timeRange  ·  $durationLabel'
+                            : timeRange,
+                        style: GoogleFonts.inter(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w700,
+                          color: ui.text,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                if (hasLinkedAtt) ...[
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Icon(
+                        Icons.link_rounded,
+                        size: 17,
+                        color: ui.textMuted,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'Attendance: $cleanAttendance',
+                          style: GoogleFonts.inter(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w600,
+                            color: ui.textMuted,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ],
+            ),
+          ),
         ],
       ),
     ),

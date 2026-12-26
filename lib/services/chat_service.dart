@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
+import '../models/saved_file_model.dart';
 import 'notification_service.dart';
 
 class ChatService {
@@ -298,6 +299,48 @@ class ChatService {
       fileSizeBytes: fileSizeBytes,
       fileSizeLabel: fileSizeLabel,
     );
+  }
+
+  /// Sends a [SavedFileItem] (image, file, or note) to a friend's DM chat.
+  Future<void> sendSavedFileItem({
+    required String otherUserId,
+    required SavedFileItem item,
+  }) async {
+    if (otherUserId.trim().isEmpty || item.isFolder) return;
+
+    if (item.hasFile) {
+      await sendMedia(
+        otherUserId: otherUserId,
+        mediaUrl: item.fileUrl!,
+        mediaType: item.isImage ? 'image' : 'file',
+        fileName: item.name,
+        fileSizeBytes: item.sizeBytes,
+        fileSizeLabel: item.formattedSize,
+      );
+      return;
+    }
+
+    if (item.isNote) {
+      final cleanText = item.textContent.trim();
+      final cleanName = item.name.trim();
+      if (cleanText.isEmpty && cleanName.isEmpty) return;
+
+      final isTitleRedundant = cleanName.isEmpty ||
+          cleanText == cleanName ||
+          (cleanName.endsWith('...') &&
+              cleanText.startsWith(
+                cleanName.substring(0, cleanName.length - 3),
+              ));
+
+      final payload = isTitleRedundant
+          ? (cleanText.isNotEmpty ? cleanText : cleanName)
+          : '$cleanName\n\n$cleanText';
+
+      await sendMessage(
+        otherUserId: otherUserId,
+        text: payload,
+      );
+    }
   }
 
   /// Sends a rich academic resource card into a DM chat.

@@ -10,11 +10,13 @@ import 'package:flutter_animate/flutter_animate.dart';
 import 'package:google_fonts/google_fonts.dart';
 
 import '../main.dart';
+import '../services/appearance_prefs.dart';
 import '../services/follow_service.dart';
 import '../services/people_interaction_service.dart';
 import '../services/role_service.dart';
 import '../widgets/app_motion.dart';
 import '../widgets/desktop_shell_scope.dart';
+import '../widgets/do_you_know_box.dart';
 import '../widgets/m3_expressive_shape_loader.dart';
 import '../widgets/instagram_badge.dart';
 import '../widgets/report_user_sheet.dart';
@@ -335,7 +337,7 @@ class _PeopleScreenState extends State<PeopleScreen> {
                                   Text.rich(
                                     TextSpan(
                                       text: 'people',
-                                      style: GoogleFonts.inter(
+                                      style: AppearancePrefs.displayStyle(
                                         color: cs.onSurface,
                                         fontSize: 32,
                                         fontWeight: FontWeight.w700,
@@ -646,6 +648,58 @@ class _PeopleScreenState extends State<PeopleScreen> {
                       ),
                     ),
                   ),
+                  ),
+
+                  desktopWrap(
+                    SliverToBoxAdapter(
+                      child: DoYouKnowBox(
+                        sectionId: 'people',
+                        margin: EdgeInsets.fromLTRB(
+                          isDesktop ? 0 : 20,
+                          0,
+                          isDesktop ? 0 : 20,
+                          12,
+                        ),
+                        tips: [
+                          const DoYouKnowTip(
+                            title: 'Long-press to Quick Peek',
+                            description:
+                                'Hold any card to view socials and send a wave.',
+                          ),
+                          DoYouKnowTip(
+                            title: 'Filter by your branch',
+                            description:
+                                'Find classmates from your department in one tap.',
+                            actionLabel: 'Branches',
+                            onAction: () => _openBranchPickerModal(
+                              branchCounts,
+                              totalCount,
+                            ),
+                          ),
+                          const DoYouKnowTip(
+                            title: 'Search by social handles',
+                            description:
+                                'Find people by GitHub, Instagram, Discord, or bio.',
+                          ),
+                          DoYouKnowTip(
+                            title: 'Jump to DMs & requests',
+                            description:
+                                'Tap Friends in the top right for chats and requests.',
+                            actionLabel: 'Friends',
+                            onAction: () {
+                              _searchFocusNode.unfocus();
+                              if (desktopScope != null) {
+                                desktopScope.onSelectTab(DesktopTab.friends);
+                              } else {
+                                Navigator.of(context).push(
+                                  buildForwardRoute(const FriendsScreen()),
+                                );
+                              }
+                            },
+                          ),
+                        ],
+                      ),
+                    ),
                   ),
 
                   // ── 4. Main List Content ──────────────────────────────────────
@@ -1436,15 +1490,15 @@ class _QuickPeekProfileSheetState extends State<_QuickPeekProfileSheet> {
     final wavesCount = (widget.user['wavesReceivedCount'] as num?)?.toInt() ?? 0;
     final isMe = uid == widget.currentUid;
 
-    return SafeArea(
-      top: false,
-      child: Container(
-        decoration: BoxDecoration(
-          color: U.surfaceContainer,
-          borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
-          border: Border.all(color: U.outlineVariant.withValues(alpha: 0.35), width: 0.8),
-        ),
-        padding: const EdgeInsets.fromLTRB(20, 14, 20, 24),
+    return Container(
+      decoration: BoxDecoration(
+        color: U.surfaceContainer,
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
+        border: Border.all(color: U.outlineVariant.withValues(alpha: 0.35), width: 0.8),
+      ),
+      padding: const EdgeInsets.fromLTRB(20, 14, 20, 24),
+      child: SafeArea(
+        top: false,
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -1695,18 +1749,18 @@ class _BranchPickerSheetState extends State<_BranchPickerSheet> {
   Widget build(BuildContext context) {
     final filtered = kBTechBranches;
 
-    return SafeArea(
-      top: false,
-      child: Container(
-        constraints: BoxConstraints(
-          maxHeight: MediaQuery.of(context).size.height * 0.75,
-        ),
-        decoration: BoxDecoration(
-          color: U.surfaceContainer,
-          borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
-          border: Border.all(color: U.outlineVariant.withValues(alpha: 0.35), width: 0.8),
-        ),
-        padding: EdgeInsets.fromLTRB(20, 14, 20, MediaQuery.of(context).viewInsets.bottom + 20),
+    return Container(
+      constraints: BoxConstraints(
+        maxHeight: MediaQuery.of(context).size.height * 0.75,
+      ),
+      decoration: BoxDecoration(
+        color: U.surfaceContainer,
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
+        border: Border.all(color: U.outlineVariant.withValues(alpha: 0.35), width: 0.8),
+      ),
+      padding: EdgeInsets.fromLTRB(20, 14, 20, MediaQuery.of(context).viewInsets.bottom + 20),
+      child: SafeArea(
+        top: false,
         child: Material(
           color: Colors.transparent,
           child: Column(
@@ -1906,18 +1960,18 @@ class _SetUserBranchSheetState extends State<_SetUserBranchSheet> {
       return b.toLowerCase().contains(_query.toLowerCase());
     }).toList();
 
-    return SafeArea(
-      top: false,
-      child: Container(
-        constraints: BoxConstraints(
-          maxHeight: MediaQuery.of(context).size.height * 0.8,
-        ),
-        decoration: BoxDecoration(
-          color: U.surfaceContainer,
-          borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
-          border: Border.all(color: U.outlineVariant.withValues(alpha: 0.35), width: 0.8),
-        ),
-        padding: EdgeInsets.fromLTRB(20, 14, 20, MediaQuery.of(context).viewInsets.bottom + 20),
+    return Container(
+      constraints: BoxConstraints(
+        maxHeight: MediaQuery.of(context).size.height * 0.8,
+      ),
+      decoration: BoxDecoration(
+        color: U.surfaceContainer,
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
+        border: Border.all(color: U.outlineVariant.withValues(alpha: 0.35), width: 0.8),
+      ),
+      padding: EdgeInsets.fromLTRB(20, 14, 20, MediaQuery.of(context).viewInsets.bottom + 20),
+      child: SafeArea(
+        top: false,
         child: Material(
           color: Colors.transparent,
           child: Column(

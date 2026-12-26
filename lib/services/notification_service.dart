@@ -17,12 +17,13 @@ import '../models/event_model.dart';
 import 'people_interaction_service.dart';
 import 'chat_service.dart';
 import 'uni_chat_service.dart';
+import '../models/delve_models.dart';
+import '../providers/delve_controller.dart';
 import '../screens/chat_screen.dart';
 import '../screens/delve/delve_shell.dart';
 import '../screens/event_certificates_screen.dart';
 import '../screens/event_notifications_screen.dart';
 import '../screens/habit_tracker_screen.dart';
-import '../screens/timetable_screen.dart';
 import '../screens/uni_chat_screen.dart';
 import '../screens/sciwordle_screen.dart';
 import '../widgets/app_motion.dart';
@@ -33,8 +34,6 @@ import 'package:flutter_timezone/flutter_timezone.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:uuid/uuid.dart';
 import '../models/focus_models.dart';
-import 'user_timetable_service.dart';
-import '../models/user_timetable.dart';
 import 'focus_database_service.dart';
 import 'focus_supabase_service.dart';
 
@@ -603,6 +602,7 @@ class NotificationService {
   }
 
   static Future<void> initialize() async {
+    registerDelveCallbacks();
     if (!PlatformSupport.supportsNotifications) {
       return;
     }
@@ -684,6 +684,9 @@ class NotificationService {
 
       // Request runtime notification permissions
       await _requestRuntimePermissions();
+
+      // Cancel any previously scheduled legacy timetable notifications
+      unawaited(_clearLegacyTimetableNotifications());
 
       // Retrieve and register FCM token
       String? token = await FirebaseMessaging.instance.getToken();
@@ -1236,12 +1239,6 @@ class NotificationService {
       );
       return;
     }
-    if (type == 'timetable') {
-      await navigator.push(
-        MaterialPageRoute(builder: (_) => const TimetableScreen()),
-      );
-      return;
-    }
     if (type == 'delve_reminder' || type == 'delve') {
       await navigator.push(
         MaterialPageRoute(builder: (_) => const DelveShell()),
@@ -1366,112 +1363,18 @@ class NotificationService {
     );
   }
 
-  static Future<bool> scheduleDailyTimetableNotification({
-    required int hour,
-    required int minute,
-  }) async {
-    if (!PlatformSupport.supportsNotifications) {
-      debugPrint("NOTIF: Notifications not supported on this platform");
-      return false;
-    }
+  static Future<void> _clearLegacyTimetableNotifications() async {
+    if (!PlatformSupport.supportsNotifications) return;
     try {
-      // Ensure service is initialized
-      await initialize();
-      await _ensureTimezone();
-      final localLocation = tz.local;
-
-      // Cancel all existing timetable notifications
       await _localNotifications.cancel(100);
       for (int i = 101; i <= 107; i++) {
         await _localNotifications.cancel(i);
       }
-
       final prefs = await SharedPreferences.getInstance();
-      await prefs.setInt('timetable_notif_hour', hour);
-      await prefs.setInt('timetable_notif_minute', minute);
-      await prefs.setBool('timetable_notif_enabled', true);
-
-      UserTimetable? timetable;
-      try {
-        timetable = await UserTimetableService.getTimetable();
-      } catch (e) {
-        debugPrint("NOTIF: Could not fetch timetable for dynamic scheduling: $e");
-      }
-
-      if (timetable == null || timetable.week.isEmpty) {
-        // Fallback to scheduling a single daily notification with generic text
-        debugPrint("NOTIF: Timetable is empty, scheduling generic notification.");
-        final now = tz.TZDateTime.now(localLocation);
-        var scheduledDate = tz.TZDateTime(
-          localLocation,
-          now.year,
-          now.month,
-          now.day,
-          hour,
-          minute,
-        );
-        if (scheduledDate.isBefore(now)) {
-          scheduledDate = scheduledDate.add(const Duration(days: 1));
-        }
-
-        await _scheduleSingleZoned(
-          id: 100,
-          title: 'Daily Timetable',
-          body: 'Time to check your classes for today!',
-          scheduledDate: scheduledDate,
-          components: DateTimeComponents.time,
-        );
-      } else {
-        // Schedule 6 weekly notifications, one for each weekday (1 = Monday, 6 = Saturday)
-        debugPrint("NOTIF: Timetable found, scheduling weekly weekday notifications.");
-        final now = tz.TZDateTime.now(localLocation);
-        final dayPrefixes = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
-
-        for (int i = 1; i <= 6; i++) {
-          final targetWeekday = i; // 1 = Monday, 6 = Saturday
-          var scheduledDate = tz.TZDateTime(
-            localLocation,
-            now.year,
-            now.month,
-            now.day,
-            hour,
-            minute,
-          );
-          while (scheduledDate.weekday != targetWeekday || scheduledDate.isBefore(now)) {
-            scheduledDate = scheduledDate.add(const Duration(days: 1));
-          }
-
-          final prefix = dayPrefixes[i - 1];
-          final dayData = timetable.week.firstWhere(
-            (d) => d.day.toLowerCase().startsWith(prefix),
-            orElse: () => const TimetableDay(day: '', slots: []),
-          );
-
-          final activeSlots = dayData.slots
-              .map((s) => s.trim())
-              .where((s) => s.isNotEmpty)
-              .toList();
-
-          String bodyText = 'No classes today! Enjoy your free time.';
-          if (activeSlots.isNotEmpty) {
-            bodyText = 'Today\'s Classes: ${activeSlots.join(", ")}';
-          }
-
-          final dayId = 100 + i;
-          await _scheduleSingleZoned(
-            id: dayId,
-            title: 'Your Timetable for ${dayData.day.isNotEmpty ? dayData.day : prefix.toUpperCase()}',
-            body: bodyText,
-            scheduledDate: scheduledDate,
-            components: DateTimeComponents.dayOfWeekAndTime,
-          );
-        }
-      }
-      return true;
-    } catch (e) {
-      debugPrint("NOTIF: Failed to schedule timetable notification: $e");
-      return false;
-    }
+      await prefs.remove('timetable_notif_enabled');
+      await prefs.remove('timetable_notif_hour');
+      await prefs.remove('timetable_notif_minute');
+    } catch (_) {}
   }
 
   // Robust zoned scheduling wrapper that always succeeds even if a resource (like largeIcon) is missing,
@@ -1539,50 +1442,6 @@ class NotificationService {
       debugPrint("NOTIF: Scheduled successfully (inexact) for ID $id at $scheduledDate");
     } catch (e) {
       debugPrint("NOTIF: Failed to schedule local notification for ID $id: $e");
-    }
-  }
-
-  // Private helper to avoid code duplication and support robust exact/inexact fallback
-  static Future<void> _scheduleSingleZoned({
-    required int id,
-    required String title,
-    required String body,
-    required tz.TZDateTime scheduledDate,
-    required DateTimeComponents components,
-  }) async {
-    final payloadString = jsonEncode({
-      'title': title,
-      'body': body,
-      'data': {
-        'type': 'timetable'
-      }
-    });
-
-    await _safeZonedSchedule(
-      id: id,
-      title: title,
-      body: body,
-      scheduledDate: scheduledDate,
-      channelId: 'utopia_high_importance_v3',
-      channelName: 'UTOPIA Notifications',
-      channelDescription: 'Daily timetable reminders',
-      payload: payloadString,
-      matchDateTimeComponents: components,
-    );
-  }
-
-  static Future<void> cancelTimetableNotification() async {
-    if (!PlatformSupport.supportsNotifications) return;
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setBool('timetable_notif_enabled', false);
-      await _localNotifications.cancel(100);
-      for (int i = 101; i <= 107; i++) {
-        await _localNotifications.cancel(i);
-      }
-      debugPrint("NOTIF: Timetable notifications cancelled successfully.");
-    } catch (e) {
-      // Ignored
     }
   }
 
@@ -2365,6 +2224,16 @@ class NotificationService {
         }
         return null;
 
+      case 'delve_reminder':
+        return const [
+          AndroidNotificationAction(
+            'action_snooze_10m',
+            '⏰ Snooze 10m',
+            showsUserInterface: false,
+            cancelNotification: true,
+          ),
+        ];
+
       default:
         return null;
     }
@@ -2585,15 +2454,30 @@ class NotificationService {
   }
 
   // ---------------------------------------------------------------------------
-  // Delve Vocabulary Reminders (IDs 200, 201, 202)
+  // Delve Vocabulary Reminders (IDs 200..205)
   // ---------------------------------------------------------------------------
 
-  static const int _delveNotifMorningId = 200;
-  static const int _delveNotifAfternoonId = 201;
-  static const int _delveNotifEveningId = 202;
+  static const int _delveNotifBaseId = 200;
+  static const int _delveMaxSlots = 6;
 
-  /// Schedule 3 daily notifications for Delve vocabulary session reminders.
-  /// Morning (9 AM), Afternoon (2 PM), Evening (8 PM).
+  /// Binds [DelveController] reminder callbacks to [NotificationService].
+  static void registerDelveCallbacks() {
+    DelveController.onSyncReminders = (enabled) async {
+      if (enabled) {
+        await scheduleDelveReminders();
+      } else {
+        await cancelDelveReminders();
+      }
+    };
+    DelveController.onSendTestReminder = sendTestDelveReminder;
+    DelveController.onCheckNotificationPermissions =
+        areNotificationPermissionsEnabled;
+    DelveController.onRequestNotificationPermissions =
+        ensureNotificationPermissions;
+  }
+
+  /// Schedule daily notifications for Delve vocabulary session reminders
+  /// using the user's configured times (`delve_notif_enabled`, `delve_notif_times`).
   static Future<void> scheduleDelveReminders() async {
     if (!PlatformSupport.supportsNotifications) return;
     try {
@@ -2602,58 +2486,75 @@ class NotificationService {
       final localLocation = tz.local;
       final now = tz.TZDateTime.now(localLocation);
 
-      // Clean up previous Delve notifications before scheduling to prevent duplicates
-      await _localNotifications.cancel(_delveNotifMorningId);
-      await _localNotifications.cancel(_delveNotifAfternoonId);
-      await _localNotifications.cancel(_delveNotifEveningId);
+      // Clean up all previous Delve slots before scheduling to prevent duplicates.
+      for (int i = 0; i < _delveMaxSlots; i++) {
+        await _localNotifications.cancel(_delveNotifBaseId + i);
+      }
 
-      final reminders = <Map<String, dynamic>>[
-        {
-          'id': _delveNotifMorningId,
-          'hour': 9,
-          'minute': 0,
-          'title': 'Delve – Morning Review',
-          'body': 'Start your day strong! Your vocabulary session is waiting.',
-        },
-        {
-          'id': _delveNotifAfternoonId,
-          'hour': 14,
-          'minute': 0,
-          'title': 'Delve – Afternoon Boost',
-          'body': 'Quick break? Spend 2 minutes reviewing today\'s words.',
-        },
-        {
-          'id': _delveNotifEveningId,
-          'hour': 20,
-          'minute': 0,
-          'title': 'Delve – Evening Wrap-up',
-          'body': 'Don\'t miss today\'s session! Complete it before bed.',
-        },
-      ];
+      final prefs = await SharedPreferences.getInstance();
+      final enabled = prefs.getBool('delve_notif_enabled') ?? false;
+      if (!enabled) {
+        debugPrint('NOTIF: Delve reminders disabled; cancelled.');
+        return;
+      }
 
-      for (final r in reminders) {
+      List<DelveReminderSlot> slots = DelveReminderPrefs.defaultSlots;
+      final rawTimes = prefs.getString('delve_notif_times');
+      if (rawTimes != null && rawTimes.isNotEmpty) {
+        try {
+          final decoded = jsonDecode(rawTimes);
+          if (decoded is List) {
+            final parsed = decoded
+                .whereType<Map>()
+                .map((m) =>
+                    DelveReminderSlot.fromJson(Map<String, dynamic>.from(m)))
+                .toList();
+            if (parsed.isNotEmpty) {
+              slots = parsed;
+            }
+          }
+        } catch (_) {}
+      }
+
+      final activeSlots =
+          slots.where((s) => s.enabled).take(_delveMaxSlots).toList();
+      if (activeSlots.isEmpty) {
+        debugPrint('NOTIF: No active Delve reminder slots.');
+        return;
+      }
+
+      for (int i = 0; i < activeSlots.length; i++) {
+        final slot = activeSlots[i];
         var scheduledDate = tz.TZDateTime(
           localLocation,
           now.year,
           now.month,
           now.day,
-          r['hour'] as int,
-          r['minute'] as int,
+          slot.hour,
+          slot.minute,
         );
         if (scheduledDate.isBefore(now)) {
           scheduledDate = scheduledDate.add(const Duration(days: 1));
         }
 
+        final title = 'Delve · ${slot.periodLabel} Review';
+        final body = switch (slot.periodLabel) {
+          'Morning' => 'Start fresh with today\'s vocabulary slips and archive check.',
+          'Afternoon' => 'Quick break? Review your spaced-repetition slips in Delve.',
+          'Evening' => 'Wrap up today\'s Delve deck before the day ends.',
+          _ => 'Keep your vocabulary streak alive with a quick Delve review.',
+        };
+
         final payloadString = jsonEncode({
-          'title': r['title'],
-          'body': r['body'],
+          'title': title,
+          'body': body,
           'data': {'type': 'delve_reminder'},
         });
 
         await _safeZonedSchedule(
-          id: r['id'] as int,
-          title: r['title'] as String,
-          body: r['body'] as String,
+          id: _delveNotifBaseId + i,
+          title: title,
+          body: body,
           scheduledDate: scheduledDate,
           channelId: 'utopia_high_importance_v3',
           channelName: 'UTOPIA Notifications',
@@ -2662,9 +2563,60 @@ class NotificationService {
           matchDateTimeComponents: DateTimeComponents.time,
         );
       }
-      debugPrint('NOTIF: Delve reminders scheduled (9 AM, 2 PM, 8 PM)');
+      debugPrint(
+        'NOTIF: Delve reminders scheduled (${activeSlots.map((s) => s.format12Hour()).join(', ')})',
+      );
     } catch (e) {
       debugPrint('NOTIF: Failed to schedule Delve reminders: $e');
+    }
+  }
+
+  /// Sends an immediate test notification for Delve reminders.
+  static Future<bool> sendTestDelveReminder() async {
+    if (!PlatformSupport.supportsNotifications) return false;
+    try {
+      await initialize();
+      await ensureNotificationPermissions();
+      const title = 'Delve · Vocabulary Reminder';
+      const body = 'Your spaced-repetition slips are ready for review.';
+      final payloadString = jsonEncode({
+        'title': title,
+        'body': body,
+        'data': {'type': 'delve_reminder'},
+      });
+
+      final details = NotificationDetails(
+        android: AndroidNotificationDetails(
+          'utopia_high_importance_v3',
+          'UTOPIA Notifications',
+          channelDescription: 'Delve vocabulary session reminders',
+          importance: Importance.max,
+          priority: Priority.high,
+          playSound: true,
+          enableVibration: true,
+          icon: 'ic_notification',
+          actions: _getActionsForType('delve_reminder', null),
+        ),
+        iOS: const DarwinNotificationDetails(
+          presentAlert: true,
+          presentBadge: true,
+          presentSound: true,
+          presentBanner: true,
+          presentList: true,
+        ),
+      );
+
+      await _localNotifications.show(
+        _delveNotifBaseId + _delveMaxSlots + 1,
+        title,
+        body,
+        details,
+        payload: payloadString,
+      );
+      return true;
+    } catch (e) {
+      debugPrint('NOTIF: Failed to send test Delve reminder: $e');
+      return false;
     }
   }
 
@@ -2672,9 +2624,9 @@ class NotificationService {
   static Future<void> cancelDelveReminders() async {
     if (!PlatformSupport.supportsNotifications) return;
     try {
-      await _localNotifications.cancel(_delveNotifMorningId);
-      await _localNotifications.cancel(_delveNotifAfternoonId);
-      await _localNotifications.cancel(_delveNotifEveningId);
+      for (int i = 0; i < _delveMaxSlots; i++) {
+        await _localNotifications.cancel(_delveNotifBaseId + i);
+      }
       debugPrint('NOTIF: Delve reminders cancelled.');
     } catch (e) {
       debugPrint('NOTIF: Failed to cancel Delve reminders: $e');

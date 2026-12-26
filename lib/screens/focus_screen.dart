@@ -11,6 +11,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../main.dart';
 import '../models/university_model.dart';
+import '../providers/delve_controller.dart';
+import '../services/appearance_prefs.dart';
 import '../services/attendance_cache_service.dart';
 import '../services/attendance_history_service.dart';
 import '../services/cache_service.dart';
@@ -20,12 +22,16 @@ import '../services/secure_storage_service.dart';
 import '../services/uni_chat_service.dart';
 import '../widgets/app_motion.dart';
 import '../widgets/desktop_shell_scope.dart';
+import '../widgets/do_you_know_box.dart';
+import '../widgets/dynamic_home_greeting.dart';
 import '../widgets/home_attendance_cards.dart';
+import '../widgets/home_explore_card.dart';
 import '../widgets/utopia_snackbar.dart';
+import 'appearance_screen.dart';
 import 'attendance_screen.dart';
+import 'delve/delve_shell.dart';
 import 'event_notifications_screen.dart';
 import 'friends_screen.dart';
-import 'projects_feed_screen.dart';
 import 'saved_files_screen.dart';
 import 'timetable_screen.dart';
 import 'uni_chat_screen.dart';
@@ -50,6 +56,10 @@ class FocusScreen extends StatefulWidget {
 class _FocusScreenState extends State<FocusScreen>
     with TickerProviderStateMixin {
   final GlobalKey _homeStackKey = GlobalKey();
+  static const String _recentGreetingsPrefKey = 'home_recent_greeting_ids';
+  HomeGreetingData? _greetingData;
+  String _greetingName = '';
+  List<String> _recentGreetingIds = const <String>[];
   double? _attendancePct;
   bool _isAttendanceConnected = false;
   DateTime? _lastAttendanceFetched;
@@ -105,8 +115,12 @@ class _FocusScreenState extends State<FocusScreen>
     HomeAttendancePrefs.colorByPercentageNotifier.addListener(
       _onAttendancePrefsChanged,
     );
+    AppearancePrefs.revisionNotifier.addListener(_onAttendancePrefsChanged);
+    _greetingName = _readAuthDisplayName();
+    _greetingData = _composeGreeting();
     unawaited(_loadStats());
     _loadData();
+    unawaited(_initDynamicGreeting());
     _loadNotificationCount();
   }
 
@@ -129,6 +143,7 @@ class _FocusScreenState extends State<FocusScreen>
     HomeAttendancePrefs.colorByPercentageNotifier.removeListener(
       _onAttendancePrefsChanged,
     );
+    AppearancePrefs.revisionNotifier.removeListener(_onAttendancePrefsChanged);
     super.dispose();
   }
 
@@ -209,6 +224,107 @@ class _FocusScreenState extends State<FocusScreen>
     ColorScheme colorScheme, {
     required double fontSize,
   }) {
+    final wordmarkStyle = AppearancePrefs.wordmarkStyleNotifier.value;
+    final Widget titleMark = switch (wordmarkStyle) {
+      HomeWordmarkStyle.classicLeaf => Row(
+        key: FocusScreen.titleKey,
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          Text(
+            'Utopia',
+            style: TextStyle(
+              fontFamily: 'OrangeAvenue',
+              fontSize: fontSize,
+              fontWeight: FontWeight.w700,
+              color: colorScheme.onSurface,
+              letterSpacing: -0.5,
+              height: 1.05,
+            ),
+          ),
+          const SizedBox(width: 4),
+          Padding(
+            padding: const EdgeInsets.only(top: 6),
+            child: Transform.rotate(
+              angle: 30 * 3.1415926535 / 180,
+              child: Transform.scale(
+                scaleX: -1,
+                child: Image.asset(
+                  'assets/focus screen/leaves.png',
+                  width: fontSize * 0.58,
+                  height: fontSize * 0.58,
+                  fit: BoxFit.contain,
+                  color: colorScheme.primary,
+                  colorBlendMode: BlendMode.srcIn,
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+      HomeWordmarkStyle.interceptor => Text.rich(
+        key: FocusScreen.titleKey,
+        TextSpan(
+          text: 'utopia',
+          style: GoogleFonts.inter(
+            fontSize: fontSize * 0.92,
+            fontWeight: FontWeight.w700,
+            color: colorScheme.onSurface,
+            letterSpacing: -1.3,
+            height: 1.05,
+          ),
+          children: [
+            TextSpan(
+              text: '.',
+              style: TextStyle(color: colorScheme.primary),
+            ),
+          ],
+        ),
+        maxLines: 1,
+      ),
+      HomeWordmarkStyle.editorial => Text.rich(
+        key: FocusScreen.titleKey,
+        TextSpan(
+          text: 'Utopia',
+          style: GoogleFonts.newsreader(
+            fontSize: fontSize * 1.02,
+            fontWeight: FontWeight.w600,
+            fontStyle: FontStyle.italic,
+            color: colorScheme.onSurface,
+            letterSpacing: -0.8,
+            height: 1.05,
+          ),
+          children: [
+            TextSpan(
+              text: '.',
+              style: TextStyle(color: colorScheme.primary),
+            ),
+          ],
+        ),
+        maxLines: 1,
+      ),
+      HomeWordmarkStyle.mono => Text.rich(
+        key: FocusScreen.titleKey,
+        TextSpan(
+          text: 'UTOPIA',
+          style: GoogleFonts.jetBrainsMono(
+            fontSize: fontSize * 0.78,
+            fontWeight: FontWeight.w700,
+            color: colorScheme.onSurface,
+            letterSpacing: 1.6,
+            height: 1.05,
+          ),
+          children: [
+            TextSpan(
+              text: '_',
+              style: TextStyle(color: colorScheme.primary),
+            ),
+          ],
+        ),
+        maxLines: 1,
+      ),
+    };
+
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
       onDoubleTap: _cycleThemeOnDoubleTap,
@@ -231,25 +347,7 @@ class _FocusScreenState extends State<FocusScreen>
               child: child,
             );
           },
-          child: Text.rich(
-            key: FocusScreen.titleKey,
-            TextSpan(
-              text: 'utopia',
-              style: GoogleFonts.inter(
-                fontSize: fontSize,
-                fontWeight: FontWeight.w700,
-                letterSpacing: -1.2,
-                color: colorScheme.onSurface,
-              ),
-              children: [
-                TextSpan(
-                  text: '.',
-                  style: TextStyle(color: colorScheme.primary),
-                ),
-              ],
-            ),
-            maxLines: 1,
-          ),
+          child: titleMark,
         ),
       ),
     );
@@ -265,6 +363,75 @@ class _FocusScreenState extends State<FocusScreen>
 
   Future<void> _loadNotificationCount() async {
     await NotificationService.refreshInAppNotificationCount();
+  }
+
+  String _readAuthDisplayName() {
+    try {
+      return (FirebaseAuth.instance.currentUser?.displayName ?? '').trim();
+    } catch (_) {
+      return '';
+    }
+  }
+
+  HomeGreetingData _composeGreeting({List<String>? recentIds}) {
+    return HomeGreetingComposer.generate(
+      rawName: _greetingName.isNotEmpty ? _greetingName : _readAuthDisplayName(),
+      recentIds: recentIds ?? _recentGreetingIds,
+      isAttendanceConnected: _isAttendanceConnected,
+      attendancePct: _attendancePct,
+      attendanceTarget: _attendanceTarget,
+    );
+  }
+
+  Future<void> _recordGreetingId(String id) async {
+    final updated = <String>[
+      ..._recentGreetingIds.where((existing) => existing != id),
+      id,
+    ];
+    final trimmed =
+        updated.length > 6 ? updated.sublist(updated.length - 6) : updated;
+    _recentGreetingIds = trimmed;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setStringList(_recentGreetingsPrefKey, trimmed);
+    } catch (_) {}
+  }
+
+  Future<void> _initDynamicGreeting() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final recent =
+          prefs.getStringList(_recentGreetingsPrefKey) ?? const <String>[];
+      _recentGreetingIds = recent;
+      final fresh = _composeGreeting(recentIds: recent);
+      if (mounted) {
+        setState(() {
+          _greetingData = fresh;
+        });
+      }
+      await _recordGreetingId(fresh.id);
+    } catch (_) {
+      if (_greetingData != null) {
+        await _recordGreetingId(_greetingData!.id);
+      }
+    }
+  }
+
+  void _cycleGreeting() {
+    HapticFeedback.selectionClick();
+    final next = _composeGreeting();
+    setState(() {
+      _greetingData = next;
+    });
+    unawaited(_recordGreetingId(next.id));
+  }
+
+  Widget _buildGreetingSection() {
+    final data = _greetingData ?? _composeGreeting();
+    return DynamicHomeGreeting(
+      data: data,
+      onTap: _cycleGreeting,
+    );
   }
 
   Future<void> _loadData() async {
@@ -291,6 +458,14 @@ class _FocusScreenState extends State<FocusScreen>
         } else {
           _universityId = U.cachedUniversityId;
           _universityName = U.cachedUniversityName;
+        }
+        final firestoreName = (userDoc.data()?['name'] as String? ??
+                userDoc.data()?['displayName'] as String? ??
+                '')
+            .trim();
+        if (_greetingName.isEmpty && firestoreName.isNotEmpty) {
+          _greetingName = firestoreName;
+          _greetingData = _composeGreeting();
         }
         if (mounted) setState(() {});
       }
@@ -515,8 +690,21 @@ class _FocusScreenState extends State<FocusScreen>
       ),
     );
     if (mounted) {
+      unawaited(_loadStats());
       _loadData();
     }
+  }
+
+  Widget _buildHomeAttendanceSection({
+    required ColorScheme colorScheme,
+    required VoidCallback onTapCard,
+  }) {
+    return HomeAttendanceCardHost(
+      variant: HomeAttendancePrefs.variantNotifier.value,
+      colorByPercentage: HomeAttendancePrefs.colorByPercentageNotifier.value,
+      snapshot: _attendanceSnapshot,
+      onTap: onTapCard,
+    );
   }
 
   @override
@@ -554,7 +742,7 @@ class _FocusScreenState extends State<FocusScreen>
                               alignment: Alignment.centerLeft,
                               child: _buildInteractiveTitle(
                                 colorScheme,
-                                fontSize: 32,
+                                fontSize: 38,
                               ),
                             ),
                           ),
@@ -603,88 +791,94 @@ class _FocusScreenState extends State<FocusScreen>
                           ),
                         ],
                       ),
-                      const SizedBox(height: 32),
+                      const SizedBox(height: 16),
+                      _buildGreetingSection(),
+                      const SizedBox(height: 22),
 
                       // ── Primary Card ──
-                      if (showAttendanceCard)
-                        HomeAttendanceCardHost(
-                          variant: HomeAttendancePrefs.variantNotifier.value,
-                          colorByPercentage:
-                              HomeAttendancePrefs.colorByPercentageNotifier.value,
-                          snapshot: _attendanceSnapshot,
-                          onTap: _openAttendance,
-                        )
-                      else
-                        _PrimaryBannerCard(
-                          icon: Icons.rocket_launch_outlined,
-                          title: 'Projects',
-                          subtitle: 'Explore & showcase campus builds',
-                          onTap: () => Navigator.push(
-                            context,
-                            MaterialPageRoute(
-                              builder: (_) => const ProjectsFeedScreen(),
-                            ),
-                          ),
+                      if (showAttendanceCard) ...[
+                        _buildHomeAttendanceSection(
+                          colorScheme: colorScheme,
+                          onTapCard: _openAttendance,
                         ),
-                      const SizedBox(height: 36),
+                        const SizedBox(height: 36),
+                      ],
 
                       // ── Section Header (exact Interceptor Collection header style) ──
-                      Text(
-                        'Explore',
-                        style: GoogleFonts.inter(
-                          fontSize: 20,
-                          fontWeight: FontWeight.w700,
-                          letterSpacing: -0.5,
-                          color: colorScheme.onSurface,
+                      if (AppearancePrefs.visibleShortcuts.isNotEmpty) ...[
+                        Text(
+                          'Explore',
+                          style: AppearancePrefs.displayStyle(
+                            fontSize: 20,
+                            fontWeight: FontWeight.w700,
+                            letterSpacing: -0.5,
+                            color: colorScheme.onSurface,
+                          ),
                         ),
-                      ),
-                      const SizedBox(height: 14),
+                        const SizedBox(height: 14),
 
-                      // ── Squared Cards Grid (exact Interceptor Drive-style cards) ──
-                      GridView.count(
-                        shrinkWrap: true,
-                        physics: const NeverScrollableScrollPhysics(),
-                        crossAxisCount: 2,
-                        crossAxisSpacing: 14,
-                        mainAxisSpacing: 14,
-                        childAspectRatio: 1.0,
-                        children: [
-                          _CampusChatSquaredCard(),
-                          _SquaredHubCard(
-                            title: 'Timetable',
-                            icon: Icons.calendar_view_week_rounded,
-                            onTap: () => Navigator.push(
+                        // ── Designer-Made Explore Grid ──
+                        GridView.count(
+                          shrinkWrap: true,
+                          physics: const NeverScrollableScrollPhysics(),
+                          crossAxisCount: 2,
+                          crossAxisSpacing: 14,
+                          mainAxisSpacing: 14,
+                          childAspectRatio:
+                              AppearancePrefs.exploreCardStyleNotifier.value ==
+                                      HomeExploreCardStyle.iconic
+                                  ? 1.0
+                                  : 1.24,
+                          children: _buildExploreCards(
+                            isDesktop: false,
+                            cardStyle:
+                                AppearancePrefs.exploreCardStyleNotifier.value,
+                            navigateOrPush: (_, builder) => Navigator.push(
                               context,
-                              buildForwardRoute(const TimetableScreen()),
+                              buildForwardRoute(builder(context)),
                             ),
                           ),
-                          _SquaredHubCard(
-                            title: 'Saved Files',
-                            icon: Icons.folder_copy_outlined,
-                            onTap: () => Navigator.push(
+                        ),
+                      ],
+                      DoYouKnowBox(
+                        sectionId: 'home',
+                        margin: const EdgeInsets.only(top: 18),
+                        tips: [
+                          DoYouKnowTip(
+                            title: 'Make Utopia your own',
+                            description:
+                                'Customize colors, fonts, cards & shortcuts.',
+                            actionLabel: 'Appearance',
+                            onAction: () => Navigator.push(
+                              context,
+                              buildForwardRoute(const AppearanceScreen()),
+                            ),
+                          ),
+                          const DoYouKnowTip(
+                            title: 'Double-tap utopia. for themes',
+                            description:
+                                'Double-tap the title to cycle colors with a ripple.',
+                          ),
+                          DoYouKnowTip(
+                            title: 'Send files to lab PCs',
+                            description:
+                                'Drop notes or files in Saved Files for any device.',
+                            actionLabel: 'Open',
+                            onAction: () => Navigator.push(
                               context,
                               buildForwardRoute(const SavedFilesScreen()),
                             ),
                           ),
-                          _SquaredHubCard(
-                            title: 'Friends',
-                            icon: Icons.people_outline_rounded,
-                            onTap: () => Navigator.push(
+                          DoYouKnowTip(
+                            title: 'Daily vocab in Delve',
+                            description:
+                                'Review word slips with spaced repetition.',
+                            actionLabel: 'Open',
+                            onAction: () => Navigator.push(
                               context,
-                              buildForwardRoute(const FriendsScreen()),
+                              buildForwardRoute(const DelveShell()),
                             ),
                           ),
-                          if (showAttendanceCard)
-                            _SquaredHubCard(
-                              title: 'Projects',
-                              icon: Icons.rocket_launch_outlined,
-                              onTap: () => Navigator.push(
-                                context,
-                                MaterialPageRoute(
-                                  builder: (_) => const ProjectsFeedScreen(),
-                                ),
-                              ),
-                            ),
                         ],
                       ),
                     ]
@@ -792,7 +986,7 @@ class _FocusScreenState extends State<FocusScreen>
                             children: [
                               _buildInteractiveTitle(
                                 colorScheme,
-                                fontSize: 34,
+                                fontSize: 38,
                               ),
                               const SizedBox(height: 4),
                               Text(
@@ -874,97 +1068,91 @@ class _FocusScreenState extends State<FocusScreen>
                         ),
                       ],
                     ),
-                    const SizedBox(height: 28),
+                    const SizedBox(height: 16),
+                    _buildGreetingSection(),
+                    const SizedBox(height: 22),
 
                     // ── Primary Hero Card ──
-                    if (showAttendanceCard)
-                      HomeAttendanceCardHost(
-                        variant: HomeAttendancePrefs.variantNotifier.value,
-                        colorByPercentage:
-                            HomeAttendancePrefs.colorByPercentageNotifier.value,
-                        snapshot: _attendanceSnapshot,
-                        onTap: () {
+                    if (showAttendanceCard) ...[
+                      _buildHomeAttendanceSection(
+                        colorScheme: colorScheme,
+                        onTapCard: () {
                           if (_hasSelectedUniversity && desktopScope != null) {
                             desktopScope.onSelectTab(DesktopTab.attendance);
                           } else {
                             _openAttendance();
                           }
                         },
-                      )
-                    else
-                      _PrimaryBannerCard(
-                        icon: Icons.rocket_launch_outlined,
-                        title: 'Projects',
-                        subtitle: 'Explore & showcase campus builds',
-                        onTap: () => navigateOrPush(
-                          DesktopTab.projects,
-                          (_) => const ProjectsFeedScreen(),
-                        ),
                       ),
-                    const SizedBox(height: 32),
+                      const SizedBox(height: 32),
+                    ],
 
                     // ── Explore Grid (Compact Landscape Cards for PC) ──
-                    Text(
-                      'Explore',
-                      style: GoogleFonts.inter(
-                        fontSize: 19,
-                        fontWeight: FontWeight.w700,
-                        letterSpacing: -0.4,
-                        color: colorScheme.onSurface,
+                    if (AppearancePrefs.visibleShortcuts.isNotEmpty) ...[
+                      Text(
+                        'Explore',
+                        style: AppearancePrefs.displayStyle(
+                          fontSize: 19,
+                          fontWeight: FontWeight.w700,
+                          letterSpacing: -0.4,
+                          color: colorScheme.onSurface,
+                        ),
                       ),
-                    ),
-                    const SizedBox(height: 14),
-                    GridView.count(
-                      shrinkWrap: true,
-                      physics: const NeverScrollableScrollPhysics(),
-                      crossAxisCount: exploreCrossAxisCount,
-                      crossAxisSpacing: 16,
-                      mainAxisSpacing: 16,
-                      childAspectRatio: 1.48,
-                      children: [
-                        _CampusChatDesktopCard(
-                          onOpen: (uniId) => navigateOrPush(
-                            DesktopTab.campusChat,
-                            (_) => UniChatScreen(universityId: uniId),
+                      const SizedBox(height: 14),
+                      GridView.count(
+                        shrinkWrap: true,
+                        physics: const NeverScrollableScrollPhysics(),
+                        crossAxisCount: exploreCrossAxisCount,
+                        crossAxisSpacing: 16,
+                        mainAxisSpacing: 16,
+                        childAspectRatio: 1.48,
+                        children: _buildExploreCards(
+                          isDesktop: true,
+                          cardStyle:
+                              AppearancePrefs.exploreCardStyleNotifier.value,
+                          navigateOrPush: navigateOrPush,
+                        ),
+                      ),
+                    ],
+                    DoYouKnowBox(
+                      sectionId: 'home',
+                      margin: const EdgeInsets.only(top: 20),
+                      tips: [
+                        DoYouKnowTip(
+                          title: 'Make Utopia your own',
+                          description:
+                              'Customize colors, fonts, cards & shortcuts.',
+                          actionLabel: 'Appearance',
+                          onAction: () => Navigator.push(
+                            context,
+                            buildForwardRoute(const AppearanceScreen()),
                           ),
                         ),
-                        _DesktopHubCard(
-                          title: 'Timetable',
-                          subtitle: 'Class grid & public schedules',
-                          icon: Icons.calendar_view_week_rounded,
-                          onTap: () => navigateOrPush(
-                            DesktopTab.timetable,
-                            (_) => const TimetableScreen(),
-                          ),
+                        const DoYouKnowTip(
+                          title: 'Double-tap utopia. for themes',
+                          description:
+                              'Double-tap the title to cycle colors with a ripple.',
                         ),
-                        _DesktopHubCard(
-                          title: 'Saved Files',
-                          subtitle: 'Send files across devices',
-                          icon: Icons.folder_copy_outlined,
-                          onTap: () => navigateOrPush(
+                        DoYouKnowTip(
+                          title: 'Send files to lab PCs',
+                          description:
+                              'Drop notes or files in Saved Files for any device.',
+                          actionLabel: 'Open',
+                          onAction: () => navigateOrPush(
                             DesktopTab.savedFiles,
                             (_) => const SavedFilesScreen(),
                           ),
                         ),
-                        _DesktopHubCard(
-                          title: 'Friends',
-                          subtitle: 'Direct messages & links',
-                          icon: Icons.people_outline_rounded,
-                          onTap: () => navigateOrPush(
-                            DesktopTab.friends,
-                            (_) => const FriendsScreen(),
+                        DoYouKnowTip(
+                          title: 'Daily vocab in Delve',
+                          description:
+                              'Review word slips with spaced repetition.',
+                          actionLabel: 'Open',
+                          onAction: () => navigateOrPush(
+                            DesktopTab.delve,
+                            (_) => const DelveShell(),
                           ),
                         ),
-                        if (showAttendanceCard)
-                          _DesktopHubCard(
-                            title: 'Projects',
-                            subtitle: 'Campus builds & showcases',
-                            icon: Icons.rocket_launch_outlined,
-                            onTap: () => navigateOrPush(
-                              DesktopTab.projects,
-                              (_) => const ProjectsFeedScreen(),
-                            ),
-                          ),
                       ],
                     ),
                   ],
@@ -976,303 +1164,114 @@ class _FocusScreenState extends State<FocusScreen>
       ),
     );
   }
-}
 
-class _DesktopHubCard extends StatelessWidget {
-  final String title;
-  final String subtitle;
-  final IconData icon;
-  final bool showBadge;
-  final VoidCallback onTap;
-
-  const _DesktopHubCard({
-    required this.title,
-    required this.subtitle,
-    required this.icon,
-    this.showBadge = false,
-    required this.onTap,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final cs = Theme.of(context).colorScheme;
-    return Material(
-      color: Colors.transparent,
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(20),
-        hoverColor: cs.onSurface.withValues(alpha: 0.04),
-        child: Ink(
-          decoration: BoxDecoration(
-            color: cs.surfaceContainer,
-            borderRadius: BorderRadius.circular(20),
+  List<Widget> _buildExploreCards({
+    required bool isDesktop,
+    required HomeExploreCardStyle cardStyle,
+    required void Function(DesktopTab tab, WidgetBuilder builder) navigateOrPush,
+  }) {
+    final shortcuts = AppearancePrefs.visibleShortcuts;
+    return [
+      for (final id in shortcuts)
+        switch (id) {
+          HomeShortcutId.campusChat => _CampusChatExploreCard(
+            indexCode: id.indexCode,
+            style: cardStyle,
+            isDesktop: isDesktop,
+            onOpen: (uniId) => navigateOrPush(
+              DesktopTab.campusChat,
+              (_) => UniChatScreen(universityId: uniId),
+            ),
           ),
-          padding: const EdgeInsets.all(20),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Row(
-                children: [
-                  Container(
-                    width: 40,
-                    height: 40,
-                    decoration: BoxDecoration(
-                      color: cs.surfaceContainerHigh,
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    child: Icon(icon, size: 20, color: cs.primary),
-                  ),
-                  const Spacer(),
-                  if (showBadge)
-                    Container(
-                      width: 8,
-                      height: 8,
-                      decoration: BoxDecoration(
-                        color: cs.primary,
-                        shape: BoxShape.circle,
-                      ),
-                    )
-                  else
-                    Icon(
-                      Icons.arrow_outward_rounded,
-                      size: 17,
-                      color: cs.onSurfaceVariant.withValues(alpha: 0.5),
-                    ),
-                ],
-              ),
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: GoogleFonts.inter(
-                      fontSize: 16,
-                      fontWeight: FontWeight.w600,
-                      letterSpacing: -0.3,
-                      color: cs.onSurface,
-                    ),
-                  ),
-                  const SizedBox(height: 3),
-                  Text(
-                    subtitle,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: GoogleFonts.inter(
-                      fontSize: 12.5,
-                      color: cs.onSurfaceVariant,
-                    ),
-                  ),
-                ],
-              ),
-            ],
+          HomeShortcutId.timetable => HomeExploreCard(
+            title: id.title,
+            subtitle: id.subtitle,
+            icon: id.icon,
+            indexCode: id.indexCode,
+            style: cardStyle,
+            isDesktop: isDesktop,
+            onTap: () => navigateOrPush(
+              DesktopTab.timetable,
+              (_) => const TimetableScreen(),
+            ),
           ),
-        ),
-      ),
-    );
+          HomeShortcutId.savedFiles => HomeExploreCard(
+            title: id.title,
+            subtitle: id.subtitle,
+            icon: id.icon,
+            indexCode: id.indexCode,
+            style: cardStyle,
+            isDesktop: isDesktop,
+            onTap: () => navigateOrPush(
+              DesktopTab.savedFiles,
+              (_) => const SavedFilesScreen(),
+            ),
+          ),
+          HomeShortcutId.friends => HomeExploreCard(
+            title: id.title,
+            subtitle: id.subtitle,
+            icon: id.icon,
+            indexCode: id.indexCode,
+            style: cardStyle,
+            isDesktop: isDesktop,
+            onTap: () => navigateOrPush(
+              DesktopTab.friends,
+              (_) => const FriendsScreen(),
+            ),
+          ),
+          HomeShortcutId.delve => ListenableBuilder(
+            listenable: DelveController.instance,
+            builder: (context, _) {
+              final delveState = DelveController.instance.state;
+              final now = DateTime.now();
+              final dueDeck = delveState.todayDueDeck(now);
+              final archiveRem = delveState.remainingArchiveDrawSlips.length;
+              final hasDue = dueDeck != null || archiveRem > 0;
+              final subtitle = dueDeck != null
+                  ? '${dueDeck.displayTitle} due today'
+                  : archiveRem > 0
+                      ? '$archiveRem archive slips ready'
+                      : id.subtitle;
+              return HomeExploreCard(
+                title: id.title,
+                subtitle: subtitle,
+                icon: id.icon,
+                indexCode: id.indexCode,
+                style: cardStyle,
+                isDesktop: isDesktop,
+                showBadge: hasDue,
+                onTap: () => navigateOrPush(
+                  DesktopTab.delve,
+                  (_) => const DelveShell(),
+                ),
+              );
+            },
+          ),
+        },
+    ];
   }
 }
 
-class _CampusChatDesktopCard extends StatelessWidget {
+class _CampusChatExploreCard extends StatelessWidget {
+  const _CampusChatExploreCard({
+    required this.indexCode,
+    required this.style,
+    required this.isDesktop,
+    required this.onOpen,
+  });
+
+  final String indexCode;
+  final HomeExploreCardStyle style;
+  final bool isDesktop;
   final ValueChanged<String> onOpen;
 
-  const _CampusChatDesktopCard({required this.onOpen});
-
-  @override
-  Widget build(BuildContext context) {
-    final currentUid = FirebaseAuth.instance.currentUser?.uid ?? '';
-    return StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
-      stream: currentUid.isNotEmpty
-          ? FirebaseFirestore.instance
-              .collection('users')
-              .doc(currentUid)
-              .snapshots()
-          : const Stream.empty(),
-      builder: (context, userSnap) {
-        final liveUniId =
-            userSnap.data?.data()?['selectedUniversityId'] as String?;
-        final uniId = (liveUniId != null && liveUniId.isNotEmpty)
-            ? liveUniId
-            : (U.cachedUniversityId.isNotEmpty
-                ? U.cachedUniversityId
-                : 'support');
-
-        return StreamBuilder<bool>(
-          stream: UniChatService().unreadStatusStream(uniId),
-          initialData: false,
-          builder: (context, snapshot) {
-            final hasUnread = snapshot.data ?? false;
-            return _DesktopHubCard(
-              title: 'Campus Chat',
-              subtitle: hasUnread ? 'New messages' : 'University community',
-              icon: Icons.forum_outlined,
-              showBadge: hasUnread,
-              onTap: () => onOpen(uniId),
-            );
-          },
-        );
-      },
-    );
-  }
-}
-
-/// Primary stroke-free banner card modeled after Interceptor's Moodify card.
-class _PrimaryBannerCard extends StatelessWidget {
-  final IconData icon;
-  final String title;
-  final String subtitle;
-  final VoidCallback onTap;
-
-  const _PrimaryBannerCard({
-    required this.icon,
-    required this.title,
-    required this.subtitle,
-    required this.onTap,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final colorScheme = Theme.of(context).colorScheme;
-    final muted = colorScheme.onSurfaceVariant.withValues(alpha: 0.65);
-
-    return Material(
-      color: Colors.transparent,
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(20),
-        child: Ink(
-          decoration: BoxDecoration(
-            color: colorScheme.surfaceContainer,
-            borderRadius: BorderRadius.circular(20),
-          ),
-          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 18),
-          child: Row(
-            children: [
-              Icon(icon, size: 24, color: colorScheme.primary),
-              const SizedBox(width: 16),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      title,
-                      style: GoogleFonts.inter(
-                        fontSize: 18,
-                        fontWeight: FontWeight.w700,
-                        letterSpacing: -0.4,
-                        color: colorScheme.onSurface,
-                      ),
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      subtitle,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: GoogleFonts.inter(
-                        fontSize: 12.5,
-                        color: muted,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              Icon(Icons.chevron_right_rounded, size: 20, color: muted),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-/// Clean, stroke-free squared card modeled after Interceptor's _SquaredFolderCard.
-class _SquaredHubCard extends StatelessWidget {
-  final String title;
-  final IconData icon;
-  final bool showBadge;
-  final VoidCallback onTap;
-
-  const _SquaredHubCard({
-    required this.title,
-    required this.icon,
-    this.showBadge = false,
-    required this.onTap,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final colorScheme = Theme.of(context).colorScheme;
-
-    return Material(
-      color: Colors.transparent,
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(20),
-        child: Ink(
-          decoration: BoxDecoration(
-            color: colorScheme.surfaceContainer,
-            borderRadius: BorderRadius.circular(20),
-          ),
-          padding: const EdgeInsets.fromLTRB(14, 14, 14, 14),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  Icon(icon, size: 18, color: colorScheme.onSurfaceVariant),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      title,
-                      style: GoogleFonts.inter(
-                        fontSize: 14,
-                        fontWeight: FontWeight.w600,
-                        letterSpacing: -0.2,
-                        color: colorScheme.onSurface,
-                      ),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ),
-                  if (showBadge)
-                    Container(
-                      width: 7,
-                      height: 7,
-                      decoration: BoxDecoration(
-                        color: colorScheme.primary,
-                        shape: BoxShape.circle,
-                      ),
-                    ),
-                ],
-              ),
-              Expanded(
-                child: Center(
-                  child: Icon(
-                    icon,
-                    size: 76,
-                    color: colorScheme.onSurfaceVariant.withValues(alpha: 0.35),
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-/// Campus Chat squared card with live unread stream indicator.
-class _CampusChatSquaredCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     String currentUid = '';
     try {
       currentUid = FirebaseAuth.instance.currentUser?.uid ?? '';
     } catch (_) {}
+
     return StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
       stream: currentUid.isNotEmpty
           ? FirebaseFirestore.instance
@@ -1306,16 +1305,17 @@ class _CampusChatSquaredCard extends StatelessWidget {
           initialData: false,
           builder: (context, snapshot) {
             final hasUnread = snapshot.data ?? false;
-            return _SquaredHubCard(
-              title: 'Campus Chat',
-              icon: Icons.forum_outlined,
+            return HomeExploreCard(
+              title: HomeShortcutId.campusChat.title,
+              subtitle: hasUnread
+                  ? 'New messages'
+                  : HomeShortcutId.campusChat.subtitle,
+              icon: HomeShortcutId.campusChat.icon,
+              indexCode: indexCode,
+              style: style,
+              isDesktop: isDesktop,
               showBadge: hasUnread,
-              onTap: () => Navigator.push(
-                context,
-                MaterialPageRoute(
-                  builder: (_) => UniChatScreen(universityId: uniId),
-                ),
-              ),
+              onTap: () => onOpen(uniId),
             );
           },
         );

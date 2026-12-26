@@ -124,7 +124,12 @@ service cloud.firestore {
           'campusChatBannedUntil',
           'campusChatBanReason',
           'moderatedAt',
-          'moderatedBy'
+          'moderatedBy',
+          'isTempQuickAccount',
+          'quickExpiresAt',
+          'tempCreatedAt',
+          'authProvider',
+          'linkedGoogleAt'
         ]);
       allow update: if isSuperUser() || (
         isAdmin() &&
@@ -165,7 +170,12 @@ service cloud.firestore {
           'campusChatBannedUntil',
           'campusChatBanReason',
           'moderatedAt',
-          'moderatedBy'
+          'moderatedBy',
+          'isTempQuickAccount',
+          'quickExpiresAt',
+          'tempCreatedAt',
+          'authProvider',
+          'linkedGoogleAt'
         ])
       ) || (
         isSignedIn() &&
@@ -478,6 +488,11 @@ service cloud.firestore {
       allow update: if false;
       allow delete: if isSignedIn() &&
         resource.data.uid == request.auth.uid;
+    }
+
+    // ── Quick Account Google Transfer Tokens (Backend Admin SDK Only) ─────
+    match /quick_transfers/{tokenId} {
+      allow read, write: if false;
     }
 
     // ── Public Timetables ─────────────────────────────────────────────────

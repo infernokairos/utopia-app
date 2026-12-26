@@ -39,7 +39,7 @@ class _WebViewLoginResult {
 }
 
 class AusAttendanceService {
-  static const String _portalHost = 'info.aec.edu.in';
+  static const String _portalHost = AttendanceService.portalHost;
   static const String _aesSecret = '8701661282118308';
   static const String _prefix = '/aus';
   static const String _loginPath = '$_prefix/default.aspx';
@@ -248,7 +248,20 @@ class AusAttendanceService {
           sessionId.isEmpty ||
           frmAuth == null ||
           frmAuth.isEmpty) {
-        throw Exception('Invalid credentials');
+        throw AttendanceFailure(
+          category: AttendanceErrorCategory.authFlowError,
+          title: 'Could not finish sign-in',
+          summary: 'The college website did not complete your login session.',
+          suggestion:
+              'Tap Try again. If it keeps happening, check your roll number and password.',
+          failedStage: AttendanceFetchStage.signingIn,
+          college: 'aus',
+          portalHost: _portalHost,
+          timestamp: DateTime.now(),
+          stepDetail: 'Verify AUS login cookies',
+          endpoint: _loginPath,
+          serverMessage: 'Missing session or auth cookie after login',
+        );
       }
 
       final session = _CachedAusSession(
@@ -272,7 +285,7 @@ class AusAttendanceService {
           _inFlightLogin = null;
           _inFlightLoginKey = null;
         }
-      }),
+      }).then<void>((_) {}, onError: (_) {}),
     );
     return task;
   }
@@ -333,6 +346,9 @@ class AusAttendanceService {
         lastError = e;
         final msg = e.toString();
         final isNonRetryable = e is FormatException ||
+            (e is AttendanceFailure &&
+                (e.category == AttendanceErrorCategory.invalidCredentials ||
+                    e.category == AttendanceErrorCategory.cancelled)) ||
             msg.contains('Invalid credentials') ||
             msg.contains('Connection cancelled');
         if (isNonRetryable || attempt >= 2) {
@@ -364,7 +380,13 @@ class AusAttendanceService {
     int submitAttempts = 0;
     const int maxSubmitAttempts = 2;
     String? portalErrorMessage;
+    AttendanceFetchStage currentStage = AttendanceFetchStage.loadingPage;
     late final VoidCallback cancelCallback;
+
+    void emitLoginStage(AttendanceFetchStage stage, String message) {
+      currentStage = stage;
+      _emit(onStatus, stage, message, rollNumber);
+    }
 
     void safeCleanup() {
       if (isDisposed) return;
@@ -411,15 +433,32 @@ class AusAttendanceService {
     timeoutTimer = Timer(_webViewTimeout, () {
       debugPrint('[AusAttendanceService] _loginViaWebView: timeout reached');
       finishError(
-        Exception('College portal timed out. Please try again.'),
+        AttendanceFailure(
+          category: currentStage == AttendanceFetchStage.solvingCaptcha
+              ? AttendanceErrorCategory.authFlowError
+              : AttendanceErrorCategory.portalTimeout,
+          title: currentStage == AttendanceFetchStage.solvingCaptcha
+              ? 'Security check took too long'
+              : 'College portal took too long',
+          summary: currentStage == AttendanceFetchStage.solvingCaptcha
+              ? 'The portal’s security check did not finish in time.'
+              : 'The college website took too long to respond.',
+          suggestion:
+              'Check your internet speed or turn off any VPN, then tap Retry.',
+          failedStage: currentStage,
+          college: 'aus',
+          portalHost: _portalHost,
+          timestamp: DateTime.now(),
+          stepDetail: 'WebView login ($_loginPath)',
+          endpoint: _loginPath,
+          serverMessage: portalErrorMessage,
+        ),
       );
     });
 
-    _emit(
-      onStatus,
+    emitLoginStage(
       AttendanceFetchStage.loadingPage,
       'Opening login page',
-      rollNumber,
     );
 
     headlessWebView = HeadlessInAppWebView(
@@ -440,7 +479,22 @@ class AusAttendanceService {
         if (msg.isNotEmpty) {
           portalErrorMessage = msg;
           if (_looksLikeCredentialError(msg)) {
-            finishError(Exception('Invalid credentials'));
+            finishError(
+              AttendanceFailure(
+                category: AttendanceErrorCategory.invalidCredentials,
+                title: 'Wrong roll number or password',
+                summary: msg,
+                suggestion:
+                    'Check your AUS roll number and portal password, then tap Retry.',
+                failedStage: AttendanceFetchStage.signingIn,
+                college: 'aus',
+                portalHost: _portalHost,
+                timestamp: DateTime.now(),
+                stepDetail: 'WebView JS alert',
+                endpoint: _loginPath,
+                serverMessage: msg,
+              ),
+            );
           }
         }
         return JsAlertResponse(
@@ -510,7 +564,23 @@ class AusAttendanceService {
                 sessionId.isEmpty ||
                 frmAuth == null ||
                 frmAuth.isEmpty) {
-              finishError(Exception('Invalid credentials'));
+              finishError(
+                AttendanceFailure(
+                  category: AttendanceErrorCategory.authFlowError,
+                  title: 'Could not finish sign-in',
+                  summary:
+                      'Reached the portal, but your login session did not stick.',
+                  suggestion:
+                      'Tap Try again, or re-enter your roll number and password.',
+                  failedStage: AttendanceFetchStage.signingIn,
+                  college: 'aus',
+                  portalHost: _portalHost,
+                  timestamp: DateTime.now(),
+                  stepDetail: 'WebView StudentMaster cookie check',
+                  endpoint: _studentMasterPath,
+                  serverMessage: 'Missing ASP.NET_SessionId or frmAuth cookie',
+                ),
+              );
             } else {
               finishSuccess(extractedCookies, resolvedUa);
             }
@@ -537,7 +607,22 @@ class AusAttendanceService {
               }
               if (portalErrorMessage != null &&
                   _looksLikeCredentialError(portalErrorMessage!)) {
-                finishError(Exception('Invalid credentials'));
+                finishError(
+                  AttendanceFailure(
+                    category: AttendanceErrorCategory.invalidCredentials,
+                    title: 'Wrong roll number or password',
+                    summary: portalErrorMessage!,
+                    suggestion:
+                        'Check your AUS roll number and portal password, then tap Retry.',
+                    failedStage: AttendanceFetchStage.signingIn,
+                    college: 'aus',
+                    portalHost: _portalHost,
+                    timestamp: DateTime.now(),
+                    stepDetail: 'WebView login response',
+                    endpoint: _loginPath,
+                    serverMessage: portalErrorMessage,
+                  ),
+                );
                 return;
               }
 
@@ -562,27 +647,52 @@ class AusAttendanceService {
               if (domErr.isNotEmpty) {
                 portalErrorMessage = domErr;
                 if (_looksLikeCredentialError(domErr)) {
-                  finishError(Exception('Invalid credentials'));
+                  finishError(
+                    AttendanceFailure(
+                      category: AttendanceErrorCategory.invalidCredentials,
+                      title: 'Wrong roll number or password',
+                      summary: domErr,
+                      suggestion:
+                          'Check your AUS roll number and portal password, then tap Retry.',
+                      failedStage: AttendanceFetchStage.signingIn,
+                      college: 'aus',
+                      portalHost: _portalHost,
+                      timestamp: DateTime.now(),
+                      stepDetail: 'WebView login DOM message',
+                      endpoint: _loginPath,
+                      serverMessage: domErr,
+                    ),
+                  );
                   return;
                 }
               }
 
               if (submitAttempts >= maxSubmitAttempts) {
                 finishError(
-                  Exception(
-                    portalErrorMessage != null && portalErrorMessage!.isNotEmpty
+                  AttendanceFailure(
+                    category: AttendanceErrorCategory.authFlowError,
+                    title: 'Could not finish sign-in',
+                    summary: portalErrorMessage != null &&
+                            portalErrorMessage!.isNotEmpty
                         ? portalErrorMessage!
-                        : 'Could not sign in to the college portal',
+                        : 'The college login page did not sign in after trying twice.',
+                    suggestion:
+                        'Double-check your password or try again in a few minutes.',
+                    failedStage: AttendanceFetchStage.signingIn,
+                    college: 'aus',
+                    portalHost: _portalHost,
+                    timestamp: DateTime.now(),
+                    stepDetail: 'WebView login submit ($submitAttempts attempts)',
+                    endpoint: _loginPath,
+                    serverMessage: portalErrorMessage,
                   ),
                 );
                 return;
               }
 
-              _emit(
-                onStatus,
+              emitLoginStage(
                 AttendanceFetchStage.recovering,
                 'Retrying sign in',
-                rollNumber,
               );
               await Future<void>.delayed(const Duration(milliseconds: 500));
               if (isDisposed || completer.isCompleted || hasCompletedAuth) {
@@ -623,7 +733,21 @@ class AusAttendanceService {
                 return;
               }
               finishError(
-                Exception('Login form did not load on college portal'),
+                AttendanceFailure(
+                  category: AttendanceErrorCategory.authFlowError,
+                  title: 'Login page did not load',
+                  summary:
+                      'Opened the college portal, but the login box did not show up.',
+                  suggestion:
+                      'The college website may be under maintenance. Try again in a few minutes.',
+                  failedStage: AttendanceFetchStage.loadingPage,
+                  college: 'aus',
+                  portalHost: _portalHost,
+                  timestamp: DateTime.now(),
+                  stepDetail: 'WebView wait for login form',
+                  endpoint: _loginPath,
+                  serverMessage: portalErrorMessage,
+                ),
               );
               return;
             }
@@ -657,11 +781,9 @@ class AusAttendanceService {
                   immediateToken.toString().trim().isNotEmpty) {
                 turnstileToken = immediateToken.toString().trim();
               } else {
-                _emit(
-                  onStatus,
+                emitLoginStage(
                   AttendanceFetchStage.solvingCaptcha,
                   'Solving captcha',
-                  rollNumber,
                 );
                 for (int i = 0; i < 45; i++) {
                   if (isDisposed || completer.isCompleted || hasCompletedAuth) {
@@ -688,18 +810,28 @@ class AusAttendanceService {
 
               if (turnstileToken.isEmpty) {
                 finishError(
-                  Exception(
-                    'Portal verification timed out. Please try again.',
+                  AttendanceFailure(
+                    category: AttendanceErrorCategory.authFlowError,
+                    title: 'Security check took too long',
+                    summary:
+                        'The portal’s security check did not complete in time.',
+                    suggestion:
+                        'Make sure your connection is stable, turn off any ad-blocker or VPN, and tap Retry.',
+                    failedStage: AttendanceFetchStage.solvingCaptcha,
+                    college: 'aus',
+                    portalHost: _portalHost,
+                    timestamp: DateTime.now(),
+                    stepDetail: 'WebView Turnstile token wait',
+                    endpoint: _loginPath,
+                    serverMessage: 'cf-turnstile-response stayed empty',
                   ),
                 );
                 return;
               }
 
-              _emit(
-                onStatus,
+              emitLoginStage(
                 AttendanceFetchStage.captchaSolved,
                 'Captcha solved',
-                rollNumber,
               );
               await Future<void>.delayed(const Duration(milliseconds: 160));
             }
@@ -712,11 +844,9 @@ class AusAttendanceService {
               return;
             }
 
-            _emit(
-              onStatus,
+            emitLoginStage(
               AttendanceFetchStage.signingIn,
               'Signing in',
-              rollNumber,
             );
             submitAttempts += 1;
 
@@ -753,12 +883,44 @@ class AusAttendanceService {
           } catch (e) {
             debugPrint('[AusAttendanceService] Login page handling error: $e');
             if (!completer.isCompleted && !hasCompletedAuth) {
-              finishError(Exception('Could not sign in to the college portal'));
+              finishError(
+                AttendanceFailure(
+                  category: AttendanceErrorCategory.authFlowError,
+                  title: 'Could not finish sign-in',
+                  summary:
+                      'The college login page did not respond normally while signing in.',
+                  suggestion:
+                      'Tap Try again. If the issue persists, the portal may be under maintenance.',
+                  failedStage: currentStage,
+                  college: 'aus',
+                  portalHost: _portalHost,
+                  timestamp: DateTime.now(),
+                  stepDetail: 'WebView login JS submit',
+                  endpoint: _loginPath,
+                  rawError: e.toString(),
+                ),
+              );
             }
           } finally {
             isHandlingDefaultPage = false;
           }
         }
+      },
+      onReceivedServerTrustAuthRequest: (controller, challenge) async {
+        final host = challenge.protectionSpace.host;
+        if (AttendanceService.isAllowedPortalCertificateHost(host)) {
+          final sslError = challenge.protectionSpace.sslError;
+          debugPrint(
+            '[AusAttendanceService] Allowing portal SSL challenge for $host '
+            '(${sslError?.message ?? sslError?.code})',
+          );
+          return ServerTrustAuthResponse(
+            action: ServerTrustAuthResponseAction.PROCEED,
+          );
+        }
+        return ServerTrustAuthResponse(
+          action: ServerTrustAuthResponseAction.CANCEL,
+        );
       },
       onReceivedError: (controller, request, error) {
         debugPrint(
@@ -770,7 +932,37 @@ class AusAttendanceService {
             desc.contains('ERR_ABORTED') ||
             desc.contains('-999');
         if (request.isForMainFrame == true && !isAborted) {
-          finishError(Exception('Could not reach the college portal'));
+          final isOfflineOrDns = error.type == WebResourceErrorType.HOST_LOOKUP ||
+              desc.contains('ERR_INTERNET_DISCONNECTED') ||
+              desc.contains('ERR_NAME_NOT_RESOLVED') ||
+              desc.contains('ERR_NETWORK_CHANGED');
+          final isTimeout = error.type == WebResourceErrorType.TIMEOUT ||
+              desc.contains('TIMED_OUT');
+          finishError(
+            AttendanceFailure(
+              category: isOfflineOrDns
+                  ? AttendanceErrorCategory.noInternet
+                  : (isTimeout
+                      ? AttendanceErrorCategory.portalTimeout
+                      : AttendanceErrorCategory.portalUnreachable),
+              title: isOfflineOrDns
+                  ? 'No internet connection'
+                  : (isTimeout ? 'College portal took too long' : 'College portal unreachable'),
+              summary: isOfflineOrDns
+                  ? 'Your phone could not connect to the internet or reach the college website.'
+                  : 'The college website failed to load right now.',
+              suggestion: isOfflineOrDns
+                  ? 'Turn on Wi-Fi or mobile data, disable Airplane mode or VPN, and tap Retry.'
+                  : 'The college website may be slow or down. Try again shortly.',
+              failedStage: currentStage,
+              college: 'aus',
+              portalHost: _portalHost,
+              timestamp: DateTime.now(),
+              stepDetail: 'WebView main frame load',
+              endpoint: request.url.path.isNotEmpty ? request.url.path : _loginPath,
+              serverMessage: '${error.type}: ${error.description}',
+            ),
+          );
         }
       },
       onReceivedHttpError: (controller, request, errorResponse) {
@@ -781,7 +973,22 @@ class AusAttendanceService {
         if (isDisposed || completer.isCompleted || hasCompletedAuth) return;
         if (request.isForMainFrame == true && code >= 500) {
           finishError(
-            Exception('College portal is temporarily unavailable ($code)'),
+            AttendanceFailure(
+              category: AttendanceErrorCategory.serverError,
+              title: 'College portal is down',
+              summary:
+                  'The college website is having a server problem right now (Error $code).',
+              suggestion:
+                  'This is on the college website’s side — your account is fine. Try again in a few minutes.',
+              failedStage: currentStage,
+              college: 'aus',
+              portalHost: _portalHost,
+              timestamp: DateTime.now(),
+              stepDetail: 'WebView HTTP response',
+              endpoint: request.url.path.isNotEmpty ? request.url.path : _loginPath,
+              httpStatusCode: code,
+              serverMessage: errorResponse.reasonPhrase,
+            ),
           );
         }
       },
@@ -811,7 +1018,7 @@ class AusAttendanceService {
     AttendanceStatusCallback? onStatus,
   }) async {
     final normalizedRoll = rollNumber.trim();
-    final client = HttpClient()..connectionTimeout = _timeout;
+    final client = AttendanceService.createPortalHttpClient(timeout: _timeout);
     try {
       var session = await _ensureAuthenticatedSession(
         normalizedRoll,
@@ -1002,12 +1209,48 @@ class AusAttendanceService {
 
       if (showResp.statusCode == HttpStatus.unauthorized) {
         _cachedSession = null;
-        throw Exception(
-          'Attendance records not published yet. Please try again later.',
+        throw AttendanceFailure(
+          category: AttendanceErrorCategory.authFlowError,
+          title: 'Session expired or not ready',
+          summary:
+              'The portal rejected the session, or your attendance is not published yet.',
+          suggestion:
+              'Tap Retry to sign in again. If it keeps happening, check back once attendance is uploaded.',
+          failedStage: AttendanceFetchStage.fetchingAttendance,
+          college: 'aus',
+          portalHost: _portalHost,
+          timestamp: DateTime.now(),
+          stepDetail: 'POST ShowStudentProfileNew',
+          endpoint: '$_prefix/Academics/studentprofile.aspx/ShowStudentProfileNew',
+          httpStatusCode: showResp.statusCode,
         );
       }
       if (showResp.statusCode != HttpStatus.ok) {
-        throw Exception('Could not fetch attendance right now');
+        throw AttendanceFailure(
+          category: showResp.statusCode >= 500
+              ? AttendanceErrorCategory.serverError
+              : AttendanceErrorCategory.unknown,
+          title: showResp.statusCode >= 500
+              ? 'College portal is down'
+              : 'Could not load attendance',
+          summary: showResp.statusCode >= 500
+              ? 'The college website had a server problem (Error ${showResp.statusCode}).'
+              : 'The college portal did not send your attendance data.',
+          suggestion: showResp.statusCode >= 500
+              ? 'This is on the college website’s side — try again in a few minutes.'
+              : 'Tap Retry to try again.',
+          failedStage: AttendanceFetchStage.fetchingAttendance,
+          college: 'aus',
+          portalHost: _portalHost,
+          timestamp: DateTime.now(),
+          stepDetail: 'POST ShowStudentProfileNew',
+          endpoint: '$_prefix/Academics/studentprofile.aspx/ShowStudentProfileNew',
+          httpStatusCode: showResp.statusCode,
+          serverMessage: AttendanceFailureClassifier.sanitizeText(
+            showResp.body,
+            maxLen: 140,
+          ),
+        );
       }
 
       _emit(
@@ -1026,7 +1269,21 @@ class AusAttendanceService {
       }
 
       if (profileHtml.isEmpty && academicInsights == null) {
-        throw Exception('No profile data in response');
+        throw AttendanceFailure(
+          category: AttendanceErrorCategory.dataFormatError,
+          title: 'Attendance not available yet',
+          summary:
+              'Signed in fine, but the portal returned an empty attendance page.',
+          suggestion:
+              'Your attendance for this semester may not be uploaded yet. Try again later.',
+          failedStage: AttendanceFetchStage.parsing,
+          college: 'aus',
+          portalHost: _portalHost,
+          timestamp: DateTime.now(),
+          stepDetail: 'Parse ShowStudentProfileNew',
+          endpoint: '$_prefix/Academics/studentprofile.aspx/ShowStudentProfileNew',
+          httpStatusCode: showResp.statusCode,
+        );
       }
 
       int profileSectionStart = profileHtml.indexOf("<div id='divProfile_Present'>");
@@ -1112,9 +1369,31 @@ class AusAttendanceService {
           parsedMap['attendanceUnavailable'] = true;
           return parsedMap;
         }
-        throw Exception('Attendance data was not found in the portal response');
+        throw AttendanceFailure(
+          category: AttendanceErrorCategory.dataFormatError,
+          title: 'Attendance not available yet',
+          summary:
+              'Signed in fine, but no attendance records were shown by the portal.',
+          suggestion:
+              'Your attendance for this semester may not be uploaded yet. Try again later.',
+          failedStage: AttendanceFetchStage.parsing,
+          college: 'aus',
+          portalHost: _portalHost,
+          timestamp: DateTime.now(),
+          stepDetail: 'Parse attendance table',
+          endpoint: '$_prefix/Academics/studentprofile.aspx/ShowStudentProfileNew',
+          httpStatusCode: showResp.statusCode,
+        );
       }
       return parsedMap;
+    } on AttendanceFailure {
+      rethrow;
+    } on SocketException {
+      rethrow;
+    } on TimeoutException {
+      rethrow;
+    } on HandshakeException {
+      rethrow;
     } on FormatException {
       rethrow;
     } catch (e) {
@@ -1131,7 +1410,11 @@ class AusAttendanceService {
               e.toString().contains('temporarily unavailable'))) {
         rethrow;
       }
-      throw Exception('Unable to load attendance right now');
+      throw AttendanceFailureClassifier.classify(
+        e,
+        college: 'aus',
+        stage: AttendanceFetchStage.fetchingAttendance,
+      );
     } finally {
       client.close(force: true);
     }
@@ -1153,29 +1436,46 @@ class AusAttendanceService {
     var redirectCount = 0;
 
     while (true) {
-      final request = await _openRequest(client, currentMethod, currentUri);
-      request.followRedirects = false;
-      request.headers.set(HttpHeaders.userAgentHeader, userAgent);
-      request.headers.set(
-        HttpHeaders.acceptHeader,
-        'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-      );
-      request.headers.set(HttpHeaders.acceptLanguageHeader, 'en-IN,en;q=0.9');
-      if (cookies.isNotEmpty) {
-        request.headers.set(HttpHeaders.cookieHeader, _cookieHeader(cookies));
-      }
-      if (contentType != null) {
-        request.headers.set(HttpHeaders.contentTypeHeader, contentType);
-      }
-      extraHeaders?.forEach(request.headers.set);
-      if (body != null) {
-        final bytes = utf8.encode(body);
-        request.contentLength = bytes.length;
-        request.add(bytes);
-      }
+      final reqSw = Stopwatch()..start();
+      final HttpClientResponse response;
+      final String responseBody;
+      try {
+        final request = await _openRequest(client, currentMethod, currentUri)
+            .timeout(_timeout);
+        request.followRedirects = false;
+        request.headers.set(HttpHeaders.userAgentHeader, userAgent);
+        request.headers.set(
+          HttpHeaders.acceptHeader,
+          'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+        );
+        request.headers.set(HttpHeaders.acceptLanguageHeader, 'en-IN,en;q=0.9');
+        if (cookies.isNotEmpty) {
+          request.headers.set(HttpHeaders.cookieHeader, _cookieHeader(cookies));
+        }
+        if (contentType != null) {
+          request.headers.set(HttpHeaders.contentTypeHeader, contentType);
+        }
+        extraHeaders?.forEach(request.headers.set);
+        if (body != null) {
+          final bytes = utf8.encode(body);
+          request.contentLength = bytes.length;
+          request.add(bytes);
+        }
 
-      final response = await request.close().timeout(_timeout);
-      final responseBody = await _readResponseBody(response);
+        response = await request.close().timeout(_timeout);
+        responseBody = await _readResponseBody(response).timeout(_timeout);
+      } catch (e) {
+        reqSw.stop();
+        throw AttendanceFailureClassifier.classify(
+          e,
+          college: 'aus',
+          stage: AttendanceFetchStage.fetchingAttendance,
+          stepDetail: '$currentMethod ${currentUri.path}',
+          endpoint: currentUri.path,
+          responseLatencyMs: reqSw.elapsedMilliseconds,
+        );
+      }
+      reqSw.stop();
       _captureCookies(response.cookies, cookies);
 
       if (!followRedirects || !_isRedirect(response.statusCode)) {
@@ -1194,7 +1494,20 @@ class AusAttendanceService {
         );
       }
       if (redirectCount >= 8) {
-        throw Exception('Portal redirected too many times');
+        throw AttendanceFailure(
+          category: AttendanceErrorCategory.authFlowError,
+          title: 'Portal kept reloading',
+          summary: 'The college website got stuck redirecting and never finished loading.',
+          suggestion: 'Wait a moment and tap Retry to start fresh.',
+          failedStage: AttendanceFetchStage.fetchingAttendance,
+          college: 'aus',
+          portalHost: _portalHost,
+          timestamp: DateTime.now(),
+          stepDetail: '$currentMethod ${currentUri.path}',
+          endpoint: currentUri.path,
+          httpStatusCode: response.statusCode,
+          redirectLocation: location,
+        );
       }
 
       currentUri = currentUri.resolve(location);

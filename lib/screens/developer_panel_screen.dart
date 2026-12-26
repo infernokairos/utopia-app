@@ -8,6 +8,7 @@ import 'package:package_info_plus/package_info_plus.dart';
 
 import '../services/academics_service.dart';
 import '../services/app_update_service.dart';
+import '../services/do_you_know_service.dart';
 import '../services/moderation_service.dart';
 import '../services/moderator_verification_service.dart';
 import '../services/notification_service.dart';
@@ -41,8 +42,8 @@ class DeveloperPanelScreen extends StatefulWidget {
 
 class _DeveloperPanelScreenState extends State<DeveloperPanelScreen> {
   // ── Role & Analytics stats ──
-  AppUserRole _currentRole = AppUserRole.user;
-  bool _roleLoading = true;
+  late AppUserRole _currentRole;
+  late bool _roleLoading;
   bool _statsLoading = true;
   int _totalAccounts = 0;
   int _dailyActiveUsers = 0;
@@ -53,6 +54,9 @@ class _DeveloperPanelScreenState extends State<DeveloperPanelScreen> {
   bool _updateEnabled = true;
   bool _forceUpdate = false;
   bool _savingUpdate = false;
+  bool _whatsNewExpanded = false;
+  bool _whatsNewEnabled = true;
+  bool _savingWhatsNew = false;
   bool _testingPush = false;
   bool _triggeringPopup = false;
   String _currentAppVersion = '';
@@ -61,10 +65,14 @@ class _DeveloperPanelScreenState extends State<DeveloperPanelScreen> {
   final _updateTitleController = TextEditingController();
   final _updateMsgController = TextEditingController();
   final _updateUrlController = TextEditingController();
+  final _whatsNewMsgController = TextEditingController();
 
   @override
   void initState() {
     super.initState();
+    final cached = RoleService().cachedRole;
+    _currentRole = cached ?? AppUserRole.user;
+    _roleLoading = cached == null;
     _loadRole();
     if (!widget.adminOnlyMode) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -98,6 +106,7 @@ class _DeveloperPanelScreenState extends State<DeveloperPanelScreen> {
     _updateTitleController.dispose();
     _updateMsgController.dispose();
     _updateUrlController.dispose();
+    _whatsNewMsgController.dispose();
     super.dispose();
   }
 
@@ -138,6 +147,7 @@ class _DeveloperPanelScreenState extends State<DeveloperPanelScreen> {
           setState(() {
             _updateEnabled = data['update_enabled'] as bool? ?? true;
             _forceUpdate = data['force_update'] as bool? ?? false;
+            _whatsNewEnabled = data['whats_new_enabled'] as bool? ?? true;
             _latestVersionController.text =
                 data['latest_version'] as String? ?? _currentAppVersion;
             _minVersionController.text =
@@ -150,6 +160,8 @@ class _DeveloperPanelScreenState extends State<DeveloperPanelScreen> {
             _updateUrlController.text =
                 data['update_url'] as String? ??
                 AppUpdateService.defaultStoreUrl;
+            _whatsNewMsgController.text =
+                data['whats_new_features'] as String? ?? '';
           });
         }
       } else if (mounted) {
@@ -165,28 +177,33 @@ class _DeveloperPanelScreenState extends State<DeveloperPanelScreen> {
     } catch (_) {}
   }
 
+  Future<void> _mergeAppConfig(Map<String, dynamic> updates) async {
+    final currentDoc = await FirebaseFirestore.instance
+        .collection('config')
+        .doc('app_config')
+        .get();
+    final data = currentDoc.exists
+        ? Map<String, dynamic>.from(currentDoc.data() ?? {})
+        : <String, dynamic>{};
+
+    data.addAll(updates);
+    await WriterFirestoreService.updateConfig('app_config', data);
+  }
+
   Future<void> _saveUpdateConfig() async {
     if (_savingUpdate) return;
     setState(() => _savingUpdate = true);
     try {
-      final currentDoc = await FirebaseFirestore.instance
-          .collection('config')
-          .doc('app_config')
-          .get();
-      final data = currentDoc.exists
-          ? Map<String, dynamic>.from(currentDoc.data() ?? {})
-          : <String, dynamic>{};
-
-      data['update_enabled'] = _updateEnabled;
-      data['force_update'] = _forceUpdate;
-      data['latest_version'] = _latestVersionController.text.trim();
-      data['min_supported_version'] = _minVersionController.text.trim();
-      data['update_title'] = _updateTitleController.text.trim();
-      data['update_message'] = _updateMsgController.text.trim();
-      data['update_url'] = _updateUrlController.text.trim();
-      data['update_updated_at'] = FieldValue.serverTimestamp();
-
-      await WriterFirestoreService.updateConfig('app_config', data);
+      await _mergeAppConfig({
+        'update_enabled': _updateEnabled,
+        'force_update': _forceUpdate,
+        'latest_version': _latestVersionController.text.trim(),
+        'min_supported_version': _minVersionController.text.trim(),
+        'update_title': _updateTitleController.text.trim(),
+        'update_message': _updateMsgController.text.trim(),
+        'update_url': _updateUrlController.text.trim(),
+        'update_updated_at': FieldValue.serverTimestamp(),
+      });
 
       if (mounted) {
         showUtopiaSnackBar(
@@ -206,6 +223,59 @@ class _DeveloperPanelScreenState extends State<DeveloperPanelScreen> {
     } finally {
       if (mounted) setState(() => _savingUpdate = false);
     }
+  }
+
+  Future<void> _saveWhatsNewConfig() async {
+    if (_savingWhatsNew) return;
+    setState(() => _savingWhatsNew = true);
+    try {
+      await _mergeAppConfig({
+        'whats_new_enabled': _whatsNewEnabled,
+        'whats_new_features': _whatsNewMsgController.text.trim(),
+        'whats_new_updated_at': FieldValue.serverTimestamp(),
+      });
+
+      if (mounted) {
+        showUtopiaSnackBar(
+          context,
+          message: "What's new settings saved",
+          tone: UtopiaSnackBarTone.success,
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        showUtopiaSnackBar(
+          context,
+          message: "Failed to save what's new settings: $e",
+          tone: UtopiaSnackBarTone.error,
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _savingWhatsNew = false);
+    }
+  }
+
+  void _previewWhatsNewDialog() {
+    final features = _whatsNewMsgController.text.trim();
+    if (AppUpdateService.parseReleaseFeatures(features).isEmpty) {
+      showUtopiaSnackBar(
+        context,
+        message: 'Add feature lines first to preview',
+        tone: UtopiaSnackBarTone.info,
+      );
+      return;
+    }
+
+    final latest = _latestVersionController.text.trim();
+    final ver = latest.isNotEmpty
+        ? latest
+        : (_currentAppVersion.isNotEmpty ? _currentAppVersion : '5.0.0');
+
+    AppUpdateService.showWhatsNewDialog(
+      context,
+      version: ver,
+      featuresText: features,
+    );
   }
 
   void _previewUpdateDialog() {
@@ -355,6 +425,17 @@ class _DeveloperPanelScreenState extends State<DeveloperPanelScreen> {
     }
   }
 
+  Future<void> _resetDoYouKnowForSelf() async {
+    HapticFeedback.lightImpact();
+    await DoYouKnowService.instance.resetForSelf();
+    if (!mounted) return;
+    showUtopiaSnackBar(
+      context,
+      message: "Reset 'Do you know?' tips for this device",
+      tone: UtopiaSnackBarTone.success,
+    );
+  }
+
   Future<void> _triggerPopupEvent() async {
     if (_triggeringPopup) return;
     setState(() => _triggeringPopup = true);
@@ -395,12 +476,30 @@ class _DeveloperPanelScreenState extends State<DeveloperPanelScreen> {
     return _forceUpdate ? 'v$ver · Mandatory' : 'v$ver · Optional';
   }
 
+  String get _whatsNewSummaryLabel {
+    if (!_whatsNewEnabled) return 'Pop-up paused';
+    final count =
+        AppUpdateService.parseReleaseFeatures(_whatsNewMsgController.text)
+            .length;
+    if (count == 0) return 'No features added yet';
+    return '$count ${count == 1 ? 'item' : 'items'} · Shown after update';
+  }
+
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     final displayRole = _isAdminReplica ? AppUserRole.admin : _currentRole;
     final headerTitle = _isAdminReplica ? 'admin controls' : 'super controls';
     final effectiveSuperMode = _isSuperUser && !_isAdminReplica;
+
+    if (_roleLoading) {
+      return Scaffold(
+        backgroundColor: cs.surfaceContainerLowest,
+        body: Center(
+          child: M3ExpressiveShapeLoader(size: 56, color: cs.primary),
+        ),
+      );
+    }
 
     if (!_roleLoading && !_hasAccess) {
       return Scaffold(
@@ -785,6 +884,8 @@ class _DeveloperPanelScreenState extends State<DeveloperPanelScreen> {
                     const SizedBox(height: 24),
                     const _ControlSectionHeader('App Release'),
                     _buildUpdateSection(cs),
+                    const SizedBox(height: 12),
+                    _buildWhatsNewSection(cs),
                     const SizedBox(height: 24),
                     const _ControlSectionHeader('Announcements & Tools'),
                     _ControlGroup(
@@ -825,6 +926,23 @@ class _DeveloperPanelScreenState extends State<DeveloperPanelScreen> {
                                 )
                               : null,
                           onTap: _triggerPopupEvent,
+                        ),
+                        ListenableBuilder(
+                          listenable: DoYouKnowService.instance,
+                          builder: (context, _) {
+                            final svc = DoYouKnowService.instance;
+                            final statusText = svc.isPermanentlyDisabled
+                                ? 'Disabled on this device · Tap to restore'
+                                : (svc.hasSessionDismissals
+                                    ? 'Some boxes hidden · Tap to reset'
+                                    : 'Active on this device · Tap to reset');
+                            return _ControlTile(
+                              icon: Icons.tips_and_updates_outlined,
+                              title: "Reset 'Do you know?' (self)",
+                              subtitle: statusText,
+                              onTap: _resetDoYouKnowForSelf,
+                            );
+                          },
                         ),
                       ],
                     ),
@@ -1131,6 +1249,194 @@ class _DeveloperPanelScreenState extends State<DeveloperPanelScreen> {
                         fontWeight: FontWeight.w500,
                       ),
                     ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildWhatsNewSection(ColorScheme cs) {
+    return Container(
+      clipBehavior: Clip.antiAlias,
+      decoration: BoxDecoration(
+        color: cs.surfaceContainer,
+        borderRadius: BorderRadius.circular(20),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Material(
+            color: Colors.transparent,
+            child: InkWell(
+              onTap: () {
+                HapticFeedback.selectionClick();
+                setState(() => _whatsNewExpanded = !_whatsNewExpanded);
+              },
+              child: Padding(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+                child: Row(
+                  children: [
+                    SizedBox(
+                      width: 36,
+                      child: Center(
+                        child: Icon(
+                          Icons.auto_awesome_rounded,
+                          size: 21,
+                          color: _whatsNewEnabled
+                              ? cs.primary
+                              : cs.onSurfaceVariant,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 14),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            "What's new pop-up",
+                            style: GoogleFonts.inter(
+                              fontSize: 15.5,
+                              fontWeight: FontWeight.w500,
+                              letterSpacing: -0.2,
+                              color: cs.onSurface,
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            _whatsNewSummaryLabel,
+                            style: GoogleFonts.inter(
+                              fontSize: 12.5,
+                              color: cs.onSurfaceVariant.withValues(alpha: 0.8),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    Icon(
+                      _whatsNewExpanded
+                          ? Icons.keyboard_arrow_up_rounded
+                          : Icons.keyboard_arrow_down_rounded,
+                      color: cs.onSurfaceVariant.withValues(alpha: 0.7),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          if (_whatsNewExpanded) ...[
+            Divider(
+              height: 1,
+              thickness: 1,
+              color: cs.outlineVariant.withValues(alpha: 0.22),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  SwitchListTile.adaptive(
+                    contentPadding: EdgeInsets.zero,
+                    activeTrackColor: cs.primary,
+                    activeThumbColor: cs.onPrimary,
+                    title: Text(
+                      'Show after update',
+                      style: GoogleFonts.inter(
+                        color: cs.onSurface,
+                        fontWeight: FontWeight.w600,
+                        fontSize: 14.5,
+                      ),
+                    ),
+                    subtitle: Text(
+                      'Display once after updating to the latest version',
+                      style: GoogleFonts.inter(
+                        color: cs.onSurfaceVariant,
+                        fontSize: 12,
+                      ),
+                    ),
+                    value: _whatsNewEnabled,
+                    onChanged: (val) => setState(() => _whatsNewEnabled = val),
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: _whatsNewMsgController,
+                    minLines: 3,
+                    maxLines: 6,
+                    onChanged: (_) => setState(() {}),
+                    style: GoogleFonts.inter(
+                      color: cs.onSurface,
+                      fontSize: 13.5,
+                      height: 1.45,
+                    ),
+                    decoration: _minimalInputDec(
+                      cs,
+                      label: 'Release features',
+                      hint:
+                          '- Faster attendance sync\n- Cleaner timetable view\n- Bug fixes & polish',
+                    ).copyWith(
+                      alignLabelWithHint: true,
+                      helperText: 'Start each line with "-" to render a dot.',
+                      helperStyle: GoogleFonts.inter(
+                        color: cs.onSurfaceVariant.withValues(alpha: 0.75),
+                        fontSize: 11.5,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: OutlinedButton.icon(
+                          onPressed: _previewWhatsNewDialog,
+                          icon: const Icon(Icons.visibility_outlined, size: 18),
+                          label: Text(
+                            'Preview',
+                            style: GoogleFonts.inter(fontWeight: FontWeight.w600),
+                          ),
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: cs.onSurface,
+                            side: BorderSide(
+                              color: cs.outlineVariant.withValues(alpha: 0.6),
+                            ),
+                            padding: const EdgeInsets.symmetric(vertical: 12),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: FilledButton.icon(
+                          onPressed:
+                              _savingWhatsNew ? null : _saveWhatsNewConfig,
+                          icon: _savingWhatsNew
+                              ? M3ExpressiveShapeLoader(
+                                  size: 16,
+                                  showContainer: false,
+                                  color: cs.onPrimary,
+                                )
+                              : const Icon(Icons.save_outlined, size: 18),
+                          label: Text(
+                            _savingWhatsNew ? 'Saving...' : 'Save',
+                            style: GoogleFonts.inter(fontWeight: FontWeight.w600),
+                          ),
+                          style: FilledButton.styleFrom(
+                            backgroundColor: cs.primary,
+                            foregroundColor: cs.onPrimary,
+                            padding: const EdgeInsets.symmetric(vertical: 12),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
                 ],
               ),

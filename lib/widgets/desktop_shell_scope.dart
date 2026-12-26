@@ -17,7 +17,7 @@ enum DesktopTab {
   savedFiles,
   academics,
   friends,
-  projects,
+  delve,
   people,
   notifications,
   profile,

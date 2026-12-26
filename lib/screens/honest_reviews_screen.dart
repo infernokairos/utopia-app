@@ -798,16 +798,20 @@ class _HonestReviewsScreenState extends State<HonestReviewsScreen> {
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
-      useSafeArea: true,
       backgroundColor: U.card,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
       ),
       builder: (ctx) {
-        final bottomInset = MediaQuery.of(ctx).padding.bottom;
+        final media = MediaQuery.of(ctx);
+        final bottomInset = media.padding.bottom;
+        final availableH = (media.size.height - media.padding.top).clamp(
+          0.0,
+          media.size.height,
+        );
         return Container(
           constraints: BoxConstraints(
-            maxHeight: MediaQuery.of(ctx).size.height * 0.85,
+            maxHeight: (media.size.height * 0.85).clamp(0.0, availableH),
           ),
           child: Column(
             mainAxisSize: MainAxisSize.min,

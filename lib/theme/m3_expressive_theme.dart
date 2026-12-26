@@ -2,6 +2,8 @@ import 'package:flutter/cupertino.dart' show CupertinoPageTransitionsBuilder;
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 
+import '../services/appearance_prefs.dart';
+
 /// Material 3 Expressive Shape Scale & Dimensions
 /// Provides standard M3 Expressive corner radiuses, squircle scales, and stadium capsules.
 class M3Shapes {
@@ -300,9 +302,10 @@ class M3ThemeFactory {
     required Color text,
     required Color sub,
     required Color border,
+    UtopiaFontStyle fontStyle = UtopiaFontStyle.geometric,
   }) {
     final cs = colorScheme;
-    final textTheme = GoogleFonts.interTextTheme(
+    final textTheme = fontStyle.applyToTextTheme(
       TextTheme(
         displayLarge: TextStyle(color: cs.onSurface, fontWeight: FontWeight.w700),
         displayMedium: TextStyle(color: cs.onSurface, fontWeight: FontWeight.w600),
@@ -320,6 +323,7 @@ class M3ThemeFactory {
         labelMedium: TextStyle(color: cs.onSurfaceVariant),
         labelSmall: TextStyle(color: cs.onSurfaceVariant),
       ),
+      cs,
     );
 
     return ThemeData(
@@ -334,7 +338,7 @@ class M3ThemeFactory {
         elevation: 0,
         scrolledUnderElevation: 0,
         centerTitle: false,
-        titleTextStyle: GoogleFonts.inter(
+        titleTextStyle: fontStyle.display(
           color: cs.onSurface,
           fontSize: 20,
           fontWeight: FontWeight.w600,
@@ -354,7 +358,7 @@ class M3ThemeFactory {
           elevation: 0,
           padding: const EdgeInsets.symmetric(horizontal: 32, vertical: 16),
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-          textStyle: GoogleFonts.inter(
+          textStyle: fontStyle.ui(
             fontSize: 16,
             fontWeight: FontWeight.w600,
           ),
@@ -367,7 +371,7 @@ class M3ThemeFactory {
           elevation: 0,
           padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 16),
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-          textStyle: GoogleFonts.inter(
+          textStyle: fontStyle.ui(
             fontSize: 15,
             fontWeight: FontWeight.w600,
           ),
@@ -379,7 +383,7 @@ class M3ThemeFactory {
           side: BorderSide(color: cs.outline),
           padding: const EdgeInsets.symmetric(horizontal: 32, vertical: 16),
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-          textStyle: GoogleFonts.inter(
+          textStyle: fontStyle.ui(
             fontSize: 16,
             fontWeight: FontWeight.w600,
           ),
@@ -389,7 +393,7 @@ class M3ThemeFactory {
         style: TextButton.styleFrom(
           foregroundColor: cs.primary,
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-          textStyle: GoogleFonts.inter(
+          textStyle: fontStyle.ui(
             fontSize: 14,
             fontWeight: FontWeight.w600,
           ),

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
@@ -12,10 +13,22 @@ import 'secure_storage_service.dart';
 
 class UserTimetableService {
   static final ValueNotifier<int> timetableRevision = ValueNotifier<int>(0);
+  static Future<void>? _cloudSyncFuture;
 
   static String _localCacheKey(String uid) => 'user_timetable_cache_v1_$uid';
   static String _localDirtyKey(String uid) => 'user_timetable_dirty_v1_$uid';
+  static String _savedListKey(String key) =>
+      key == _guestCacheKey
+          ? 'user_saved_timetables_v1_local'
+          : 'user_saved_timetables_v1_$key';
+  static String _confirmedKey(String key) =>
+      key == _guestCacheKey
+          ? 'timetable_selection_confirmed_v1_local'
+          : 'timetable_selection_confirmed_v1_$key';
   static const String _guestCacheKey = 'user_timetable_cache_v1_local';
+
+  static String _generateLocalId() =>
+      'tt_${DateTime.now().microsecondsSinceEpoch}';
 
   static String? get _currentUid {
     try {
@@ -46,6 +59,178 @@ class UserTimetableService {
     return _readLocalCache(uid ?? _guestCacheKey);
   }
 
+  /// Returns true when the user has explicitly created, chosen, or fetched a timetable.
+  static Future<bool> isSelectionConfirmed([UserTimetable? timetable]) async {
+    if (timetable?.userConfirmed == true) return true;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final key = _currentUid ?? _guestCacheKey;
+      if (prefs.getBool(_confirmedKey(key)) == true) {
+        return true;
+      }
+    } catch (_) {}
+    return false;
+  }
+
+  static Future<void> _setSelectionConfirmed(bool confirmed) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final key = _currentUid ?? _guestCacheKey;
+      if (confirmed) {
+        await prefs.setBool(_confirmedKey(key), true);
+      } else {
+        await prefs.remove(_confirmedKey(key));
+      }
+    } catch (_) {}
+  }
+
+  /// Returns all saved timetables in the user's personal switcher library.
+  static Future<List<SavedTimetableEntry>> getSavedTimetables() async {
+    final key = _currentUid ?? _guestCacheKey;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(_savedListKey(key));
+      if (raw == null || raw.isEmpty) return const [];
+      final decoded = jsonDecode(raw);
+      if (decoded is! List) return const [];
+      final list = <SavedTimetableEntry>[];
+      for (final item in decoded) {
+        if (item is Map) {
+          final entry = SavedTimetableEntry.fromJson(
+            Map<String, dynamic>.from(item),
+          );
+          if (entry.id.isNotEmpty && entry.timetable.hasAnyClasses) {
+            list.add(entry);
+          }
+        }
+      }
+      list.sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+      return list;
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  static Future<void> _writeSavedTimetables(
+    List<SavedTimetableEntry> list,
+  ) async {
+    final key = _currentUid ?? _guestCacheKey;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(
+        _savedListKey(key),
+        jsonEncode(list.map((e) => e.toJson()).toList()),
+      );
+    } catch (_) {}
+  }
+
+  /// Inserts or updates [timetable] in the saved timetables library.
+  static Future<SavedTimetableEntry> upsertSavedTimetable(
+    UserTimetable timetable, {
+    String source = 'custom',
+  }) async {
+    final existing = await getSavedTimetables();
+    final id = (timetable.localId?.trim().isNotEmpty ?? false)
+        ? timetable.localId!.trim()
+        : _generateLocalId();
+    final normalized = timetable.copyWith(localId: id);
+    final title = normalized.title.trim().isNotEmpty
+        ? normalized.title.trim()
+        : (source == 'previous' ? 'Previous Timetable' : 'My Timetable');
+    final entry = SavedTimetableEntry(
+      id: id,
+      title: title,
+      source: source,
+      updatedAt: DateTime.now(),
+      timetable: normalized,
+    );
+
+    final updated = <SavedTimetableEntry>[
+      entry,
+      ...existing.where((e) => e.id != id),
+    ];
+    await _writeSavedTimetables(updated);
+    return entry;
+  }
+
+  /// Resolves the timetable state for [TimetableScreen], preventing legacy or
+  /// unconfirmed schedules from being auto-selected on first open.
+  static Future<({
+    UserTimetable? active,
+    List<SavedTimetableEntry> saved,
+  })> resolveInitialState({bool forceCloud = false}) async {
+    final raw = await getTimetable(forceCloud: forceCloud);
+    var saved = await getSavedTimetables();
+
+    if (raw == null || !raw.hasAnyClasses) {
+      return (active: null, saved: saved);
+    }
+
+    final confirmed = await isSelectionConfirmed(raw);
+    if (!confirmed) {
+      // Preserve legacy/unconfirmed timetable in Saved so user can choose it or create new.
+      final alreadySaved = saved.any(
+        (e) =>
+            (raw.localId != null && e.id == raw.localId) ||
+            jsonEncode(e.timetable.week.map((d) => d.toJson()).toList()) ==
+                jsonEncode(raw.week.map((d) => d.toJson()).toList()),
+      );
+      if (!alreadySaved) {
+        await upsertSavedTimetable(raw, source: 'previous');
+        saved = await getSavedTimetables();
+      }
+      return (active: null, saved: saved);
+    }
+
+    final ensuredId = (raw.localId?.trim().isNotEmpty ?? false)
+        ? raw.localId!.trim()
+        : _generateLocalId();
+    final active = raw.copyWith(localId: ensuredId, userConfirmed: true);
+    if (!saved.any((e) => e.id == ensuredId)) {
+      await upsertSavedTimetable(active);
+      saved = await getSavedTimetables();
+    }
+    return (active: active, saved: saved);
+  }
+
+  /// Activates a saved timetable entry as the current active timetable.
+  static Future<UserTimetable> selectSavedTimetable(
+    SavedTimetableEntry entry,
+  ) async {
+    final selected = entry.timetable.copyWith(
+      localId: entry.id,
+      title: entry.timetable.title.trim().isNotEmpty
+          ? entry.timetable.title.trim()
+          : entry.displayTitle,
+      userConfirmed: true,
+    );
+    await saveTimetable(
+      selected,
+      source: entry.source,
+      syncInBackground: true,
+    );
+    return selected;
+  }
+
+  /// Deletes a saved timetable entry from the library (and clears active if selected).
+  static Future<void> deleteSavedTimetable(String entryId) async {
+    final existing = await getSavedTimetables();
+    final updated = existing.where((e) => e.id != entryId).toList();
+    await _writeSavedTimetables(updated);
+    final active = await getCachedTimetable();
+    if (active?.localId?.trim() == entryId) {
+      await deleteTimetable();
+    } else {
+      timetableRevision.value++;
+    }
+  }
+
+  /// Clears the currently active selection so the user can pick/create another,
+  /// while keeping their saved timetables intact.
+  static Future<void> clearActiveSelection() async {
+    await deleteTimetable();
+  }
+
   /// Auto-saves timetable locally immediately (0ms) and marks pending cloud sync.
   static Future<void> saveLocalTimetable(UserTimetable timetable) async {
     final key = _currentUid ?? _guestCacheKey;
@@ -68,7 +253,7 @@ class UserTimetableService {
     if (local != null && !forceCloud) {
       // Trigger non-blocking background sync without flashing/blocking the UI.
       if (uid != null) {
-        _syncCloudInBackground(uid, local);
+        unawaited(_syncCloudInBackground(uid, local));
       }
       return local;
     }
@@ -76,7 +261,18 @@ class UserTimetableService {
     if (uid == null) return local;
 
     try {
+      final prefs = await SharedPreferences.getInstance();
+      final isDirty = prefs.getBool(_localDirtyKey(uid)) ?? false;
+      if (isDirty && local != null) {
+        unawaited(_pushLocalToCloud(uid));
+        return local;
+      }
+
+      final revAtStart = timetableRevision.value;
       final doc = await _docRef().get();
+      if (timetableRevision.value != revAtStart) {
+        return await _readLocalCache(uid) ?? local;
+      }
       if (doc.exists && doc.data() != null) {
         final tt = UserTimetable.fromJson(doc.data()!);
         await _writeLocalCache(uid, tt);
@@ -88,6 +284,33 @@ class UserTimetableService {
     }
   }
 
+  static Future<void> _pushLocalToCloud(String uid) {
+    final prev = _cloudSyncFuture ?? Future<void>.value();
+    late final Future<void> next;
+    next = prev.catchError((_) {}).then((_) async {
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        final isDirty = prefs.getBool(_localDirtyKey(uid)) ?? false;
+        if (!isDirty) return;
+        final revAtStart = timetableRevision.value;
+        final latest = await _readLocalCache(uid);
+        if (latest == null) return;
+        await _docRef().set(latest.toJson());
+        if (timetableRevision.value == revAtStart) {
+          await prefs.setBool(_localDirtyKey(uid), false);
+        }
+      } catch (_) {
+        // Keep dirty flag so background sync retries later
+      } finally {
+        if (identical(_cloudSyncFuture, next)) {
+          _cloudSyncFuture = null;
+        }
+      }
+    });
+    _cloudSyncFuture = next;
+    return next;
+  }
+
   static Future<void> _syncCloudInBackground(
     String uid,
     UserTimetable local,
@@ -96,12 +319,14 @@ class UserTimetableService {
       final prefs = await SharedPreferences.getInstance();
       final isDirty = prefs.getBool(_localDirtyKey(uid)) ?? false;
       if (isDirty) {
-        await _docRef().set(local.toJson());
-        await prefs.setBool(_localDirtyKey(uid), false);
+        await _pushLocalToCloud(uid);
         return;
       }
+      if (_cloudSyncFuture != null) return;
 
+      final revAtStart = timetableRevision.value;
       final doc = await _docRef().get();
+      if (timetableRevision.value != revAtStart) return;
       if (doc.exists && doc.data() != null) {
         final cloud = UserTimetable.fromJson(doc.data()!);
         final cloudJson = jsonEncode(cloud.toJson());
@@ -114,28 +339,46 @@ class UserTimetableService {
     } catch (_) {}
   }
 
-  static Future<void> saveTimetable(UserTimetable timetable) async {
+  static Future<void> saveTimetable(
+    UserTimetable timetable, {
+    String source = 'custom',
+    bool syncInBackground = false,
+  }) async {
     final uid = _currentUid;
-    await _writeLocalCache(uid ?? _guestCacheKey, timetable);
-    timetableRevision.value++;
-    if (uid == null) return;
+    final ensuredId = (timetable.localId?.trim().isNotEmpty ?? false)
+        ? timetable.localId!.trim()
+        : _generateLocalId();
+    final confirmedTimetable = timetable.copyWith(
+      localId: ensuredId,
+      userConfirmed: true,
+    );
 
-    try {
-      await _docRef().set(timetable.toJson());
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setBool(_localDirtyKey(uid), false);
-    } catch (_) {
-      // Keep dirty flag so background sync retries later
+    await _writeLocalCache(uid ?? _guestCacheKey, confirmedTimetable);
+    await _setSelectionConfirmed(true);
+    if (confirmedTimetable.hasAnyClasses) {
+      await upsertSavedTimetable(confirmedTimetable, source: source);
+    }
+    if (uid != null) {
       try {
         final prefs = await SharedPreferences.getInstance();
         await prefs.setBool(_localDirtyKey(uid), true);
       } catch (_) {}
     }
+    timetableRevision.value++;
+    if (uid == null) return;
+
+    if (syncInBackground) {
+      unawaited(_pushLocalToCloud(uid));
+      return;
+    }
+
+    await _pushLocalToCloud(uid);
   }
 
   static Future<void> deleteTimetable() async {
     final uid = _currentUid;
     await _clearLocalCache(uid ?? _guestCacheKey);
+    await _setSelectionConfirmed(false);
     timetableRevision.value++;
     if (uid == null) return;
     try {
@@ -503,11 +746,13 @@ class UserTimetableService {
   static UserTimetable buildForkedCopy(PublicTimetable item) {
     return item.timetable.copyWith(
       title: item.title,
+      clearLocalId: true,
       clearPublicId: true,
       isPublic: false,
       forkedFromId: item.id,
       forkedFromTitle: item.title,
       forkedFromAuthor: item.authorName,
+      userConfirmed: true,
     );
   }
 
@@ -524,9 +769,12 @@ class UserTimetableService {
 
   /// Adopts a public timetable as the current user's personal timetable.
   static Future<UserTimetable> adoptPublicTimetable(PublicTimetable item) async {
-    final adopted = buildForkedCopy(item);
-    await saveTimetable(adopted);
-    await incrementPublicUseCount(item.id);
+    final adopted = buildForkedCopy(item).copyWith(
+      localId: _generateLocalId(),
+      userConfirmed: true,
+    );
+    await saveTimetable(adopted, source: 'public', syncInBackground: true);
+    unawaited(incrementPublicUseCount(item.id));
     return adopted;
   }
 }

@@ -1488,6 +1488,96 @@ exports.revokeInactiveModerators = onSchedule(
 
 const QUICK_USERNAME_REGEX = /^[a-z0-9][a-z0-9._-]{1,22}[a-z0-9]$/;
 const QUICK_PASSWORD_ALPHABET = "abcdefghjkmnpqrstuvwxyz23456789";
+const QUICK_TEMP_TTL_MS = 24 * 60 * 60 * 1000;
+
+function isQuickAccountExpiredData(userData, nowMs = Date.now()) {
+  if (!userData || userData.isTempQuickAccount !== true) return false;
+  if (userData.authProvider === "google") return false;
+  const exp = userData.quickExpiresAt;
+  if (!exp) return false;
+  const expMs = typeof exp.toMillis === "function"
+    ? exp.toMillis()
+    : (exp instanceof Date ? exp.getTime() : Number(exp));
+  return Number.isFinite(expMs) && expMs <= nowMs;
+}
+
+async function deleteDocsByQuery(db, query) {
+  while (true) {
+    const snap = await query.limit(400).get();
+    if (snap.empty) break;
+    const batch = db.batch();
+    for (const doc of snap.docs) {
+      batch.delete(doc.ref);
+    }
+    await batch.commit();
+    if (snap.size < 400) break;
+  }
+}
+
+async function copySubcollectionDocs(srcColRef, dstColRef) {
+  const snap = await srcColRef.get();
+  if (snap.empty) return;
+  let batch = srcColRef.firestore.batch();
+  let count = 0;
+  for (const doc of snap.docs) {
+    const dstDocRef = dstColRef.doc(doc.id);
+    batch.set(dstDocRef, doc.data(), { merge: true });
+    count++;
+    if (count >= 400) {
+      await batch.commit();
+      batch = srcColRef.firestore.batch();
+      count = 0;
+    }
+  }
+  if (count > 0) {
+    await batch.commit();
+  }
+}
+
+async function permanentlyDeleteQuickUser(db, uid, userData = {}, options = {}) {
+  if (!uid) return;
+  const skipUsername = normalizeQuickUsername(options.skipUsername || "");
+
+  const quickUsername = normalizeQuickUsername(userData.quickUsername || "");
+  if (quickUsername && quickUsername !== skipUsername) {
+    const unameRef = db.collection("usernames").doc(quickUsername);
+    const unameSnap = await unameRef.get();
+    if (unameSnap.exists && unameSnap.data()?.uid === uid) {
+      await unameRef.delete().catch(() => {});
+    }
+  }
+
+  const ownedUsernames = await db.collection("usernames").where("uid", "==", uid).get();
+  if (!ownedUsernames.empty) {
+    const batch = db.batch();
+    for (const doc of ownedUsernames.docs) {
+      if (skipUsername && doc.id === skipUsername) continue;
+      batch.delete(doc.ref);
+    }
+    await batch.commit().catch(() => {});
+  }
+
+  await Promise.all([
+    db.recursiveDelete(db.collection("attendance_cache").doc(uid)).catch(() => {}),
+    db.collection("sciwordle_scores").doc(uid).delete().catch(() => {}),
+    db.collection("sciwordle_progress").doc(uid).delete().catch(() => {}),
+    deleteDocsByQuery(db, db.collection("follows").where("followerId", "==", uid)).catch(() => {}),
+    deleteDocsByQuery(db, db.collection("follows").where("followingId", "==", uid)).catch(() => {}),
+    deleteDocsByQuery(db, db.collection("notifications").where("uid", "==", uid)).catch(() => {}),
+    deleteDocsByQuery(db, db.collection("notifications").where("recipientId", "==", uid)).catch(() => {}),
+    deleteDocsByQuery(db, db.collection("roll_claims").where("uid", "==", uid)).catch(() => {}),
+  ]);
+
+  await db.recursiveDelete(db.collection("users").doc(uid)).catch(() => {});
+
+  try {
+    await admin.auth().deleteUser(uid);
+  } catch (err) {
+    if (err?.code !== "auth/user-not-found") {
+      logger.warn(`Failed deleting auth user ${uid}:`, err);
+    }
+  }
+}
 
 function normalizeQuickUsername(raw) {
   return (raw || "")
@@ -1638,6 +1728,36 @@ exports.quickAuthApi = onRequest(
           return;
         }
 
+        if (isQuickAccountExpiredData(userData)) {
+          let hasGoogle = false;
+          try {
+            const authRec = await admin.auth().getUser(uid);
+            hasGoogle = (authRec.providerData || []).some(
+              (p) => p.providerId === "google.com"
+            );
+          } catch (_) {}
+
+          if (hasGoogle) {
+            await userRef.set(
+              {
+                authProvider: "google",
+                isTempQuickAccount: false,
+                quickExpiresAt: admin.firestore.FieldValue.delete(),
+                tempCreatedAt: admin.firestore.FieldValue.delete(),
+              },
+              { merge: true }
+            );
+          } else {
+            await permanentlyDeleteQuickUser(db, uid, userData);
+            res.status(401).json({
+              ok: false,
+              error:
+                "This temporary Quick Login account expired after 24 hours and was permanently deleted.",
+            });
+            return;
+          }
+        }
+
         if (!credSnap.exists || !verifyQuickPassword(password, credSnap.data())) {
           res.status(401).json({ ok: false, error: "Invalid username or password." });
           return;
@@ -1689,6 +1809,9 @@ exports.quickAuthApi = onRequest(
 
         const uid = authUser.uid;
         const { salt, hash, alg } = hashQuickPasswordScrypt(password);
+        const expiresAt = admin.firestore.Timestamp.fromMillis(
+          Date.now() + QUICK_TEMP_TTL_MS
+        );
 
         try {
           await db.runTransaction(async (tx) => {
@@ -1717,6 +1840,9 @@ exports.quickAuthApi = onRequest(
                 quickUsername: username,
                 hasQuickCredentials: true,
                 authProvider: "quick",
+                isTempQuickAccount: true,
+                tempCreatedAt: now,
+                quickExpiresAt: expiresAt,
                 createdAt: now,
                 lastSeen: now,
                 updatedAt: now,
@@ -1957,6 +2083,330 @@ exports.quickAuthApi = onRequest(
         return;
       }
 
+      if (action === "complete_google_link") {
+        const authUser = await admin.auth().getUser(uid);
+        const googleProvider = (authUser.providerData || []).find(
+          (p) => p.providerId === "google.com"
+        );
+        if (!googleProvider) {
+          res.status(400).json({
+            ok: false,
+            error: "Google provider is not linked to this account yet.",
+          });
+          return;
+        }
+
+        const googleEmail = (googleProvider.email || authUser.email || "").trim();
+        const userSnap = await userRef.get();
+        const userData = userSnap.exists ? (userSnap.data() || {}) : {};
+        const currentAuthEmail = (authUser.email || "").trim().toLowerCase();
+
+        const authUpdates = {};
+        if (
+          googleEmail &&
+          (currentAuthEmail.endsWith("@quick.utopia.app") || !currentAuthEmail)
+        ) {
+          authUpdates.email = googleEmail;
+          authUpdates.emailVerified = true;
+        }
+        if (googleProvider.displayName && !userData.displayName && !authUser.displayName) {
+          authUpdates.displayName = googleProvider.displayName;
+        }
+        if (googleProvider.photoURL && !userData.photoUrl && !authUser.photoURL) {
+          authUpdates.photoURL = googleProvider.photoURL;
+        }
+        if (Object.keys(authUpdates).length > 0) {
+          try {
+            await admin.auth().updateUser(uid, authUpdates);
+          } catch (updateErr) {
+            logger.warn(`complete_google_link updateUser partial fail for ${uid}:`, updateErr);
+          }
+        }
+
+        const now = admin.firestore.FieldValue.serverTimestamp();
+        const profileUpdate = {
+          authProvider: "google",
+          isTempQuickAccount: false,
+          quickExpiresAt: admin.firestore.FieldValue.delete(),
+          tempCreatedAt: admin.firestore.FieldValue.delete(),
+          linkedGoogleAt: now,
+          updatedAt: now,
+        };
+        if (googleEmail) {
+          profileUpdate.email = googleEmail;
+        }
+        if (!userData.displayName && googleProvider.displayName) {
+          profileUpdate.displayName = googleProvider.displayName;
+        }
+        if (!userData.photoUrl && googleProvider.photoURL) {
+          profileUpdate.photoUrl = googleProvider.photoURL;
+        }
+
+        await userRef.set(profileUpdate, { merge: true });
+        res.json({
+          ok: true,
+          uid,
+          email: googleEmail,
+        });
+        return;
+      }
+
+      if (action === "create_transfer_token") {
+        const [authUser, userSnap] = await Promise.all([
+          admin.auth().getUser(uid),
+          userRef.get(),
+        ]);
+        const userData = userSnap.exists ? (userSnap.data() || {}) : {};
+        if (isUserBlockedData(userData)) {
+          res.status(403).json({
+            ok: false,
+            error: "Your account is currently suspended or banned.",
+          });
+          return;
+        }
+
+        const hasGoogle = (authUser.providerData || []).some(
+          (p) => p.providerId === "google.com"
+        );
+        const isQuick =
+          !hasGoogle &&
+          (userData.authProvider === "quick" ||
+            userData.isTempQuickAccount === true ||
+            (authUser.email || "").toLowerCase().endsWith("@quick.utopia.app"));
+        if (!isQuick) {
+          res.status(400).json({
+            ok: false,
+            error: "Only Quick Login accounts can initiate a transfer.",
+          });
+          return;
+        }
+
+        const token = crypto.randomBytes(24).toString("hex");
+        const nowMs = Date.now();
+        await db.collection("quick_transfers").doc(token).set({
+          sourceUid: uid,
+          used: false,
+          createdAt: admin.firestore.Timestamp.fromMillis(nowMs),
+          expiresAt: admin.firestore.Timestamp.fromMillis(nowMs + 10 * 60 * 1000),
+        });
+
+        res.json({ ok: true, transferToken: token });
+        return;
+      }
+
+      if (action === "execute_google_transfer") {
+        const transferToken = (body.transferToken || "").toString().trim();
+        if (!transferToken) {
+          res.status(400).json({ ok: false, error: "Transfer token is required." });
+          return;
+        }
+
+        const targetAuthUser = await admin.auth().getUser(uid);
+        const targetGoogle = (targetAuthUser.providerData || []).find(
+          (p) => p.providerId === "google.com"
+        );
+        if (!targetGoogle && (targetAuthUser.email || "").toLowerCase().endsWith("@quick.utopia.app")) {
+          res.status(400).json({
+            ok: false,
+            error: "Sign in with your Google account to complete the transfer.",
+          });
+          return;
+        }
+
+        const transferRef = db.collection("quick_transfers").doc(transferToken);
+        const sourceUid = await db.runTransaction(async (tx) => {
+          const snap = await tx.get(transferRef);
+          if (!snap.exists) {
+            const err = new Error("Transfer request not found or expired.");
+            err.status = 404;
+            throw err;
+          }
+          const data = snap.data() || {};
+          if (data.used === true) {
+            const err = new Error("Transfer request has already been used.");
+            err.status = 409;
+            throw err;
+          }
+          const expMs = typeof data.expiresAt?.toMillis === "function"
+            ? data.expiresAt.toMillis()
+            : 0;
+          if (expMs <= Date.now()) {
+            const err = new Error("Transfer request expired. Please try again.");
+            err.status = 410;
+            throw err;
+          }
+          tx.update(transferRef, {
+            used: true,
+            targetUid: uid,
+            usedAt: admin.firestore.FieldValue.serverTimestamp(),
+          });
+          return (data.sourceUid || "").toString().trim();
+        });
+
+        if (!sourceUid || sourceUid === uid) {
+          // Same user somehow; just upgrade in place.
+          const googleEmail = (targetGoogle?.email || targetAuthUser.email || "").trim();
+          await userRef.set(
+            {
+              authProvider: "google",
+              isTempQuickAccount: false,
+              quickExpiresAt: admin.firestore.FieldValue.delete(),
+              tempCreatedAt: admin.firestore.FieldValue.delete(),
+              linkedGoogleAt: admin.firestore.FieldValue.serverTimestamp(),
+              ...(googleEmail ? { email: googleEmail } : {}),
+            },
+            { merge: true }
+          );
+          res.json({ ok: true, targetUid: uid, transferred: false });
+          return;
+        }
+
+        const sourceUserRef = db.collection("users").doc(sourceUid);
+        const sourceCredRef = sourceUserRef.collection("private").doc("quick_auth");
+        const [sourceSnap, targetSnap, sourceCredSnap, targetCredSnap] = await Promise.all([
+          sourceUserRef.get(),
+          userRef.get(),
+          sourceCredRef.get(),
+          credRef.get(),
+        ]);
+
+        const sourceData = sourceSnap.exists ? (sourceSnap.data() || {}) : {};
+        const targetData = targetSnap.exists ? (targetSnap.data() || {}) : {};
+        const now = admin.firestore.FieldValue.serverTimestamp();
+
+        // Copy missing profile preferences & metadata without overwriting target's security/Google fields
+        const transferableKeys = [
+          "selectedUniversityId",
+          "universityId",
+          "universityName",
+          "branch",
+          "rollNumber",
+          "bio",
+          "instagramId",
+          "githubId",
+          "discordId",
+          "letterboxdId",
+          "websiteUrl",
+          "themeAccent",
+          "appearancePrefs",
+          "displayName",
+          "photoUrl",
+        ];
+        const targetPatch = {
+          authProvider: "google",
+          isTempQuickAccount: false,
+          quickExpiresAt: admin.firestore.FieldValue.delete(),
+          tempCreatedAt: admin.firestore.FieldValue.delete(),
+          transferredFromQuickUid: sourceUid,
+          linkedGoogleAt: now,
+          updatedAt: now,
+        };
+        const targetEmail = (targetGoogle?.email || targetAuthUser.email || targetData.email || "").trim();
+        if (targetEmail && !targetData.email) {
+          targetPatch.email = targetEmail;
+        }
+        for (const key of transferableKeys) {
+          const existingVal = targetData[key];
+          const isMissing =
+            existingVal === undefined ||
+            existingVal === null ||
+            (typeof existingVal === "string" && existingVal.trim() === "");
+          if (isMissing && sourceData[key] !== undefined && sourceData[key] !== null) {
+            targetPatch[key] = sourceData[key];
+          }
+        }
+
+        // Transfer quick credentials if target has none
+        let transferredUsername = "";
+        if (!targetCredSnap.exists && sourceCredSnap.exists) {
+          const sCred = sourceCredSnap.data() || {};
+          const sUname = normalizeQuickUsername(sCred.usernameLower || sCred.username || sourceData.quickUsername);
+          if (sUname) {
+            transferredUsername = sUname;
+            targetPatch.quickUsername = sUname;
+            targetPatch.hasQuickCredentials = true;
+            await credRef.set({ ...sCred, updatedAt: now }, { merge: true });
+            await db.collection("usernames").doc(sUname).set(
+              { uid, username: sUname, updatedAt: now },
+              { merge: true }
+            );
+          }
+        }
+
+        await userRef.set(targetPatch, { merge: true });
+
+        // Copy subcollections from sourceUid -> targetUid
+        const subcollections = ["saved_files", "workspace", "items", "settings", "memberships"];
+        for (const sub of subcollections) {
+          await copySubcollectionDocs(
+            sourceUserRef.collection(sub),
+            userRef.collection(sub)
+          );
+        }
+        await copySubcollectionDocs(
+          db.collection("attendance_cache").doc(sourceUid).collection("records"),
+          db.collection("attendance_cache").doc(uid).collection("records")
+        );
+
+        // Migrate sciwordle progress/scores if target doesn't have them
+        const [srcScore, dstScore, srcProg, dstProg] = await Promise.all([
+          db.collection("sciwordle_scores").doc(sourceUid).get(),
+          db.collection("sciwordle_scores").doc(uid).get(),
+          db.collection("sciwordle_progress").doc(sourceUid).get(),
+          db.collection("sciwordle_progress").doc(uid).get(),
+        ]);
+        if (srcScore.exists && !dstScore.exists) {
+          await db.collection("sciwordle_scores").doc(uid).set(srcScore.data(), { merge: true });
+        }
+        if (srcProg.exists && !dstProg.exists) {
+          await db.collection("sciwordle_progress").doc(uid).set(srcProg.data(), { merge: true });
+        }
+
+        // Permanently delete old Quick Login account
+        await permanentlyDeleteQuickUser(db, sourceUid, sourceData, {
+          skipUsername: transferredUsername,
+        });
+
+        res.json({
+          ok: true,
+          targetUid: uid,
+          deletedSourceUid: sourceUid,
+          transferred: true,
+        });
+        return;
+      }
+
+      if (action === "cleanup_expired_self") {
+        const [authUser, userSnap] = await Promise.all([
+          admin.auth().getUser(uid),
+          userRef.get(),
+        ]);
+        const userData = userSnap.exists ? (userSnap.data() || {}) : {};
+        const hasGoogle = (authUser.providerData || []).some(
+          (p) => p.providerId === "google.com"
+        );
+        if (hasGoogle) {
+          await userRef.set(
+            {
+              authProvider: "google",
+              isTempQuickAccount: false,
+              quickExpiresAt: admin.firestore.FieldValue.delete(),
+              tempCreatedAt: admin.firestore.FieldValue.delete(),
+            },
+            { merge: true }
+          );
+          res.json({ ok: true, deleted: false });
+          return;
+        }
+        if (isQuickAccountExpiredData(userData)) {
+          await permanentlyDeleteQuickUser(db, uid, userData);
+          res.json({ ok: true, deleted: true });
+          return;
+        }
+        res.json({ ok: true, deleted: false });
+        return;
+      }
+
       res.status(400).json({ ok: false, error: `Unknown action: ${action}` });
     } catch (err) {
       const status = err.status || 500;
@@ -1965,6 +2415,58 @@ exports.quickAuthApi = onRequest(
         ok: false,
         error: err.message || "Internal server error",
       });
+    }
+  }
+);
+
+exports.cleanupExpiredQuickAccounts = onSchedule(
+  {
+    schedule: "every 30 minutes",
+    region: "us-central1",
+  },
+  async () => {
+    const db = admin.firestore();
+    const now = admin.firestore.Timestamp.now();
+    const expiredSnap = await db
+      .collection("users")
+      .where("quickExpiresAt", "<=", now)
+      .limit(100)
+      .get();
+
+    if (expiredSnap.empty) return;
+
+    let deletedCount = 0;
+    for (const doc of expiredSnap.docs) {
+      const userData = doc.data() || {};
+      if (userData.isTempQuickAccount !== true || userData.authProvider === "google") {
+        continue;
+      }
+      try {
+        const authUser = await admin.auth().getUser(doc.id).catch(() => null);
+        const hasGoogle = (authUser?.providerData || []).some(
+          (p) => p.providerId === "google.com"
+        );
+        if (hasGoogle) {
+          await doc.ref.set(
+            {
+              authProvider: "google",
+              isTempQuickAccount: false,
+              quickExpiresAt: admin.firestore.FieldValue.delete(),
+              tempCreatedAt: admin.firestore.FieldValue.delete(),
+            },
+            { merge: true }
+          );
+          continue;
+        }
+        await permanentlyDeleteQuickUser(db, doc.id, userData);
+        deletedCount++;
+      } catch (err) {
+        logger.error(`Failed deleting expired quick user ${doc.id}:`, err);
+      }
+    }
+
+    if (deletedCount > 0) {
+      logger.info(`cleanupExpiredQuickAccounts permanently deleted ${deletedCount} account(s).`);
     }
   }
 );
