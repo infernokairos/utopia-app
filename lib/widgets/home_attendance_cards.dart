@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:sensors_plus/sensors_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import '../theme/attendance_colors.dart';
 import 'animated_attendance_percentage.dart';
 
 /// Twenty Home Attendance Card variants selectable from Settings:
@@ -376,23 +377,21 @@ Color attendanceTierColor(
   double? pct, {
   double targetRatio = 0.75,
   bool colorByPercentage = true,
-}) {
-  if (!colorByPercentage || pct == null || pct <= 0) {
-    return cs.primary;
-  }
-  final isDark = cs.brightness == Brightness.dark;
-  final target = (targetRatio * 100).roundToDouble();
-  if (pct >= target) {
-    return isDark ? const Color(0xFF34D399) : const Color(0xFF059669); // Green
-  }
-  if (pct >= target - 5) {
-    return isDark ? const Color(0xFFFACC15) : const Color(0xFFCA8A04); // Yellow
-  }
-  if (pct >= target - 10) {
-    return isDark ? const Color(0xFFFB923C) : const Color(0xFFEA580C); // Orange
-  }
-  return isDark ? const Color(0xFFF87171) : const Color(0xFFDC2626); // Red
-}
+}) => AttendanceColors.tierColor(
+  cs,
+  pct,
+  targetRatio: targetRatio,
+  colorByPercentage: colorByPercentage,
+);
+
+Color _homeCardSurface(ColorScheme cs) => AttendanceColors.cardSurface(cs);
+
+BoxBorder? _homeCardBorder(ColorScheme cs) => AttendanceColors.isDark(cs)
+    ? null
+    : Border.all(
+        color: AttendanceColors.cardBorderColor(cs, isClassic: false),
+        width: 0.8,
+      );
 
 Color _statusTone(
   ColorScheme cs,
@@ -682,8 +681,9 @@ class _UtopiaNativeCard extends StatelessWidget {
         borderRadius: BorderRadius.circular(20),
         child: Ink(
           decoration: BoxDecoration(
-            color: cs.surfaceContainer,
+            color: _homeCardSurface(cs),
             borderRadius: BorderRadius.circular(20),
+            border: _homeCardBorder(cs),
           ),
           padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 18),
           child: Row(
@@ -809,8 +809,9 @@ class _EditorialSplitCard extends StatelessWidget {
               borderRadius: BorderRadius.circular(20),
               child: Ink(
                 decoration: BoxDecoration(
-                  color: cs.surfaceContainer,
+                  color: _homeCardSurface(cs),
                   borderRadius: BorderRadius.circular(20),
+                  border: _homeCardBorder(cs),
                 ),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1060,8 +1061,9 @@ class _TonalInkCard extends StatelessWidget {
           borderRadius: BorderRadius.circular(20),
           child: Ink(
             decoration: BoxDecoration(
-              color: cs.surfaceContainer,
+              color: _homeCardSurface(cs),
               borderRadius: BorderRadius.circular(20),
+              border: _homeCardBorder(cs),
             ),
             child: Stack(
               children: [
@@ -1209,8 +1211,9 @@ class _ThinArcCard extends StatelessWidget {
         borderRadius: BorderRadius.circular(20),
         child: Ink(
           decoration: BoxDecoration(
-            color: cs.surfaceContainer,
+            color: _homeCardSurface(cs),
             borderRadius: BorderRadius.circular(20),
+            border: _homeCardBorder(cs),
           ),
           padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 18),
           child: Row(
@@ -1400,8 +1403,9 @@ class _VerticalMistCard extends StatelessWidget {
           borderRadius: BorderRadius.circular(20),
           child: Ink(
             decoration: BoxDecoration(
-              color: cs.surfaceContainer,
+              color: _homeCardSurface(cs),
               borderRadius: BorderRadius.circular(20),
+              border: _homeCardBorder(cs),
             ),
             child: Stack(
               children: [
@@ -1594,8 +1598,9 @@ class _CleanLedgerCard extends StatelessWidget {
             borderRadius: BorderRadius.circular(20),
             child: Ink(
               decoration: BoxDecoration(
-                color: cs.surfaceContainer,
+                color: _homeCardSurface(cs),
                 borderRadius: BorderRadius.circular(20),
+                border: _homeCardBorder(cs),
               ),
               padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 18),
               child: Row(
@@ -1730,8 +1735,9 @@ class _SplitGrooveCard extends StatelessWidget {
         borderRadius: BorderRadius.circular(20),
         child: Ink(
           decoration: BoxDecoration(
-            color: cs.surfaceContainer,
+            color: _homeCardSurface(cs),
             borderRadius: BorderRadius.circular(20),
+            border: _homeCardBorder(cs),
           ),
           padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 18),
           child: Column(
@@ -1904,14 +1910,18 @@ class _SerifGlowCard extends StatelessWidget {
           borderRadius: BorderRadius.circular(22),
           child: Ink(
             decoration: BoxDecoration(
-              color: cs.surfaceContainer,
+              color: _homeCardSurface(cs),
               borderRadius: BorderRadius.circular(22),
+              border: _homeCardBorder(cs),
               gradient: RadialGradient(
                 center: const Alignment(0.95, -0.8),
                 radius: 1.4,
                 colors: [
-                  tone.withValues(alpha: 0.13),
-                  cs.surfaceContainer,
+                  Color.alphaBlend(
+                    tone.withValues(alpha: AttendanceColors.isDark(cs) ? 0.13 : 0.10),
+                    _homeCardSurface(cs),
+                  ),
+                  _homeCardSurface(cs),
                 ],
               ),
             ),
@@ -2039,8 +2049,9 @@ class _TickMeterCard extends StatelessWidget {
             borderRadius: BorderRadius.circular(20),
             child: Ink(
               decoration: BoxDecoration(
-                color: cs.surfaceContainer,
+                color: _homeCardSurface(cs),
                 borderRadius: BorderRadius.circular(20),
+                border: _homeCardBorder(cs),
               ),
               padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 18),
               child: isWide
@@ -2153,9 +2164,10 @@ class _SurfaceCardShell extends StatelessWidget {
         borderRadius: BorderRadius.circular(20),
         child: Ink(
           decoration: BoxDecoration(
-            color: gradient == null ? cs.surfaceContainer : null,
+            color: gradient == null ? _homeCardSurface(cs) : null,
             gradient: gradient,
             borderRadius: BorderRadius.circular(20),
+            border: _homeCardBorder(cs),
           ),
           padding: padding,
           child: child,
@@ -2514,8 +2526,11 @@ class _DiagonalWashCard extends StatelessWidget {
         begin: Alignment.topLeft,
         end: Alignment.bottomRight,
         colors: [
-          cs.surfaceContainer,
-          Color.alphaBlend(tone.withValues(alpha: 0.11), cs.surfaceContainer),
+          _homeCardSurface(cs),
+          Color.alphaBlend(
+            tone.withValues(alpha: AttendanceColors.isDark(cs) ? 0.11 : 0.09),
+            _homeCardSurface(cs),
+          ),
         ],
       ),
       child: Row(
@@ -3289,8 +3304,16 @@ class _MotionAttendanceCardShell extends StatelessWidget {
     }
 
     return Material(
-      color: cs.surfaceContainer,
-      borderRadius: BorderRadius.circular(24),
+      color: _homeCardSurface(cs),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(24),
+        side: AttendanceColors.isDark(cs)
+            ? BorderSide.none
+            : BorderSide(
+                color: AttendanceColors.cardBorderColor(cs, isClassic: false),
+                width: 0.8,
+              ),
+      ),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
         onTap: onTap,

@@ -7,6 +7,7 @@ import 'package:google_fonts/google_fonts.dart';
 
 import '../main.dart';
 import '../services/attendance_service.dart';
+import '../theme/attendance_colors.dart';
 import '../widgets/utopia_snackbar.dart';
 
 /// A dedicated page that shows the student's overall / total attendance summary.
@@ -87,13 +88,13 @@ class _TotalAttendanceScreenState extends State<TotalAttendanceScreen> {
   }
 
   Color _percentageColor(double value) {
-    if (_isColoredMode) {
-      if (value < 65) return const Color(0xFFEF4444); // Red (<65%)
-      if (value <= 75) return const Color(0xFFF59E0B); // Yellow (65-75%)
-      return const Color(0xFF10B981); // Green (>75%)
-    }
-    // Coloured Mode OFF: Return default theme primary accent
-    return U.primary;
+    final cs = Theme.of(context).colorScheme;
+    return AttendanceColors.statusForPercentage(
+      cs,
+      value,
+      coloredMode: _isColoredMode,
+      fallback: U.primary,
+    );
   }
 
   String _statusLabel(double value) {
@@ -105,6 +106,7 @@ class _TotalAttendanceScreenState extends State<TotalAttendanceScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
     final overall = (_data['overallPercentage'] as num?)?.toDouble() ?? 0;
     final totalClasses = (_data['totalClasses'] as num?)?.toInt() ?? 0;
     final totalAttended = (_data['totalAttended'] as num?)?.toInt() ?? 0;
@@ -188,11 +190,22 @@ class _TotalAttendanceScreenState extends State<TotalAttendanceScreen> {
                 decoration: BoxDecoration(
                   borderRadius: BorderRadius.circular(30),
                   gradient: LinearGradient(
-                    colors: [U.card, color.withValues(alpha: 0.18)],
+                    colors: AttendanceColors.heroGradientColors(
+                      cs,
+                      color,
+                      darkStart: U.card,
+                    ),
                     begin: Alignment.topLeft,
                     end: Alignment.bottomRight,
                   ),
-                  border: Border.all(color: U.border),
+                  border: Border.all(
+                    color: AttendanceColors.heroBorderColor(
+                      cs,
+                      color,
+                      darkBorder: U.border,
+                    ),
+                  ),
+                  boxShadow: AttendanceColors.cardShadow(cs),
                 ),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -203,7 +216,12 @@ class _TotalAttendanceScreenState extends State<TotalAttendanceScreen> {
                           width: 50,
                           height: 50,
                           decoration: BoxDecoration(
-                            color: color.withValues(alpha: 0.16),
+                            color: AttendanceColors.badgeFill(
+                              cs,
+                              color,
+                              darkAlpha: 0.16,
+                              lightAlpha: 0.12,
+                            ),
                             borderRadius: BorderRadius.circular(18),
                           ),
                           child: Icon(
@@ -219,7 +237,12 @@ class _TotalAttendanceScreenState extends State<TotalAttendanceScreen> {
                             vertical: 6,
                           ),
                           decoration: BoxDecoration(
-                            color: color.withValues(alpha: 0.16),
+                            color: AttendanceColors.badgeFill(
+                              cs,
+                              color,
+                              darkAlpha: 0.16,
+                              lightAlpha: 0.12,
+                            ),
                             borderRadius: BorderRadius.circular(10),
                           ),
                           child: Text(
@@ -258,7 +281,11 @@ class _TotalAttendanceScreenState extends State<TotalAttendanceScreen> {
                       borderRadius: BorderRadius.circular(999),
                       child: LinearProgressIndicator(
                         minHeight: 6,
-                        backgroundColor: U.surface,
+                        backgroundColor: AttendanceColors.progressTrack(
+                          cs,
+                          color,
+                          darkTrack: U.surface,
+                        ),
                         valueColor: AlwaysStoppedAnimation<Color>(color),
                         value: (overall / 100).clamp(0.0, 1.0),
                       ),
@@ -321,7 +348,7 @@ class _TotalAttendanceScreenState extends State<TotalAttendanceScreen> {
                 label: 'Classes Missed',
                 value: (totalClasses - totalAttended).clamp(0, 9999).toString(),
                 icon: Icons.cancel_outlined,
-                color: U.red,
+                color: AttendanceColors.critical(cs),
                 wide: true,
               ),
               const SizedBox(height: 24),
@@ -355,13 +382,17 @@ class _StatCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
     return Container(
       width: wide ? double.infinity : null,
       padding: const EdgeInsets.all(18),
       decoration: BoxDecoration(
-        color: U.card,
+        color: AttendanceColors.cardSurface(cs, darkSurface: U.card),
         borderRadius: BorderRadius.circular(22),
-        border: Border.all(color: U.border),
+        border: Border.all(
+          color: AttendanceColors.cardBorderColor(cs, customBorder: U.border),
+        ),
+        boxShadow: AttendanceColors.cardShadow(cs),
       ),
       child: Row(
         children: [
@@ -369,7 +400,7 @@ class _StatCard extends StatelessWidget {
             width: 40,
             height: 40,
             decoration: BoxDecoration(
-              color: color.withValues(alpha: 0.14),
+              color: AttendanceColors.badgeFill(cs, color),
               borderRadius: BorderRadius.circular(14),
             ),
             child: Icon(icon, color: color, size: 20),
@@ -436,6 +467,7 @@ class _TipBanner extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
     final String message;
     final Color tint;
     final IconData icon;
@@ -445,7 +477,7 @@ class _TipBanner extends StatelessWidget {
       message = m == 0
           ? 'You are exactly at the 75% threshold. Attend all upcoming classes to stay safe.'
           : 'You can miss up to $m more class${m == 1 ? '' : 'es'} and still stay above 75%.';
-      tint = const Color(0xFFA6E3A1);
+      tint = AttendanceColors.safe(cs);
       icon = Icons.verified_outlined;
     } else {
       final n = _needed;
@@ -453,15 +485,20 @@ class _TipBanner extends StatelessWidget {
           ? 'Your attendance needs attention. Attend classes regularly to improve.'
           : 'Attend $n consecutive class${n == 1 ? '' : 'es'} to reach the 75% target.';
       tint = overall >= 65
-          ? const Color(0xFFF9E2AF)
-          : const Color(0xFFF38BA8);
+          ? AttendanceColors.warning(cs)
+          : AttendanceColors.critical(cs);
       icon = Icons.info_outline_rounded;
     }
 
     return Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: tint.withValues(alpha: 0.08),
+        color: AttendanceColors.badgeFill(
+          cs,
+          tint,
+          darkAlpha: 0.08,
+          lightAlpha: 0.09,
+        ),
         borderRadius: BorderRadius.circular(18),
         border: Border.all(color: tint.withValues(alpha: 0.28)),
       ),

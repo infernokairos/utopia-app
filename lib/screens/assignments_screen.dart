@@ -88,6 +88,7 @@ class _AssignmentsScreenState extends State<AssignmentsScreen> with SingleTicker
           subjects = subjectsList
               .map((s) => (s['subject'] as String? ?? '').trim())
               .where((s) => s.isNotEmpty)
+              .toSet()
               .toList();
         }
       }
@@ -179,6 +180,7 @@ class _AssignmentsScreenState extends State<AssignmentsScreen> with SingleTicker
           subjects = subjectsList
               .map((s) => (s['subject'] as String? ?? '').trim())
               .where((s) => s.isNotEmpty)
+              .toSet()
               .toList();
         }
 

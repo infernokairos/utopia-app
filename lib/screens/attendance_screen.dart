@@ -18,7 +18,9 @@ import '../widgets/m3_expressive_shape_loader.dart';
 import '../models/user_timetable.dart';
 import '../services/google_icon_service.dart';
 import '../services/user_timetable_service.dart';
+import '../theme/attendance_colors.dart';
 import '../theme/m3_expressive_theme.dart';
+import '../utils/attendance_subject_utils.dart';
 import '../widgets/app_motion.dart';
 import '../widgets/animated_attendance_percentage.dart';
 import '../widgets/attendance_3d_chart.dart';
@@ -1075,7 +1077,7 @@ class _AttendanceScreenState extends State<AttendanceScreen>
         if (_isSyncingLive) {
           label = _liveSyncText(liveStatus, fallback: 'Syncing');
           color = (liveStatus?.isSuccessMilestone ?? false)
-              ? const Color(0xFF10B981)
+              ? AttendanceColors.safe(cs)
               : cs.primary;
         } else if (_portalDown) {
           label = _syncFailedBadgeLabel(_lastFailure);
@@ -1872,17 +1874,23 @@ class _AttendanceScreenState extends State<AttendanceScreen>
     final cs = Theme.of(context).colorScheme;
     final isDark = appThemeNotifier.value.isDark;
     return BoxDecoration(
-      color: _isClassicUi
-          ? (isDark ? U.surfaceContainerHigh : U.surfaceContainer)
-          : cs.surfaceContainer,
+      color: AttendanceColors.cardSurface(
+        cs,
+        darkSurface: _isClassicUi ? U.surfaceContainerHigh : cs.surfaceContainer,
+      ),
       borderRadius: BorderRadius.circular(radius),
-      border: _isClassicUi
+      border: _isClassicUi || !isDark
           ? Border.all(
               color: borderColor ??
-                  U.outlineVariant.withValues(alpha: isDark ? 0.14 : 0.24),
-              width: 0.6,
+                  AttendanceColors.cardBorderColor(
+                    cs,
+                    isClassic: _isClassicUi,
+                    customBorder: U.outlineVariant,
+                  ),
+              width: _isClassicUi ? 0.7 : 0.8,
             )
           : null,
+      boxShadow: AttendanceColors.cardShadow(cs),
     );
   }
 
@@ -2384,20 +2392,13 @@ class _AttendanceScreenState extends State<AttendanceScreen>
   }
 
   Color _percentageColor(double value) {
-    if (value <= 0) {
-      return U.primary;
-    }
-    if (_isColoredMode) {
-      if (value < 65) {
-        return const Color(0xFFEF4444); // Red (<65%)
-      }
-      if (value <= 75) {
-        return const Color(0xFFF59E0B); // Yellow (65-75%)
-      }
-      return const Color(0xFF10B981); // Green (>75%)
-    }
-    // Coloured Mode OFF: Return default theme primary accent
-    return U.primary;
+    final cs = Theme.of(context).colorScheme;
+    return AttendanceColors.statusForPercentage(
+      cs,
+      value,
+      coloredMode: _isColoredMode,
+      fallback: U.primary,
+    );
   }
 
   IconData _subjectIcon(String subject) =>
@@ -2435,9 +2436,23 @@ class _AttendanceScreenState extends State<AttendanceScreen>
     return needed.ceil().clamp(0, 9999);
   }
 
-  String _heroStatusText(int belowTargetCount, {int totalSubjects = 1, double overall = 100}) {
+  String _heroStatusText(
+    int belowTargetCount, {
+    int totalSubjects = 1,
+    double overall = 100,
+    int errorGroupCount = 0,
+  }) {
     if (totalSubjects == 0 || overall <= 0) {
       return 'Attendance records unavailable';
+    }
+    if (errorGroupCount > 0) {
+      if (belowTargetCount > 0) {
+        return '$belowTargetCount subject${belowTargetCount == 1 ? '' : 's'} need attention • $errorGroupCount error data';
+      }
+      if (totalSubjects == errorGroupCount) {
+        return '$errorGroupCount duplicate group marked as error data';
+      }
+      return 'All valid subjects are on track • $errorGroupCount error data';
     }
     if (belowTargetCount > 0) {
       return '$belowTargetCount subject${belowTargetCount == 1 ? '' : 's'} need attention';
@@ -2683,10 +2698,10 @@ class _AttendanceScreenState extends State<AttendanceScreen>
                 final Color badgeColor;
                 final IconData badgeIcon;
                 if (isSuccess) {
-                  badgeColor = const Color(0xFF10B981);
+                  badgeColor = AttendanceColors.safe(cs);
                   badgeIcon = Icons.check_circle_rounded;
                 } else if (isRecovering) {
-                  badgeColor = const Color(0xFFF59E0B);
+                  badgeColor = AttendanceColors.warning(cs);
                   badgeIcon = Icons.autorenew_rounded;
                 } else if (isCaptcha) {
                   badgeColor = cs.primary;
@@ -3102,11 +3117,11 @@ class _AttendanceScreenState extends State<AttendanceScreen>
     );
   }
 
-  List<Map<String, dynamic>> _getProcessedSubjects(
-    List<Map<String, dynamic>> rawSubjects, {
+  List<GroupedAttendanceSubject> _getProcessedSubjects(
+    List<GroupedAttendanceSubject> groupedSubjects, {
     TodayOverviewSummary? todaySummary,
   }) {
-    List<Map<String, dynamic>> list = List.from(rawSubjects);
+    final list = List<GroupedAttendanceSubject>.from(groupedSubjects);
 
     switch (_selectedSortFilter) {
       case AttendanceFilterSort.defaultOrder:
@@ -3115,10 +3130,14 @@ class _AttendanceScreenState extends State<AttendanceScreen>
             todaySummary.subjectChangesByKey.isNotEmpty) {
           final indexed = list.asMap().entries.toList();
           indexed.sort((a, b) {
-            final aKey =
-                (a.value['subject'] ?? '').toString().trim().toLowerCase();
-            final bKey =
-                (b.value['subject'] ?? '').toString().trim().toLowerCase();
+            if (a.value.isErrorData != b.value.isErrorData) {
+              return a.value.isErrorData ? 1 : -1;
+            }
+            if (a.value.isErrorData && b.value.isErrorData) {
+              return a.key.compareTo(b.key);
+            }
+            final aKey = a.value.name.trim().toLowerCase();
+            final bKey = b.value.name.trim().toLowerCase();
             final aChange = todaySummary.subjectChangesByKey[aKey];
             final bChange = todaySummary.subjectChangesByKey[bKey];
             final aInc = aChange != null && aChange.isIncreasedToday;
@@ -3143,35 +3162,39 @@ class _AttendanceScreenState extends State<AttendanceScreen>
         return list;
       case AttendanceFilterSort.lowestFirst:
         list.sort((a, b) {
-          final aPct = (a['percentage'] as num?)?.toDouble() ?? 0.0;
-          final bPct = (b['percentage'] as num?)?.toDouble() ?? 0.0;
-          return aPct.compareTo(bPct);
+          if (a.isErrorData != b.isErrorData) {
+            return a.isErrorData ? 1 : -1;
+          }
+          return a.percentage.compareTo(b.percentage);
         });
         return list;
       case AttendanceFilterSort.highestFirst:
         list.sort((a, b) {
-          final aPct = (a['percentage'] as num?)?.toDouble() ?? 0.0;
-          final bPct = (b['percentage'] as num?)?.toDouble() ?? 0.0;
-          return bPct.compareTo(aPct);
+          if (a.isErrorData != b.isErrorData) {
+            return a.isErrorData ? 1 : -1;
+          }
+          return b.percentage.compareTo(a.percentage);
         });
         return list;
       case AttendanceFilterSort.criticalOnly:
-        return list.where((s) {
-          final pct = (s['percentage'] as num?)?.toDouble() ?? 0.0;
-          return pct < _targetPercentage.toDouble();
-        }).toList();
+        return list
+            .where(
+              (s) =>
+                  !s.isErrorData &&
+                  s.percentage < _targetPercentage.toDouble(),
+            )
+            .toList();
       case AttendanceFilterSort.alphabetical:
         list.sort((a, b) {
-          final aName = (a['subject'] ?? '').toString();
-          final bName = (b['subject'] ?? '').toString();
-          return aName.toLowerCase().compareTo(bName.toLowerCase());
+          return a.name.toLowerCase().compareTo(b.name.toLowerCase());
         });
         return list;
       case AttendanceFilterSort.mostClasses:
         list.sort((a, b) {
-          final aHeld = (a['totalClasses'] as num?)?.toInt() ?? 0;
-          final bHeld = (b['totalClasses'] as num?)?.toInt() ?? 0;
-          return bHeld.compareTo(aHeld);
+          if (a.isErrorData != b.isErrorData) {
+            return a.isErrorData ? 1 : -1;
+          }
+          return b.totalClasses.compareTo(a.totalClasses);
         });
         return list;
     }
@@ -3234,8 +3257,13 @@ class _AttendanceScreenState extends State<AttendanceScreen>
     final bgColor = _isClassicUi
         ? (isFiltered
             ? U.primary.withValues(alpha: 0.14)
-            : U.surfaceContainerHigh)
-        : (isFiltered ? cs.primaryContainer : cs.surfaceContainer);
+            : AttendanceColors.cardSurface(
+                cs,
+                darkSurface: U.surfaceContainerHigh,
+              ))
+        : (isFiltered
+            ? cs.primaryContainer
+            : AttendanceColors.cardSurface(cs));
     final fgColor = _isClassicUi
         ? (isFiltered ? U.primary : U.text)
         : (isFiltered ? cs.onPrimaryContainer : cs.onSurface);
@@ -3389,17 +3417,21 @@ class _AttendanceScreenState extends State<AttendanceScreen>
     final data = _attendanceData ?? const <String, dynamic>{};
     final subjects = (data['subjects'] as List<dynamic>? ?? const [])
         .cast<Map<String, dynamic>>();
+    final groupedSubjects = groupAttendanceSubjects(subjects);
     final processedSubjects = _getProcessedSubjects(
-      subjects,
+      groupedSubjects,
       todaySummary: todaySummary,
     );
+    final errorGroupCount = groupedSubjects.where((g) => g.isErrorData).length;
+    final duplicateEntryCount = groupedSubjects
+        .where((g) => g.isErrorData)
+        .fold<int>(0, (sum, g) => sum + g.duplicateCount);
     final studentName = (data['studentName'] as String? ?? '').trim();
     final overall = (data['overallPercentage'] as num?)?.toDouble() ?? 0;
     final overallColor = _percentageColor(overall);
-    final belowTarget = subjects.where((subject) {
-      final percentage = (subject['percentage'] as num?)?.toDouble() ?? 0;
-      return percentage < _targetPercentage;
-    }).length;
+    final belowTarget = groupedSubjects
+        .where((g) => !g.isErrorData && g.percentage < _targetPercentage)
+        .length;
 
     double? heroPrevOverall;
     Object? heroIncreaseKey;
@@ -3440,8 +3472,9 @@ class _AttendanceScreenState extends State<AttendanceScreen>
                         playOncePerSession: true,
                         subtitle: _heroStatusText(
                           belowTarget,
-                          totalSubjects: subjects.length,
+                          totalSubjects: groupedSubjects.length,
                           overall: overall,
+                          errorGroupCount: errorGroupCount,
                         ),
                         detail: studentName.isEmpty ? null : studentName,
                         accent: (overall <= 0 || subjects.isEmpty)
@@ -3449,7 +3482,11 @@ class _AttendanceScreenState extends State<AttendanceScreen>
                             : overallColor,
                         subtitleColor: (overall <= 0 || subjects.isEmpty)
                             ? U.sub
-                            : (belowTarget > 0 ? U.red : null),
+                            : ((belowTarget > 0 || errorGroupCount > 0)
+                                  ? AttendanceColors.critical(
+                                      Theme.of(context).colorScheme,
+                                    )
+                                  : null),
                         isClassicUi: _isClassicUi,
                         todaySummary: todaySummary,
                       ),
@@ -3520,12 +3557,16 @@ class _AttendanceScreenState extends State<AttendanceScreen>
                                   _isClassicUi
                                       ? (_selectedSortFilter ==
                                               AttendanceFilterSort.criticalOnly
-                                          ? '${processedSubjects.length} of ${subjects.length} subjects in danger'
-                                          : '${processedSubjects.length} subjects enrolled')
+                                          ? '${processedSubjects.length} of ${groupedSubjects.length} subjects in danger'
+                                          : (errorGroupCount > 0
+                                                ? '${processedSubjects.length} subjects • $errorGroupCount error data ($duplicateEntryCount grouped)'
+                                                : '${processedSubjects.length} subjects enrolled'))
                                       : (_selectedSortFilter ==
                                               AttendanceFilterSort.criticalOnly
-                                          ? '${processedSubjects.length} of ${subjects.length} below target'
-                                          : '${processedSubjects.length} subjects'),
+                                          ? '${processedSubjects.length} of ${groupedSubjects.length} below target'
+                                          : (errorGroupCount > 0
+                                                ? '${processedSubjects.length} subjects • $errorGroupCount error data ($duplicateEntryCount grouped)'
+                                                : '${processedSubjects.length} subjects')),
                                   style: _isClassicUi
                                       ? GoogleFonts.robotoFlex(
                                           color: U.sub,
@@ -3557,11 +3598,20 @@ class _AttendanceScreenState extends State<AttendanceScreen>
                     child: Container(
                       padding: const EdgeInsets.all(24),
                       decoration: BoxDecoration(
-                        color: U.surfaceContainer,
+                        color: AttendanceColors.cardSurface(
+                          Theme.of(context).colorScheme,
+                          darkSurface: U.surfaceContainer,
+                        ),
                         borderRadius: M3Shapes.cardRadius,
                         border: Border.all(
-                          color: U.outlineVariant.withValues(alpha: 0.35),
+                          color: AttendanceColors.cardBorderColor(
+                            Theme.of(context).colorScheme,
+                            customBorder: U.outlineVariant,
+                          ),
                           width: 0.8,
+                        ),
+                        boxShadow: AttendanceColors.cardShadow(
+                          Theme.of(context).colorScheme,
                         ),
                       ),
                       child: Column(
@@ -3570,10 +3620,21 @@ class _AttendanceScreenState extends State<AttendanceScreen>
                             width: 52,
                             height: 52,
                             decoration: BoxDecoration(
-                              color: U.green.withValues(alpha: 0.14),
+                              color: AttendanceColors.badgeFill(
+                                Theme.of(context).colorScheme,
+                                AttendanceColors.safe(
+                                  Theme.of(context).colorScheme,
+                                ),
+                              ),
                               shape: BoxShape.circle,
                             ),
-                            child: Icon(Icons.verified_rounded, color: U.green, size: 26),
+                            child: Icon(
+                              Icons.verified_rounded,
+                              color: AttendanceColors.safe(
+                                Theme.of(context).colorScheme,
+                              ),
+                              size: 26,
+                            ),
                           ),
                           const SizedBox(height: 14),
                           Text(
@@ -3613,10 +3674,7 @@ class _AttendanceScreenState extends State<AttendanceScreen>
                     delegate: SliverChildBuilderDelegate(
                       (context, index) {
                         final subject = processedSubjects[index];
-                        final key = (subject['subject'] ?? '')
-                            .toString()
-                            .trim()
-                            .toLowerCase();
+                        final key = subject.name.trim().toLowerCase();
                         return Padding(
                           padding: EdgeInsets.only(
                             bottom: index == processedSubjects.length - 1
@@ -3625,7 +3683,9 @@ class _AttendanceScreenState extends State<AttendanceScreen>
                           ),
                           child: _buildSubjectCard(
                             subject,
-                            todayChange: todaySummary?.subjectChangesByKey[key],
+                            todayChange: subject.isErrorData
+                                ? null
+                                : todaySummary?.subjectChangesByKey[key],
                           ),
                         );
                       },
@@ -3688,9 +3748,20 @@ class _AttendanceScreenState extends State<AttendanceScreen>
           margin: const EdgeInsets.fromLTRB(20, 12, 20, 16),
           padding: const EdgeInsets.all(16),
           decoration: BoxDecoration(
-            color: U.card,
+            color: AttendanceColors.cardSurface(
+              Theme.of(context).colorScheme,
+              darkSurface: U.card,
+            ),
             borderRadius: BorderRadius.circular(20),
-            border: Border.all(color: U.border),
+            border: Border.all(
+              color: AttendanceColors.cardBorderColor(
+                Theme.of(context).colorScheme,
+                customBorder: U.border,
+              ),
+            ),
+            boxShadow: AttendanceColors.cardShadow(
+              Theme.of(context).colorScheme,
+            ),
           ),
           child: Row(
             children: [
@@ -3849,9 +3920,20 @@ class _AttendanceScreenState extends State<AttendanceScreen>
                     margin: const EdgeInsets.only(bottom: 12),
                     padding: const EdgeInsets.all(16),
                     decoration: BoxDecoration(
-                      color: U.card,
+                      color: AttendanceColors.cardSurface(
+                        Theme.of(context).colorScheme,
+                        darkSurface: U.card,
+                      ),
                       borderRadius: BorderRadius.circular(18),
-                      border: Border.all(color: U.border),
+                      border: Border.all(
+                        color: AttendanceColors.cardBorderColor(
+                          Theme.of(context).colorScheme,
+                          customBorder: U.border,
+                        ),
+                      ),
+                      boxShadow: AttendanceColors.cardShadow(
+                        Theme.of(context).colorScheme,
+                      ),
                     ),
                     child: Row(
                       children: [
@@ -4031,19 +4113,21 @@ class _AttendanceScreenState extends State<AttendanceScreen>
         .toList();
 
     final data = _attendanceData ?? const <String, dynamic>{};
-    final subjects = (data['subjects'] as List<dynamic>? ?? const [])
-        .cast<Map<String, dynamic>>();
+    final groupedSubjects = groupAttendanceSubjects(
+      data['subjects'] as List<dynamic>? ?? const [],
+    );
 
     final List<Map<String, dynamic>> subjectPredictions = [];
     int totalTomorrowCount = 0;
     int totalCanMissCount = 0;
     bool hasDanger = false;
 
-    for (final subject in subjects) {
-      final name = (subject['subject'] ?? 'Subject').toString();
-      final totalClasses = (subject['totalClasses'] as num?)?.toInt() ?? 0;
-      final attendedClasses = (subject['attendedClasses'] as num?)?.toInt() ?? 0;
-      final percentage = (subject['percentage'] as num?)?.toDouble() ?? 0;
+    for (final subject in groupedSubjects) {
+      if (subject.isErrorData) continue;
+      final name = subject.name;
+      final totalClasses = subject.totalClasses;
+      final attendedClasses = subject.attendedClasses;
+      final percentage = subject.percentage;
 
       final tomorrowCount =
           tomorrowSlots.where((slot) => _isSubjectMatch(name, slot)).length;
@@ -4307,12 +4391,14 @@ class _AttendanceScreenState extends State<AttendanceScreen>
               (todayData['overallPercentage'] as num?)?.toDouble() ?? 0;
           final subjects = (todayData['subjects'] as List<dynamic>? ?? const [])
               .cast<Map<String, dynamic>>();
-          final activeSubjects = subjects.where((s) {
-            final held = (s['totalClasses'] as num?)?.toInt() ??
-                (s['held'] as num?)?.toInt() ??
-                0;
-            return held > 0;
-          }).toList();
+          final activeSubjects = groupAttendanceSubjects(
+            subjects.where((s) {
+              final held = (s['totalClasses'] as num?)?.toInt() ??
+                  (s['held'] as num?)?.toInt() ??
+                  0;
+              return held > 0;
+            }).toList(),
+          );
           final hasData =
               !isLoading && !snapshot.hasError && totalClasses > 0 && activeSubjects.isNotEmpty;
 
@@ -4337,7 +4423,12 @@ class _AttendanceScreenState extends State<AttendanceScreen>
                         vertical: 4,
                       ),
                       decoration: BoxDecoration(
-                        color: _percentageColor(overall).withValues(alpha: 0.12),
+                        color: AttendanceColors.badgeFill(
+                          cs,
+                          _percentageColor(overall),
+                          darkAlpha: 0.12,
+                          lightAlpha: 0.10,
+                        ),
                         borderRadius: BorderRadius.circular(999),
                       ),
                       child: Text(
@@ -4436,16 +4527,13 @@ class _AttendanceScreenState extends State<AttendanceScreen>
                   spacing: 6,
                   runSpacing: 6,
                   children: activeSubjects.map((sub) {
-                    final name =
-                        (sub['name'] ?? sub['subject'] ?? 'Subject').toString();
-                    final held = (sub['totalClasses'] as num?)?.toInt() ??
-                        (sub['held'] as num?)?.toInt() ??
-                        0;
-                    final att = (sub['attendedClasses'] as num?)?.toInt() ??
-                        (sub['attended'] as num?)?.toInt() ??
-                        0;
+                    final name = sub.name;
+                    final held = sub.totalClasses;
+                    final att = sub.attendedClasses;
                     final isPresent = att > 0;
-                    final chipColor = isPresent ? U.green : U.red;
+                    final chipColor = sub.isErrorData
+                        ? U.red
+                        : (isPresent ? U.green : U.red);
                     return InkWell(
                       onTap: _showTodaySheet,
                       borderRadius: BorderRadius.circular(10),
@@ -4471,7 +4559,9 @@ class _AttendanceScreenState extends State<AttendanceScreen>
                             ),
                             const SizedBox(width: 5),
                             Text(
-                              '$att/$held',
+                              sub.isErrorData
+                                  ? 'Error ×${sub.duplicateCount}'
+                                  : '$att/$held',
                               style: _insightFont(
                                 color: chipColor,
                                 fontSize: 11.5,
@@ -4631,9 +4721,13 @@ class _AttendanceScreenState extends State<AttendanceScreen>
     final accent = _isClassicUi ? U.primary : cs.primary;
     final divColor = _insightDividerColor(context);
     final statStripBg = (isDark ? Colors.white : Colors.black)
-        .withValues(alpha: isDark ? 0.04 : 0.035);
-    final trackBg = (isDark ? Colors.white : Colors.black)
-        .withValues(alpha: isDark ? 0.09 : 0.08);
+        .withValues(alpha: isDark ? 0.04 : 0.03);
+    final trackBg = AttendanceColors.progressTrack(
+      cs,
+      color,
+      isClassic: _isClassicUi,
+      darkTrack: Colors.white.withValues(alpha: 0.09),
+    );
 
     final roll = _savedCredentials?['rollNumber'] ?? '';
     final isAus = _selectedCollege == 'aus' && roll.isNotEmpty;
@@ -4653,7 +4747,7 @@ class _AttendanceScreenState extends State<AttendanceScreen>
       marginLabel = missable == 0
           ? 'At $_targetPercentage% limit'
           : 'Can skip $missable';
-      marginColor = missable == 0 ? color : U.green;
+      marginColor = missable == 0 ? color : AttendanceColors.safe(cs);
     } else {
       marginLabel = needed == 0
           ? 'Below $_targetPercentage%'
@@ -4693,7 +4787,9 @@ class _AttendanceScreenState extends State<AttendanceScreen>
                       return const SizedBox.shrink();
                     }
                     final isUp = comp.overallDelta > 0;
-                    final deltaColor = isUp ? U.green : U.red;
+                    final deltaColor = isUp
+                        ? AttendanceColors.safe(cs)
+                        : AttendanceColors.critical(cs);
                     return Padding(
                       padding: const EdgeInsets.only(right: 6),
                       child: Container(
@@ -4702,7 +4798,12 @@ class _AttendanceScreenState extends State<AttendanceScreen>
                           vertical: 3.5,
                         ),
                         decoration: BoxDecoration(
-                          color: deltaColor.withValues(alpha: 0.12),
+                          color: AttendanceColors.badgeFill(
+                            cs,
+                            deltaColor,
+                            darkAlpha: 0.12,
+                            lightAlpha: 0.10,
+                          ),
                           borderRadius: BorderRadius.circular(999),
                         ),
                         child: Text(
@@ -4723,7 +4824,12 @@ class _AttendanceScreenState extends State<AttendanceScreen>
                   vertical: 3.5,
                 ),
                 decoration: BoxDecoration(
-                  color: color.withValues(alpha: 0.12),
+                  color: AttendanceColors.badgeFill(
+                    cs,
+                    color,
+                    darkAlpha: 0.12,
+                    lightAlpha: 0.10,
+                  ),
                   borderRadius: BorderRadius.circular(999),
                 ),
                 child: Text(
@@ -5114,12 +5220,14 @@ class _AttendanceScreenState extends State<AttendanceScreen>
         final Color netColor;
         if (netHeld > 0) {
           netColor = netMissed == 0
-              ? U.green
-              : (netAttended == 0 ? U.red : const Color(0xFFF59E0B));
+              ? AttendanceColors.safe(cs)
+              : (netAttended == 0
+                  ? AttendanceColors.critical(cs)
+                  : AttendanceColors.warning(cs));
         } else if (netPctDelta > 0.05) {
-          netColor = U.green;
+          netColor = AttendanceColors.safe(cs);
         } else if (netPctDelta < -0.05) {
-          netColor = U.red;
+          netColor = AttendanceColors.critical(cs);
         } else {
           netColor = textSub;
         }
@@ -5236,14 +5344,14 @@ class _AttendanceScreenState extends State<AttendanceScreen>
                     final Color nodeColor;
                     if (point.deltaHeld > 0) {
                       nodeColor = missed == 0
-                          ? U.green
+                          ? AttendanceColors.safe(cs)
                           : (point.deltaAttended == 0
-                              ? U.red
-                              : const Color(0xFFF59E0B));
+                              ? AttendanceColors.critical(cs)
+                              : AttendanceColors.warning(cs));
                     } else if (point.deltaOverall > 0.05) {
-                      nodeColor = U.green;
+                      nodeColor = AttendanceColors.safe(cs);
                     } else if (point.deltaOverall < -0.05) {
-                      nodeColor = U.red;
+                      nodeColor = AttendanceColors.critical(cs);
                     } else {
                       nodeColor = accent;
                     }
@@ -5617,67 +5725,81 @@ class _AttendanceScreenState extends State<AttendanceScreen>
                           ),
                         )
                       else
-                        for (int i = 0; i < point.subjects.length; i++) ...[
-                          () {
-                            final sub = point.subjects[i];
-                            final sName =
-                                (sub['subject'] ?? 'Subject').toString();
-                            final sPct =
-                                (sub['percentage'] as num?)?.toDouble() ?? 0.0;
-                            final sHeld =
-                                (sub['totalClasses'] as num?)?.toInt() ?? 0;
-                            final sAtt =
-                                (sub['attendedClasses'] as num?)?.toInt() ?? 0;
-                            final pctColor = _percentageColor(sPct);
-                            return Padding(
-                              padding: const EdgeInsets.symmetric(vertical: 10),
-                              child: Row(
-                                children: [
-                                  Expanded(
-                                    child: Column(
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.start,
-                                      children: [
-                                        Text(
-                                          sName,
-                                          style: GoogleFonts.inter(
-                                            color: textPrimary,
-                                            fontSize: 13.5,
-                                            fontWeight: FontWeight.w600,
-                                          ),
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
+                        ...() {
+                          final groupedPointSubjects =
+                              groupAttendanceSubjects(point.subjects);
+                          return [
+                            for (int i = 0;
+                                i < groupedPointSubjects.length;
+                                i++) ...[
+                              () {
+                                final sub = groupedPointSubjects[i];
+                                final sName = sub.name;
+                                final sPct = sub.percentage;
+                                final sHeld = sub.totalClasses;
+                                final sAtt = sub.attendedClasses;
+                                final pctColor = sub.isErrorData
+                                    ? U.red
+                                    : _percentageColor(sPct);
+                                return Padding(
+                                  padding:
+                                      const EdgeInsets.symmetric(vertical: 10),
+                                  child: Row(
+                                    children: [
+                                      Expanded(
+                                        child: Column(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.start,
+                                          children: [
+                                            Text(
+                                              sName,
+                                              style: GoogleFonts.inter(
+                                                color: textPrimary,
+                                                fontSize: 13.5,
+                                                fontWeight: FontWeight.w600,
+                                              ),
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                            ),
+                                            const SizedBox(height: 2),
+                                            Text(
+                                              sub.isErrorData
+                                                  ? '${sub.duplicateCount} duplicate entries • Error data'
+                                                  : '$sAtt / $sHeld classes attended',
+                                              style: GoogleFonts.inter(
+                                                color: sub.isErrorData
+                                                    ? U.red
+                                                    : textSub,
+                                                fontSize: 11.5,
+                                              ),
+                                            ),
+                                          ],
                                         ),
-                                        const SizedBox(height: 2),
-                                        Text(
-                                          '$sAtt / $sHeld classes attended',
-                                          style: GoogleFonts.inter(
-                                            color: textSub,
-                                            fontSize: 11.5,
-                                          ),
+                                      ),
+                                      Text(
+                                        sub.isErrorData
+                                            ? 'Error ×${sub.duplicateCount}'
+                                            : '${sPct.toStringAsFixed(1)}%',
+                                        style: GoogleFonts.inter(
+                                          color: pctColor,
+                                          fontSize: 14,
+                                          fontWeight: FontWeight.w700,
                                         ),
-                                      ],
-                                    ),
+                                      ),
+                                    ],
                                   ),
-                                  Text(
-                                    '${sPct.toStringAsFixed(1)}%',
-                                    style: GoogleFonts.inter(
-                                      color: pctColor,
-                                      fontSize: 14,
-                                      fontWeight: FontWeight.w700,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            );
-                          }(),
-                          if (i < point.subjects.length - 1)
-                            Divider(
-                              height: 1,
-                              thickness: 0.4,
-                              color: cs.outlineVariant.withValues(alpha: 0.25),
-                            ),
-                        ],
+                                );
+                              }(),
+                              if (i < groupedPointSubjects.length - 1)
+                                Divider(
+                                  height: 1,
+                                  thickness: 0.4,
+                                  color: cs.outlineVariant
+                                      .withValues(alpha: 0.25),
+                                ),
+                            ],
+                          ];
+                        }(),
                     ],
                   ),
                 ),
@@ -5701,17 +5823,19 @@ class _AttendanceScreenState extends State<AttendanceScreen>
 
     if (diff.heldDelta > 0) {
       if (missed == 0) {
-        statusColor = U.green;
+        statusColor = AttendanceColors.safe(cs);
         statusLabel = 'Present (+${diff.attendedDelta}/${diff.heldDelta})';
       } else if (diff.attendedDelta == 0) {
-        statusColor = U.red;
+        statusColor = AttendanceColors.critical(cs);
         statusLabel = 'Absent (0/${diff.heldDelta})';
       } else {
-        statusColor = const Color(0xFFF59E0B);
+        statusColor = AttendanceColors.warning(cs);
         statusLabel = '+${diff.attendedDelta}/${diff.heldDelta} attended';
       }
     } else {
-      statusColor = diff.deltaPercentage >= 0 ? U.green : U.red;
+      statusColor = diff.deltaPercentage >= 0
+          ? AttendanceColors.safe(cs)
+          : AttendanceColors.critical(cs);
       statusLabel =
           '${diff.deltaPercentage >= 0 ? '+' : ''}${diff.deltaPercentage.toStringAsFixed(1)}%';
     }
@@ -5803,14 +5927,377 @@ class _AttendanceScreenState extends State<AttendanceScreen>
     return '$day $month, $timeStr';
   }
 
+  Widget _buildDuplicateErrorSubjectCard(GroupedAttendanceSubject item) {
+    final cs = Theme.of(context).colorScheme;
+    final errorColor =
+        _isClassicUi ? AttendanceColors.critical(cs) : cs.error;
+    final cardColor = _isClassicUi
+        ? AttendanceColors.cardSurface(cs, darkSurface: U.surfaceContainer)
+        : (AttendanceColors.isDark(cs)
+            ? cs.errorContainer.withValues(alpha: 0.24)
+            : AttendanceColors.badgeFill(cs, cs.error, lightAlpha: 0.08));
+    final borderColor = errorColor.withValues(alpha: _isClassicUi ? 0.42 : 0.35);
+    final titleColor = _isClassicUi ? U.text : cs.onSurface;
+    final subColor = _isClassicUi ? U.sub : cs.onSurfaceVariant;
+    final summaryDetail = item.hasUniformValues
+        ? '${item.duplicateCount} duplicate entries • ${item.attendedClasses}/${item.totalClasses} (${item.percentage.toStringAsFixed(1)}%)'
+        : '${item.duplicateCount} duplicate entries • values differ';
+
+    TextStyle fontStyle({
+      required Color color,
+      required double fontSize,
+      FontWeight fontWeight = FontWeight.w500,
+      double? letterSpacing,
+    }) {
+      return _isClassicUi
+          ? GoogleFonts.robotoFlex(
+              color: color,
+              fontSize: fontSize,
+              fontWeight: fontWeight,
+              letterSpacing: letterSpacing,
+            )
+          : GoogleFonts.inter(
+              color: color,
+              fontSize: fontSize,
+              fontWeight: fontWeight,
+              letterSpacing: letterSpacing,
+            );
+    }
+
+    return Material(
+      color: cardColor,
+      shape: RoundedRectangleBorder(
+        borderRadius: _isClassicUi
+            ? M3Shapes.cardRadius
+            : BorderRadius.circular(20),
+        side: BorderSide(color: borderColor, width: 1.0),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: () {
+          HapticFeedback.selectionClick();
+          _showDuplicateErrorEntriesSheet(item);
+        },
+        child: Padding(
+          padding: const EdgeInsets.all(18),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Container(
+                    width: _isClassicUi ? 44 : 40,
+                    height: _isClassicUi ? 44 : 40,
+                    decoration: BoxDecoration(
+                      color: errorColor.withValues(alpha: 0.14),
+                      borderRadius: BorderRadius.circular(
+                        _isClassicUi ? 14 : 12,
+                      ),
+                    ),
+                    child: Icon(
+                      Icons.error_outline_rounded,
+                      color: errorColor,
+                      size: _isClassicUi ? 22 : 20,
+                    ),
+                  ),
+                  const SizedBox(width: 14),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          item.name,
+                          style: fontStyle(
+                            color: titleColor,
+                            fontSize: _isClassicUi ? 15.5 : 15,
+                            fontWeight: _isClassicUi
+                                ? FontWeight.w700
+                                : FontWeight.w600,
+                            letterSpacing: _isClassicUi ? null : -0.2,
+                          ),
+                        ),
+                        const SizedBox(height: 3),
+                        Text(
+                          summaryDetail,
+                          style: fontStyle(
+                            color: subColor,
+                            fontSize: 12,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 5,
+                    ),
+                    decoration: BoxDecoration(
+                      color: errorColor.withValues(alpha: 0.14),
+                      borderRadius: M3Shapes.fullRadius,
+                    ),
+                    child: Text(
+                      'Error data',
+                      style: fontStyle(
+                        color: errorColor,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 9,
+                ),
+                decoration: BoxDecoration(
+                  color: errorColor.withValues(alpha: 0.08),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Row(
+                  children: [
+                    Icon(
+                      Icons.warning_amber_rounded,
+                      size: 16,
+                      color: errorColor,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'Site returned ${item.duplicateCount} subjects with this name. Grouped to keep view clean.',
+                        style: fontStyle(
+                          color: errorColor,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    Icon(
+                      Icons.chevron_right_rounded,
+                      size: 18,
+                      color: errorColor,
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _showDuplicateErrorEntriesSheet(
+    GroupedAttendanceSubject item,
+  ) async {
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (sheetCtx) {
+        final cs = Theme.of(sheetCtx).colorScheme;
+        final isDark = appThemeNotifier.value.isDark;
+        final errorColor = _isClassicUi ? U.red : cs.error;
+        final sheetBg = _isClassicUi
+            ? (isDark ? U.surfaceContainerHigh : U.surface)
+            : cs.surfaceContainer;
+        final textPrimary = _isClassicUi ? U.text : cs.onSurface;
+        final textSub = _isClassicUi ? U.sub : cs.onSurfaceVariant;
+
+        return Container(
+          height: MediaQuery.of(sheetCtx).size.height * 0.72,
+          decoration: BoxDecoration(
+            color: sheetBg,
+            borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
+            border: Border.all(
+              color: cs.outlineVariant.withValues(alpha: 0.25),
+              width: 0.8,
+            ),
+          ),
+          padding: const EdgeInsets.fromLTRB(20, 14, 20, 20),
+          child: SafeArea(
+            top: false,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Center(
+                  child: Container(
+                    width: 36,
+                    height: 4,
+                    decoration: BoxDecoration(
+                      color: textSub.withValues(alpha: 0.35),
+                      borderRadius: BorderRadius.circular(2),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 16),
+                Row(
+                  children: [
+                    Container(
+                      width: 40,
+                      height: 40,
+                      decoration: BoxDecoration(
+                        color: errorColor.withValues(alpha: 0.14),
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: Icon(
+                        Icons.error_outline_rounded,
+                        color: errorColor,
+                        size: 20,
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            item.name,
+                            style: GoogleFonts.inter(
+                              color: textPrimary,
+                              fontSize: 16.5,
+                              fontWeight: FontWeight.w700,
+                            ),
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            'Error data • ${item.duplicateCount} duplicate entries',
+                            style: GoogleFonts.inter(
+                              color: errorColor,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 14),
+                Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: errorColor.withValues(alpha: 0.08),
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(
+                      color: errorColor.withValues(alpha: 0.25),
+                      width: 0.8,
+                    ),
+                  ),
+                  child: Text(
+                    'The college portal returned ${item.duplicateCount} subjects with the exact same name. They have been grouped together and marked as error data.',
+                    style: GoogleFonts.inter(
+                      color: textPrimary,
+                      fontSize: 12.5,
+                      height: 1.4,
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 14),
+                Text(
+                  'RAW PORTAL ENTRIES (${item.duplicateCount})',
+                  style: GoogleFonts.inter(
+                    color: textSub,
+                    fontSize: 11,
+                    fontWeight: FontWeight.w700,
+                    letterSpacing: 0.7,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Expanded(
+                  child: ListView.separated(
+                    itemCount: item.entries.length,
+                    separatorBuilder: (_, _) => Divider(
+                      height: 1,
+                      thickness: 0.4,
+                      color: cs.outlineVariant.withValues(alpha: 0.25),
+                    ),
+                    itemBuilder: (_, index) {
+                      final entry = item.entries[index];
+                      final held =
+                          (entry['totalClasses'] as num?)?.toInt() ??
+                          (entry['held'] as num?)?.toInt() ??
+                          0;
+                      final attended =
+                          (entry['attendedClasses'] as num?)?.toInt() ??
+                          (entry['attended'] as num?)?.toInt() ??
+                          0;
+                      final pct =
+                          (entry['percentage'] as num?)?.toDouble() ??
+                          (held > 0 ? (attended / held) * 100.0 : 0.0);
+                      return Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 10),
+                        child: Row(
+                          children: [
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 8,
+                                vertical: 3,
+                              ),
+                              decoration: BoxDecoration(
+                                color: errorColor.withValues(alpha: 0.1),
+                                borderRadius: BorderRadius.circular(8),
+                              ),
+                              child: Text(
+                                '#${index + 1}',
+                                style: GoogleFonts.inter(
+                                  color: errorColor,
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Text(
+                                '$attended / $held classes',
+                                style: GoogleFonts.inter(
+                                  color: textPrimary,
+                                  fontSize: 13.5,
+                                  fontWeight: FontWeight.w500,
+                                ),
+                              ),
+                            ),
+                            Text(
+                              '${pct.toStringAsFixed(1)}%',
+                              style: GoogleFonts.inter(
+                                color: textSub,
+                                fontSize: 13.5,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ],
+                        ),
+                      );
+                    },
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
   Widget _buildSubjectCard(
-    Map<String, dynamic> subject, {
+    GroupedAttendanceSubject item, {
     TodaySubjectChange? todayChange,
   }) {
-    final name = (subject['subject'] ?? 'Subject').toString();
-    final totalClasses = (subject['totalClasses'] as num?)?.toInt() ?? 0;
-    final attendedClasses = (subject['attendedClasses'] as num?)?.toInt() ?? 0;
-    final percentage = (subject['percentage'] as num?)?.toDouble() ?? 0;
+    if (item.isErrorData) {
+      return _buildDuplicateErrorSubjectCard(item);
+    }
+    final name = item.name;
+    final totalClasses = item.totalClasses;
+    final attendedClasses = item.attendedClasses;
+    final percentage = item.percentage;
     final color = _percentageColor(percentage);
     final classesNeeded = _classesNeededToRecover(
       attendedClasses,
@@ -5826,6 +6313,7 @@ class _AttendanceScreenState extends State<AttendanceScreen>
         : 'Attend $classesNeeded more class${classesNeeded == 1 ? '' : 'es'} to reach $_targetPercentage%';
 
     final cs = Theme.of(context).colorScheme;
+    final isDark = AttendanceColors.isDark(cs);
     final subjectKey = name.trim().toLowerCase();
     final livePrevSub = _livePrevSubjectPcts[subjectKey];
     final double? prevSubPct;
@@ -5844,12 +6332,20 @@ class _AttendanceScreenState extends State<AttendanceScreen>
     if (_isClassicUi) {
       return Container(
         decoration: BoxDecoration(
-          color: U.surfaceContainer,
+          color: AttendanceColors.cardSurface(
+            cs,
+            darkSurface: U.surfaceContainer,
+          ),
           borderRadius: M3Shapes.cardRadius,
           border: Border.all(
-            color: U.outlineVariant.withValues(alpha: 0.35),
+            color: AttendanceColors.cardBorderColor(
+              cs,
+              isClassic: true,
+              customBorder: U.outlineVariant,
+            ),
             width: 0.8,
           ),
+          boxShadow: AttendanceColors.cardShadow(cs),
         ),
         child: Padding(
           padding: const EdgeInsets.all(18),
@@ -5862,7 +6358,12 @@ class _AttendanceScreenState extends State<AttendanceScreen>
                     width: 44,
                     height: 44,
                     decoration: BoxDecoration(
-                      color: color.withValues(alpha: 0.14),
+                      color: AttendanceColors.badgeFill(
+                        cs,
+                        color,
+                        darkAlpha: 0.14,
+                        lightAlpha: 0.11,
+                      ),
                       borderRadius: BorderRadius.circular(14),
                     ),
                     child: Center(
@@ -5908,7 +6409,12 @@ class _AttendanceScreenState extends State<AttendanceScreen>
                           vertical: 5,
                         ),
                         decoration: BoxDecoration(
-                          color: color.withValues(alpha: 0.12),
+                          color: AttendanceColors.badgeFill(
+                            cs,
+                            color,
+                            darkAlpha: 0.12,
+                            lightAlpha: 0.11,
+                          ),
                           borderRadius: M3Shapes.fullRadius,
                         ),
                         child: AnimatedAttendancePercentage(
@@ -5938,9 +6444,14 @@ class _AttendanceScreenState extends State<AttendanceScreen>
               ),
               const SizedBox(height: 16),
               Container(
-                padding: const EdgeInsets.all(2),
+                padding: EdgeInsets.all(isDark ? 2 : 0),
                 decoration: BoxDecoration(
-                  color: U.surfaceContainerLowest,
+                  color: AttendanceColors.progressTrack(
+                    cs,
+                    color,
+                    isClassic: true,
+                    darkTrack: U.surfaceContainerLowest,
+                  ),
                   borderRadius: M3Shapes.fullRadius,
                 ),
                 child: ClipRRect(
@@ -5991,8 +6502,15 @@ class _AttendanceScreenState extends State<AttendanceScreen>
 
     return Container(
       decoration: BoxDecoration(
-        color: cs.surfaceContainer,
+        color: AttendanceColors.cardSurface(cs),
         borderRadius: BorderRadius.circular(20),
+        border: isDark
+            ? null
+            : Border.all(
+                color: AttendanceColors.cardBorderColor(cs, isClassic: false),
+                width: 0.8,
+              ),
+        boxShadow: AttendanceColors.cardShadow(cs),
       ),
       child: Padding(
         padding: const EdgeInsets.all(18),
@@ -6005,7 +6523,12 @@ class _AttendanceScreenState extends State<AttendanceScreen>
                   width: 40,
                   height: 40,
                   decoration: BoxDecoration(
-                    color: color.withValues(alpha: 0.14),
+                    color: AttendanceColors.badgeFill(
+                      cs,
+                      color,
+                      darkAlpha: 0.14,
+                      lightAlpha: 0.11,
+                    ),
                     borderRadius: BorderRadius.circular(12),
                   ),
                   child: Center(
@@ -6081,7 +6604,11 @@ class _AttendanceScreenState extends State<AttendanceScreen>
                 curve: Curves.easeOutCubic,
                 builder: (_, barVal, _) => LinearProgressIndicator(
                   minHeight: 5,
-                  backgroundColor: cs.surfaceContainerHighest,
+                  backgroundColor: AttendanceColors.progressTrack(
+                    cs,
+                    color,
+                    isClassic: false,
+                  ),
                   valueColor: AlwaysStoppedAnimation<Color>(color),
                   value: barVal,
                 ),
@@ -6295,13 +6822,13 @@ class _TodayDeltaIndicator extends StatelessWidget {
     final Color arrowColor;
     final IconData arrowIcon;
     if (isUp) {
-      arrowColor = U.green.withValues(alpha: 0.9);
+      arrowColor = AttendanceColors.safe(cs).withValues(alpha: 0.9);
       arrowIcon = Icons.north_east_rounded;
     } else if (isDown) {
-      arrowColor = U.red.withValues(alpha: 0.9);
+      arrowColor = AttendanceColors.critical(cs).withValues(alpha: 0.9);
       arrowIcon = Icons.south_east_rounded;
     } else {
-      arrowColor = const Color(0xFFF59E0B).withValues(alpha: 0.9);
+      arrowColor = AttendanceColors.warning(cs).withValues(alpha: 0.9);
       arrowIcon = Icons.swap_vert_rounded;
     }
 
@@ -6400,6 +6927,7 @@ class _GradientHero extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
+    final isDark = AttendanceColors.isDark(cs);
     final accentColor = accent ?? (isClassicUi ? U.primary : cs.primary);
     final showToday = todaySummary != null && todaySummary!.hasChange;
 
@@ -6410,24 +6938,32 @@ class _GradientHero extends StatelessWidget {
         decoration: BoxDecoration(
           borderRadius: BorderRadius.circular(24),
           gradient: LinearGradient(
-            colors: [U.card, accentColor.withValues(alpha: 0.18)],
+            colors: AttendanceColors.heroGradientColors(
+              cs,
+              accentColor,
+              darkStart: U.card,
+            ),
             begin: Alignment.topLeft,
             end: Alignment.bottomRight,
           ),
           border: Border.all(
-            color: U.border.withValues(alpha: 0.8),
+            color: AttendanceColors.heroBorderColor(
+              cs,
+              accentColor,
+              darkBorder: U.border,
+            ),
             width: 1.0,
           ),
-          boxShadow: [
-            BoxShadow(
-              color: Colors.black.withValues(
-                alpha: appThemeNotifier.value.isDark ? 0.2 : 0.03,
-              ),
-              blurRadius: 16,
-              offset: const Offset(0, 8),
-              spreadRadius: -2,
-            ),
-          ],
+          boxShadow: isDark
+              ? [
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: 0.2),
+                    blurRadius: 16,
+                    offset: const Offset(0, 8),
+                    spreadRadius: -2,
+                  ),
+                ]
+              : AttendanceColors.cardShadow(cs),
         ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -6438,7 +6974,12 @@ class _GradientHero extends StatelessWidget {
                   width: 50,
                   height: 50,
                   decoration: BoxDecoration(
-                    color: accentColor.withValues(alpha: 0.16),
+                    color: AttendanceColors.badgeFill(
+                      cs,
+                      accentColor,
+                      darkAlpha: 0.16,
+                      lightAlpha: 0.12,
+                    ),
                     borderRadius: BorderRadius.circular(18),
                   ),
                   child: Icon(icon, color: accentColor, size: 24),
@@ -6529,8 +7070,15 @@ class _GradientHero extends StatelessWidget {
       width: double.infinity,
       padding: const EdgeInsets.all(22),
       decoration: BoxDecoration(
-        color: cs.surfaceContainer,
+        color: AttendanceColors.cardSurface(cs),
         borderRadius: BorderRadius.circular(20),
+        border: isDark
+            ? null
+            : Border.all(
+                color: AttendanceColors.cardBorderColor(cs, isClassic: false),
+                width: 0.8,
+              ),
+        boxShadow: AttendanceColors.cardShadow(cs),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -6638,13 +7186,17 @@ class _TodayStatusCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: U.surface,
+        color: AttendanceColors.cardSurface(cs, darkSurface: U.surface),
         borderRadius: BorderRadius.circular(22),
-        border: Border.all(color: U.border),
+        border: Border.all(
+          color: AttendanceColors.cardBorderColor(cs, customBorder: U.border),
+        ),
+        boxShadow: AttendanceColors.cardShadow(cs),
       ),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -6653,7 +7205,7 @@ class _TodayStatusCard extends StatelessWidget {
             width: 40,
             height: 40,
             decoration: BoxDecoration(
-              color: tint.withValues(alpha: 0.14),
+              color: AttendanceColors.badgeFill(cs, tint),
               borderRadius: BorderRadius.circular(14),
             ),
             child: Icon(icon, color: tint, size: 20),
@@ -6819,13 +7371,17 @@ class _TodaySubjectRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
-        color: U.surface,
+        color: AttendanceColors.cardSurface(cs, darkSurface: U.surface),
         borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: U.border),
+        border: Border.all(
+          color: AttendanceColors.cardBorderColor(cs, customBorder: U.border),
+        ),
+        boxShadow: AttendanceColors.cardShadow(cs),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
@@ -6834,7 +7390,7 @@ class _TodaySubjectRow extends StatelessWidget {
             width: 38,
             height: 38,
             decoration: BoxDecoration(
-              color: color.withValues(alpha: 0.14),
+              color: AttendanceColors.badgeFill(cs, color),
               borderRadius: BorderRadius.circular(12),
             ),
             child: Center(
@@ -6989,17 +7545,13 @@ class _AttendanceDateSheetState extends State<_AttendanceDateSheet> {
   }
 
   Color _percentageColor(double value) {
-    if (_isColoredMode) {
-      if (value < 65) {
-        return const Color(0xFFEF4444); // Red (<65%)
-      }
-      if (value <= 75) {
-        return const Color(0xFFF59E0B); // Yellow (65-75%)
-      }
-      return const Color(0xFF10B981); // Green (>75%)
-    }
-    // Coloured Mode OFF: Return default theme primary accent
-    return U.primary;
+    final cs = Theme.of(context).colorScheme;
+    return AttendanceColors.statusForPercentage(
+      cs,
+      value,
+      coloredMode: _isColoredMode,
+      fallback: U.primary,
+    );
   }
 
   IconData _subjectIcon(String subject) =>
@@ -7181,11 +7733,13 @@ class _AttendanceDateSheetState extends State<_AttendanceDateSheet> {
                       final subjects =
                           (dateData['subjects'] as List<dynamic>? ?? const [])
                               .cast<Map<String, dynamic>>();
-                      final activeSubjects = subjects.where((subject) {
-                        final held =
-                            (subject['totalClasses'] as num?)?.toInt() ?? 0;
-                        return held > 0;
-                      }).toList();
+                      final activeSubjects = groupAttendanceSubjects(
+                        subjects.where((subject) {
+                          final held =
+                              (subject['totalClasses'] as num?)?.toInt() ?? 0;
+                          return held > 0;
+                        }).toList(),
+                      );
                       final overallColor = _percentageColor(overall);
 
                       return Column(
@@ -7218,31 +7772,24 @@ class _AttendanceDateSheetState extends State<_AttendanceDateSheet> {
                               (subject) => Padding(
                                 padding: const EdgeInsets.only(bottom: 10),
                                 child: _TodaySubjectRow(
-                                  name: subject['subject'].toString(),
-                                  totalClasses:
-                                      (subject['totalClasses'] as num?)
-                                          ?.toInt() ??
-                                      0,
-                                  attendedClasses:
-                                      (subject['attendedClasses'] as num?)
-                                          ?.toInt() ??
-                                      0,
-                                  percentage:
-                                      (subject['percentage'] as num?)
-                                          ?.toDouble() ??
-                                      0,
-                                  icon: _subjectIcon(
-                                    subject['subject'].toString(),
-                                  ),
-                                  googleIconId: _cachedTimetable
-                                      ?.googleIconIdForAttendanceSubject(
-                                    subject['subject'].toString(),
-                                  ),
-                                  color: _percentageColor(
-                                    (subject['percentage'] as num?)
-                                            ?.toDouble() ??
-                                        0,
-                                  ),
+                                  name: subject.isErrorData
+                                      ? '${subject.name} (Error ×${subject.duplicateCount})'
+                                      : subject.name,
+                                  totalClasses: subject.totalClasses,
+                                  attendedClasses: subject.attendedClasses,
+                                  percentage: subject.percentage,
+                                  icon: subject.isErrorData
+                                      ? Icons.error_outline_rounded
+                                      : _subjectIcon(subject.name),
+                                  googleIconId: subject.isErrorData
+                                      ? null
+                                      : _cachedTimetable
+                                          ?.googleIconIdForAttendanceSubject(
+                                            subject.name,
+                                          ),
+                                  color: subject.isErrorData
+                                      ? U.red
+                                      : _percentageColor(subject.percentage),
                                 ),
                               ),
                             ),

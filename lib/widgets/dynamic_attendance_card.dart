@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:sensors_plus/sensors_plus.dart';
 import '../main.dart';
+import '../theme/attendance_colors.dart';
 import '../theme/m3_expressive_theme.dart';
 import 'app_motion.dart';
 import '../utils/responsive_scale.dart';
@@ -473,6 +474,7 @@ class _DynamicMotionAttendanceCardState extends State<DynamicMotionAttendanceCar
 
   @override
   Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
     final rs = ResponsiveScale.of(context);
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final isAvailable = widget.isConnected &&
@@ -496,12 +498,19 @@ class _DynamicMotionAttendanceCardState extends State<DynamicMotionAttendanceCar
       borderRadius: M3Shapes.heroRadius,
       child: Container(
         decoration: BoxDecoration(
-          color: U.surfaceContainerHigh,
+          color: AttendanceColors.cardSurface(
+            cs,
+            darkSurface: U.surfaceContainerHigh,
+          ),
           borderRadius: M3Shapes.heroRadius,
           border: Border.all(
-            color: U.outlineVariant.withValues(alpha: isDark ? 0.35 : 0.45),
+            color: AttendanceColors.cardBorderColor(
+              cs,
+              customBorder: U.outlineVariant,
+            ),
             width: 0.8,
           ),
+          boxShadow: AttendanceColors.cardShadow(cs),
         ),
         clipBehavior: Clip.antiAlias,
         child: AnimatedBuilder(

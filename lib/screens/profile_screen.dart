@@ -300,6 +300,24 @@ class _ProfileScreenState extends State<ProfileScreen> {
     }
   }
 
+  void _openPublicProfile({
+    required String uid,
+    required String displayName,
+    required String email,
+    required String? photoUrl,
+  }) {
+    Navigator.of(context).push(
+      buildForwardRoute(
+        UserProfileScreen(
+          uid: uid,
+          displayName: displayName,
+          email: email,
+          photoUrl: photoUrl,
+        ),
+      ),
+    );
+  }
+
   Future<void> _openSocialLinksSheet({
     required String instagramId,
     required String githubId,
@@ -553,18 +571,12 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     children: [
                       if (user != null)
                         IconButton(
-                          onPressed: () {
-                            Navigator.of(context).push(
-                              buildForwardRoute(
-                                UserProfileScreen(
-                                  uid: user.uid,
-                                  displayName: displayName,
-                                  email: email,
-                                  photoUrl: displayPhotoUrl,
-                                ),
-                              ),
-                            );
-                          },
+                          onPressed: () => _openPublicProfile(
+                            uid: user.uid,
+                            displayName: displayName,
+                            email: email,
+                            photoUrl: displayPhotoUrl,
+                          ),
                           icon: const Icon(Icons.arrow_outward_rounded),
                           color: cs.onSurfaceVariant,
                           iconSize: 21,
@@ -624,26 +636,41 @@ class _ProfileScreenState extends State<ProfileScreen> {
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Row(
-                              children: [
-                                Flexible(
-                                  child: Text(
-                                    displayName,
-                                    style: GoogleFonts.inter(
-                                      color: cs.onSurface,
-                                      fontSize: 18,
-                                      fontWeight: FontWeight.w700,
-                                      letterSpacing: -0.4,
+                            Material(
+                              type: MaterialType.transparency,
+                              child: InkWell(
+                                onTap: user == null
+                                    ? null
+                                    : () => _openPublicProfile(
+                                          uid: user.uid,
+                                          displayName: displayName,
+                                          email: email,
+                                          photoUrl: displayPhotoUrl,
+                                        ),
+                                borderRadius: BorderRadius.circular(8),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Flexible(
+                                      child: Text(
+                                        displayName,
+                                        style: GoogleFonts.inter(
+                                          color: cs.onSurface,
+                                          fontSize: 18,
+                                          fontWeight: FontWeight.w700,
+                                          letterSpacing: -0.4,
+                                        ),
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
                                     ),
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                  ),
+                                    if (effectiveRole != AppUserRole.user) ...[
+                                      const SizedBox(width: 6),
+                                      RoleBadge(role: effectiveRole, size: 15),
+                                    ],
+                                  ],
                                 ),
-                                if (effectiveRole != AppUserRole.user) ...[
-                                  const SizedBox(width: 6),
-                                  RoleBadge(role: effectiveRole, size: 15),
-                                ],
-                              ],
+                              ),
                             ),
                             if (email.isNotEmpty) ...[
                               const SizedBox(height: 2),
@@ -1042,18 +1069,12 @@ class _ProfileScreenState extends State<ProfileScreen> {
                       description:
                           'Tap the top-right arrow to preview your profile.',
                       actionLabel: 'Preview',
-                      onAction: () {
-                        Navigator.of(context).push(
-                          buildForwardRoute(
-                            UserProfileScreen(
-                              uid: user.uid,
-                              displayName: displayName,
-                              email: email,
-                              photoUrl: displayPhotoUrl,
-                            ),
-                          ),
-                        );
-                      },
+                      onAction: () => _openPublicProfile(
+                        uid: user.uid,
+                        displayName: displayName,
+                        email: email,
+                        photoUrl: displayPhotoUrl,
+                      ),
                     ),
                 ],
               ),

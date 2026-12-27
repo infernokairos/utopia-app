@@ -6,6 +6,8 @@ import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
 
 import '../main.dart';
+import '../theme/attendance_colors.dart';
+import '../utils/attendance_subject_utils.dart';
 
 /// Display mode for the 3D attendance skyline visualization.
 enum Attendance3DMode {
@@ -26,6 +28,8 @@ class Attendance3DSubject {
     required this.attended,
     required this.held,
     required this.percentage,
+    this.isErrorData = false,
+    this.duplicateCount = 1,
   });
 
   final String name;
@@ -33,6 +37,8 @@ class Attendance3DSubject {
   final int attended;
   final int held;
   final double percentage;
+  final bool isErrorData;
+  final int duplicateCount;
 
   int get missed => math.max(0, held - attended);
 
@@ -102,17 +108,17 @@ class Attendance3DSubject {
   static List<Attendance3DSubject> fromRawList(
     List<Map<String, dynamic>> rawSubjects,
   ) {
+    final grouped = groupAttendanceSubjects(rawSubjects);
     final items = <Attendance3DSubject>[];
     final seenLabels = <String, int>{};
 
-    for (final s in rawSubjects) {
-      final name = (s['subject'] ?? 'Subject').toString().trim();
-      final held = (s['totalClasses'] as num?)?.toInt() ?? 0;
-      final attended = (s['attendedClasses'] as num?)?.toInt() ?? 0;
-      final pct = (s['percentage'] as num?)?.toDouble() ??
-          (held > 0 ? (attended / held) * 100.0 : 0.0);
+    for (final s in grouped) {
+      final name = s.name;
+      final held = s.totalClasses;
+      final attended = s.attendedClasses;
+      final pct = s.percentage;
 
-      var short = formatShortLabel(name);
+      var short = s.isErrorData ? 'ERR' : formatShortLabel(name);
       final count = (seenLabels[short] ?? 0) + 1;
       seenLabels[short] = count;
       if (count > 1 && short.length >= 2) {
@@ -128,6 +134,8 @@ class Attendance3DSubject {
           attended: attended,
           held: held,
           percentage: pct.clamp(0.0, 100.0),
+          isErrorData: s.isErrorData,
+          duplicateCount: s.duplicateCount,
         ),
       );
     }
@@ -169,9 +177,9 @@ class _Attendance3DChartCardState extends State<Attendance3DChartCard>
   static const double _isoPitch = 0.43; // ~ 24.6 deg
   static const double _elevatedPitch = 0.78; // ~ 44.7 deg top-angled view
 
-  static const Color _emerald = Color(0xFF10B981);
-  static const Color _amber = Color(0xFFF59E0B);
-  static const Color _coralRed = Color(0xFFEF4444);
+  static Color _emerald(ColorScheme cs) => AttendanceColors.safe(cs);
+  static Color _amber(ColorScheme cs) => AttendanceColors.warning(cs);
+  static Color _coralRed(ColorScheme cs) => AttendanceColors.critical(cs);
 
   late final AnimationController _entryController;
   late final AnimationController _modeController;
@@ -290,17 +298,17 @@ class _Attendance3DChartCardState extends State<Attendance3DChartCard>
     }
   }
 
-  Color _subjectColor(double pct, Color primary) {
+  Color _subjectColor(ColorScheme cs, double pct, Color primary) {
     if (!widget.isColoredMode) {
       return pct >= widget.targetPercentage
           ? primary
           : primary.withValues(alpha: 0.72);
     }
-    if (pct < 65.0) return _coralRed;
+    if (pct < 65.0) return _coralRed(cs);
     if (pct < widget.targetPercentage.toDouble()) {
-      return _amber;
+      return _amber(cs);
     }
-    return _emerald;
+    return _emerald(cs);
   }
 
   TextStyle _font({
@@ -379,24 +387,39 @@ class _Attendance3DChartCardState extends State<Attendance3DChartCard>
     final divColor = (widget.isClassicUi ? U.outlineVariant : cs.outlineVariant)
         .withValues(alpha: 0.25);
 
+    final validItems = _items.where((s) => !s.isErrorData).toList();
+    final errorCount = _items.length - validItems.length;
     final safeCount =
-        _items.where((s) => s.percentage >= widget.targetPercentage).length;
-    final belowCount = _items.length - safeCount;
-    final statusSubtitle = belowCount == 0
-        ? 'All ${_items.length} above ${widget.targetPercentage}%'
-        : '$safeCount safe • $belowCount below ${widget.targetPercentage}%';
+        validItems.where((s) => s.percentage >= widget.targetPercentage).length;
+    final belowCount = validItems.length - safeCount;
+    final String statusSubtitle;
+    if (errorCount > 0) {
+      statusSubtitle = belowCount == 0
+          ? '${validItems.length} valid • $errorCount error data'
+          : '$safeCount safe • $belowCount below ${widget.targetPercentage}% • $errorCount error';
+    } else {
+      statusSubtitle = belowCount == 0
+          ? 'All ${_items.length} above ${widget.targetPercentage}%'
+          : '$safeCount safe • $belowCount below ${widget.targetPercentage}%';
+    }
 
     final cardDecoration = BoxDecoration(
-      color: widget.isClassicUi
-          ? (isDark ? U.surfaceContainerHigh : U.surfaceContainer)
-          : cs.surfaceContainer,
+      color: AttendanceColors.cardSurface(
+        cs,
+        darkSurface: widget.isClassicUi ? U.surfaceContainerHigh : cs.surfaceContainer,
+      ),
       borderRadius: BorderRadius.circular(22),
-      border: widget.isClassicUi
+      border: widget.isClassicUi || !isDark
           ? Border.all(
-              color: U.outlineVariant.withValues(alpha: isDark ? 0.14 : 0.24),
-              width: 0.6,
+              color: AttendanceColors.cardBorderColor(
+                cs,
+                isClassic: widget.isClassicUi,
+                customBorder: U.outlineVariant,
+              ),
+              width: widget.isClassicUi ? 0.7 : 0.8,
             )
           : null,
+      boxShadow: AttendanceColors.cardShadow(cs),
     );
 
     final stageBg = (isDark ? Colors.black : Colors.white)
@@ -429,7 +452,7 @@ class _Attendance3DChartCardState extends State<Attendance3DChartCard>
                     Text(
                       statusSubtitle,
                       style: _font(
-                        color: belowCount > 0 ? textSub : _emerald,
+                        color: belowCount > 0 ? textSub : _emerald(cs),
                         fontSize: 12,
                         fontWeight: FontWeight.w500,
                       ),
@@ -537,8 +560,10 @@ class _Attendance3DChartCardState extends State<Attendance3DChartCard>
                                 textSub: textSub,
                                 isColoredMode: widget.isColoredMode,
                                 isClassicUi: widget.isClassicUi,
+                                safeColor: _emerald(cs),
+                                criticalColor: _coralRed(cs),
                                 subjectColorBuilder: (pct) =>
-                                    _subjectColor(pct, accent),
+                                    _subjectColor(cs, pct, accent),
                               ),
                             );
                           },
@@ -586,7 +611,7 @@ class _Attendance3DChartCardState extends State<Attendance3DChartCard>
                               children: [
                                 _LegendDot(
                                   color: widget.isColoredMode
-                                      ? _emerald
+                                      ? _emerald(cs)
                                       : accent,
                                   label: 'Attended',
                                   textSub: textSub,
@@ -594,7 +619,7 @@ class _Attendance3DChartCardState extends State<Attendance3DChartCard>
                                 ),
                                 const SizedBox(width: 8),
                                 _LegendDot(
-                                  color: _coralRed,
+                                  color: _coralRed(cs),
                                   label: 'Missed',
                                   textSub: textSub,
                                   font: _font,
@@ -670,11 +695,17 @@ class _Attendance3DChartCardState extends State<Attendance3DChartCard>
     required Color textPrimary,
     required Color textSub,
   }) {
-    final col = _subjectColor(item.percentage, accent);
+    final cs = Theme.of(context).colorScheme;
+    final col = item.isErrorData
+        ? _coralRed(cs)
+        : _subjectColor(cs, item.percentage, accent);
     final isSafe = item.percentage >= widget.targetPercentage;
     final String advice;
     final Color adviceColor;
-    if (item.held <= 0) {
+    if (item.isErrorData) {
+      advice = 'Error data';
+      adviceColor = _coralRed(cs);
+    } else if (item.held <= 0) {
       advice = 'No classes held';
       adviceColor = textSub;
     } else if (isSafe) {
@@ -682,7 +713,7 @@ class _Attendance3DChartCardState extends State<Attendance3DChartCard>
       advice = skips == 0
           ? 'At ${widget.targetPercentage}% line'
           : 'Can skip $skips';
-      adviceColor = skips == 0 ? col : _emerald;
+      adviceColor = skips == 0 ? col : _emerald(cs);
     } else {
       final need = _classesNeeded(item.attended, item.held);
       advice = need <= 0
@@ -719,9 +750,11 @@ class _Attendance3DChartCardState extends State<Attendance3DChartCard>
               ),
               const SizedBox(height: 1),
               Text(
-                '${item.attended}/${item.held} attended • ${item.missed} missed',
+                item.isErrorData
+                    ? '${item.duplicateCount} duplicate entries grouped'
+                    : '${item.attended}/${item.held} attended • ${item.missed} missed',
                 style: _font(
-                  color: textSub,
+                  color: item.isErrorData ? _coralRed(cs) : textSub,
                   fontSize: 11.5,
                   fontWeight: FontWeight.w500,
                 ),
@@ -734,7 +767,9 @@ class _Attendance3DChartCardState extends State<Attendance3DChartCard>
           crossAxisAlignment: CrossAxisAlignment.end,
           children: [
             Text(
-              '${item.percentage.toStringAsFixed(1)}%',
+              item.isErrorData
+                  ? '×${item.duplicateCount}'
+                  : '${item.percentage.toStringAsFixed(1)}%',
               style: _font(
                 color: col,
                 fontSize: 14,
@@ -1302,6 +1337,8 @@ class _Attendance3DPainter extends CustomPainter {
     required this.textSub,
     required this.isColoredMode,
     required this.isClassicUi,
+    required this.safeColor,
+    required this.criticalColor,
     required this.subjectColorBuilder,
   });
 
@@ -1318,6 +1355,8 @@ class _Attendance3DPainter extends CustomPainter {
   final Color textSub;
   final bool isColoredMode;
   final bool isClassicUi;
+  final Color safeColor;
+  final Color criticalColor;
   final Color Function(double pct) subjectColorBuilder;
 
   static final _Vec3 _lightDir =
@@ -1399,7 +1438,7 @@ class _Attendance3DPainter extends CustomPainter {
         final totalH =
             ui.lerpDouble(node.pctHeight, node.heldHeight, modeT) ??
                 node.pctHeight;
-        final attColor = isColoredMode ? const Color(0xFF10B981) : accent;
+        final attColor = isColoredMode ? safeColor : accent;
         final pctColor = subjectColorBuilder(node.item.percentage);
         final blendedBase = Color.lerp(pctColor, attColor, modeT) ?? pctColor;
 
@@ -1428,7 +1467,7 @@ class _Attendance3DPainter extends CustomPainter {
             r: node.radius,
             y0: splitH,
             y1: totalH,
-            baseColor: const Color(0xFFEF4444),
+            baseColor: criticalColor,
             isSelected: selectedIndex == node.index,
             drawTopFace: true,
           );

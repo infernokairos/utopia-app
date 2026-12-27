@@ -6,6 +6,7 @@ import 'package:google_fonts/google_fonts.dart';
 
 import '../main.dart';
 import '../services/do_you_know_service.dart';
+import '../theme/attendance_colors.dart';
 import '../theme/m3_expressive_theme.dart';
 import 'app_motion.dart';
 
@@ -182,10 +183,15 @@ class _DoYouKnowBoxState extends State<DoYouKnowBox>
     final hasMultiple = widget.tips.length > 1;
     final hasAction = tip.actionLabel != null && tip.onAction != null;
 
-    final cardColor = classic ? U.card : cs.surfaceContainer;
-    final borderColor = classic
-        ? U.border.withValues(alpha: 0.7)
-        : cs.outlineVariant.withValues(alpha: 0.25);
+    final cardColor = AttendanceColors.cardSurface(
+      cs,
+      darkSurface: classic ? U.card : cs.surfaceContainer,
+    );
+    final borderColor = AttendanceColors.cardBorderColor(
+      cs,
+      isClassic: classic,
+      customBorder: classic ? U.border : cs.outlineVariant,
+    );
     final accent = classic ? U.primary : cs.primary;
     final titleColor = classic ? U.text : cs.onSurface;
     final bodyColor = classic ? U.sub : cs.onSurfaceVariant;

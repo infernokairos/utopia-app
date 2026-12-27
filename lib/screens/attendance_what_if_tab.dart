@@ -5,6 +5,8 @@ import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
 
 import '../main.dart';
+import '../theme/attendance_colors.dart';
+import '../utils/attendance_subject_utils.dart';
 
 /// Interceptor-styled Material 3 What-If attendance simulator.
 /// Designed for minimal copy, fast real-time interaction, and direct custom numbers.
@@ -38,9 +40,9 @@ class _AttendanceWhatIfTabState extends State<AttendanceWhatIfTab> {
   static const int _fallbackHeld = 40;
   static const int _fallbackAttended = 32;
 
-  static const Color _emerald = Color(0xFF10B981);
-  static const Color _amber = Color(0xFFF59E0B);
-  static const Color _coralRed = Color(0xFFEF4444);
+  static Color _emerald(ColorScheme cs) => AttendanceColors.safe(cs);
+  static Color _amber(ColorScheme cs) => AttendanceColors.warning(cs);
+  static Color _coralRed(ColorScheme cs) => AttendanceColors.critical(cs);
 
   String _selectedScope = _overallScope;
   int _bunkCount = 0;
@@ -150,8 +152,8 @@ class _AttendanceWhatIfTabState extends State<AttendanceWhatIfTab> {
   List<Map<String, dynamic>> _getSubjectList() {
     final data = widget.attendanceData;
     if (data == null) return const [];
-    return (data['subjects'] as List<dynamic>? ?? const [])
-        .cast<Map<String, dynamic>>();
+    final raw = (data['subjects'] as List<dynamic>? ?? const []);
+    return groupAttendanceSubjects(raw).map((g) => g.toMap()).toList();
   }
 
   void _haptic() => HapticFeedback.selectionClick();
@@ -207,13 +209,13 @@ class _AttendanceWhatIfTabState extends State<AttendanceWhatIfTab> {
 
   bool get _isClassic => widget.isClassicUi;
 
-  Color _statusColor(double pct, double targetPct) {
+  Color _statusColor(ColorScheme cs, double pct, double targetPct) {
     if (widget.isColoredMode) {
-      if (pct < math.min(65.0, targetPct - 10)) return _coralRed;
-      if (pct < targetPct) return _amber;
-      return _emerald;
+      if (pct < math.min(65.0, targetPct - 10)) return _coralRed(cs);
+      if (pct < targetPct) return _amber(cs);
+      return _emerald(cs);
     }
-    return pct >= targetPct ? U.primary : _coralRed;
+    return pct >= targetPct ? (_isClassic ? U.primary : cs.primary) : _coralRed(cs);
   }
 
   int _calcClassesToRecover(int attended, int held, double targetPct) {
@@ -315,7 +317,7 @@ class _AttendanceWhatIfTabState extends State<AttendanceWhatIfTab> {
 
     final double deltaPct = projectedPct - currentPct;
     final bool isModified = _bunkCount > 0 || _attendCount > 0;
-    final Color projectedColor = _statusColor(projectedPct, targetPct);
+    final Color projectedColor = _statusColor(cs, projectedPct, targetPct);
     final bool isSafe = !invalidBaseline && projectedPct >= targetPct;
 
     final int baselineSafeBunks =
@@ -374,9 +376,20 @@ class _AttendanceWhatIfTabState extends State<AttendanceWhatIfTab> {
                 ? '+$extraSafeBunksEarned safe ($safeAfterAttendOnly total)'
                 : 'Builds safe cushion'));
 
-    final cardBg = _isClassic ? U.card : cs.surfaceContainer;
-    final cardBorder = _isClassic
-        ? Border.all(color: U.border.withValues(alpha: 0.6), width: 0.8)
+    final isDark = AttendanceColors.isDark(cs);
+    final cardBg = AttendanceColors.cardSurface(
+      cs,
+      darkSurface: _isClassic ? U.card : cs.surfaceContainer,
+    );
+    final cardBorder = (_isClassic || !isDark)
+        ? Border.all(
+            color: AttendanceColors.cardBorderColor(
+              cs,
+              isClassic: _isClassic,
+              customBorder: U.border,
+            ),
+            width: 0.8,
+          )
         : null;
     final textPrimary = _isClassic ? U.text : cs.onSurface;
     final textSub = _isClassic ? U.sub : cs.onSurfaceVariant;
@@ -460,9 +473,9 @@ class _AttendanceWhatIfTabState extends State<AttendanceWhatIfTab> {
                     label: 'Bunk',
                     hint: bunkHint,
                     hintColor: invalidBaseline
-                        ? _amber
-                        : (recoveryForBunkOnly > 0 ? _coralRed : _emerald),
-                    accentColor: _coralRed,
+                        ? _amber(cs)
+                        : (recoveryForBunkOnly > 0 ? _coralRed(cs) : _emerald(cs)),
+                    accentColor: _coralRed(cs),
                     count: _bunkCount,
                     controller: _bunkController,
                     focusNode: _bunkFocus,
@@ -486,7 +499,7 @@ class _AttendanceWhatIfTabState extends State<AttendanceWhatIfTab> {
                       if (baselineSafeBunks > 0)
                         _QuickChipSpec(
                           label: 'Safe ($baselineSafeBunks)',
-                          accentColor: _emerald,
+                          accentColor: _emerald(cs),
                           isSelected: _bunkCount == baselineSafeBunks,
                           onTap: () {
                             _haptic();
@@ -508,9 +521,9 @@ class _AttendanceWhatIfTabState extends State<AttendanceWhatIfTab> {
                     label: 'Attend',
                     hint: attendHint,
                     hintColor: invalidBaseline
-                        ? _amber
-                        : (recoveryAfterAttendOnly > 0 ? _amber : _emerald),
-                    accentColor: _emerald,
+                        ? _amber(cs)
+                        : (recoveryAfterAttendOnly > 0 ? _amber(cs) : _emerald(cs)),
+                    accentColor: _emerald(cs),
                     count: _attendCount,
                     controller: _attendController,
                     focusNode: _attendFocus,
@@ -586,7 +599,7 @@ class _AttendanceWhatIfTabState extends State<AttendanceWhatIfTab> {
     final bool isCustom = _selectedScope == _customScope;
     final Color scopeColor = isCustom
         ? accent
-        : _statusColor(currentPct, targetPct);
+        : _statusColor(cs, currentPct, targetPct);
     final int targetInt = targetPct.toInt();
     final bool isCustomTarget = _customTargetPct != null &&
         _customTargetPct != 75 &&
@@ -835,7 +848,7 @@ class _AttendanceWhatIfTabState extends State<AttendanceWhatIfTab> {
     }
 
     final isCustom = _selectedScope == _customScope;
-    final badgeColor = invalidBaseline ? _amber : projectedColor;
+    final badgeColor = invalidBaseline ? _amber(cs) : projectedColor;
 
     return Container(
       padding: const EdgeInsets.all(18),
@@ -843,6 +856,7 @@ class _AttendanceWhatIfTabState extends State<AttendanceWhatIfTab> {
         color: cardBg,
         borderRadius: BorderRadius.circular(20),
         border: cardBorder,
+        boxShadow: AttendanceColors.cardShadow(cs),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -866,7 +880,12 @@ class _AttendanceWhatIfTabState extends State<AttendanceWhatIfTab> {
                   vertical: 3.5,
                 ),
                 decoration: BoxDecoration(
-                  color: badgeColor.withValues(alpha: 0.12),
+                  color: AttendanceColors.badgeFill(
+                    cs,
+                    badgeColor,
+                    darkAlpha: 0.12,
+                    lightAlpha: 0.10,
+                  ),
                   borderRadius: BorderRadius.circular(999),
                 ),
                 child: Text(
@@ -905,7 +924,7 @@ class _AttendanceWhatIfTabState extends State<AttendanceWhatIfTab> {
                   style: _uiFont(
                     fontSize: 13.5,
                     fontWeight: FontWeight.w700,
-                    color: deltaPct >= 0 ? _emerald : _coralRed,
+                    color: deltaPct >= 0 ? _emerald(cs) : _coralRed(cs),
                   ),
                 ),
               ],
@@ -973,7 +992,7 @@ class _AttendanceWhatIfTabState extends State<AttendanceWhatIfTab> {
             style: _uiFont(
               fontSize: 12.5,
               fontWeight: FontWeight.w500,
-              color: invalidBaseline ? _amber : textSub,
+              color: invalidBaseline ? _amber(cs) : textSub,
             ),
           ),
 
@@ -1155,7 +1174,13 @@ class _AttendanceWhatIfTabState extends State<AttendanceWhatIfTab> {
                 height: 6,
                 child: Stack(
                   children: [
-                    Container(color: cs.surfaceContainerHighest),
+                    Container(
+                      color: AttendanceColors.progressTrack(
+                        cs,
+                        projectedColor,
+                        isClassic: _isClassic,
+                      ),
+                    ),
                     FractionallySizedBox(
                       widthFactor: (projectedPct / 100.0).clamp(0.0, 1.0),
                       child: Container(
@@ -1484,7 +1509,7 @@ class _AttendanceWhatIfTabState extends State<AttendanceWhatIfTab> {
                                   ? (_isClassic
                                       ? U.primary
                                       : cs.onPrimaryContainer)
-                                  : _coralRed,
+                                  : _coralRed(cs),
                             ),
                           ),
                           const SizedBox(height: 2),
@@ -1499,7 +1524,7 @@ class _AttendanceWhatIfTabState extends State<AttendanceWhatIfTab> {
                                   ? cs.onPrimaryContainer.withValues(
                                       alpha: 0.85,
                                     )
-                                  : (recoveryNeeded > 0 ? _amber : _emerald),
+                                  : (recoveryNeeded > 0 ? _amber(cs) : _emerald(cs)),
                             ),
                           ),
                         ],
@@ -1782,6 +1807,9 @@ class _AttendanceWhatIfTabState extends State<AttendanceWhatIfTab> {
                             ...filteredSubjects.map((sub) {
                               final name =
                                   (sub['subject'] ?? 'Subject').toString();
+                              final isErrorData = sub['isErrorData'] == true;
+                              final duplicateCount =
+                                  (sub['duplicateCount'] as num?)?.toInt() ?? 1;
                               final attended =
                                   (sub['attendedClasses'] as num?)?.toInt() ??
                                       0;
@@ -1798,10 +1826,16 @@ class _AttendanceWhatIfTabState extends State<AttendanceWhatIfTab> {
                                 child: _buildPickerOption(
                                   cs: cs,
                                   title: name,
-                                  subtitle: '$attended / $held classes',
+                                  subtitle: isErrorData
+                                      ? 'Error data • $duplicateCount duplicate entries'
+                                      : '$attended / $held classes',
                                   percentage: pct,
                                   targetPct: targetPct,
-                                  icon: Icons.menu_book_outlined,
+                                  icon: isErrorData
+                                      ? Icons.error_outline_rounded
+                                      : Icons.menu_book_outlined,
+                                  isErrorData: isErrorData,
+                                  duplicateCount: duplicateCount,
                                   isSelected: _selectedScope == name,
                                   onTap: () {
                                     _haptic();
@@ -1840,8 +1874,12 @@ class _AttendanceWhatIfTabState extends State<AttendanceWhatIfTab> {
     required IconData icon,
     required bool isSelected,
     required VoidCallback onTap,
+    bool isErrorData = false,
+    int duplicateCount = 1,
   }) {
-    final Color col = _statusColor(percentage, targetPct);
+    final Color col = isErrorData
+        ? _coralRed(cs)
+        : _statusColor(cs, percentage, targetPct);
 
     return Material(
       color: isSelected
@@ -1875,7 +1913,9 @@ class _AttendanceWhatIfTabState extends State<AttendanceWhatIfTab> {
                       subtitle,
                       style: _uiFont(
                         fontSize: 12,
-                        color: _isClassic ? U.sub : cs.onSurfaceVariant,
+                        color: isErrorData
+                            ? _coralRed(cs)
+                            : (_isClassic ? U.sub : cs.onSurfaceVariant),
                       ),
                     ),
                   ],
@@ -1883,7 +1923,9 @@ class _AttendanceWhatIfTabState extends State<AttendanceWhatIfTab> {
               ),
               const SizedBox(width: 8),
               Text(
-                '${percentage.toStringAsFixed(0)}%',
+                isErrorData
+                    ? 'Error ×$duplicateCount'
+                    : '${percentage.toStringAsFixed(0)}%',
                 style: _uiFont(
                   fontSize: 13.5,
                   fontWeight: FontWeight.w700,

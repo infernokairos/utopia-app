@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import '../utils/attendance_subject_utils.dart';
 
 class SubjectDelta {
   final String subjectName;
@@ -854,17 +855,20 @@ class AttendanceHistoryService {
 
     final prevByKey = <String, Map<String, dynamic>>{};
     for (final s in previousPoint.subjects) {
-      final key = (s['subject'] ?? '').toString().trim().toLowerCase();
-      if (key.isNotEmpty) prevByKey[key] = s;
+      final key = normalizeAttendanceSubjectKey(
+        (s['subject'] ?? '').toString(),
+      );
+      if (key != '__empty_subject__') prevByKey[key] = s;
     }
 
     final changes = <SubjectDelta>[];
-    for (final cur in point.subjects) {
-      final name = (cur['subject'] ?? '').toString();
-      final key = name.trim().toLowerCase();
-      final curHeld = (cur['totalClasses'] as num?)?.toInt() ?? 0;
-      final curAtt = (cur['attendedClasses'] as num?)?.toInt() ?? 0;
-      final curPct = (cur['percentage'] as num?)?.toDouble() ?? 0.0;
+    for (final group in groupAttendanceSubjects(point.subjects)) {
+      if (group.isErrorData) continue;
+      final name = group.name;
+      final key = group.key;
+      final curHeld = group.totalClasses;
+      final curAtt = group.attendedClasses;
+      final curPct = group.percentage;
 
       final prev = prevByKey[key];
       if (prev == null) continue;
@@ -1102,20 +1106,23 @@ class AttendanceHistoryService {
 
       final Map<String, Map<String, dynamic>> prevSubMap = {};
       for (final s in prevSubjectsList) {
-        final name = (s['subject'] ?? '').toString().trim().toLowerCase();
-        if (name.isNotEmpty) {
-          prevSubMap[name] = s;
+        final key = normalizeAttendanceSubjectKey(
+          (s['subject'] ?? '').toString(),
+        );
+        if (key != '__empty_subject__') {
+          prevSubMap[key] = s;
         }
       }
 
       final List<SubjectDelta> subjectDeltas = [];
 
-      for (final curSub in currentSubjects) {
-        final name = (curSub['subject'] ?? '').toString();
-        final key = name.trim().toLowerCase();
-        final curPct = (curSub['percentage'] as num?)?.toDouble() ?? 0.0;
-        final curHeldSub = (curSub['totalClasses'] as num?)?.toInt() ?? 0;
-        final curAttSub = (curSub['attendedClasses'] as num?)?.toInt() ?? 0;
+      for (final group in groupAttendanceSubjects(currentSubjects)) {
+        if (group.isErrorData) continue;
+        final name = group.name;
+        final key = group.key;
+        final curPct = group.percentage;
+        final curHeldSub = group.totalClasses;
+        final curAttSub = group.attendedClasses;
 
         final prevSub = prevSubMap[key];
         final prevPct = prevSub != null
