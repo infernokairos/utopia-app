@@ -2151,6 +2151,11 @@ class _PeopleScreenState extends State<PeopleScreen> {
                               final crossAxisCount = availWidth >= 1100
                                   ? 4
                                   : (availWidth >= 720 ? 3 : 2);
+                              const gridSpacing = 14.0;
+                              final cardWidth =
+                                  (availWidth -
+                                      gridSpacing * (crossAxisCount - 1)) /
+                                  crossAxisCount;
                               final textScale = MediaQuery.textScalerOf(
                                 context,
                               ).scale(1.0).clamp(1.0, 1.35);
@@ -2162,9 +2167,10 @@ class _PeopleScreenState extends State<PeopleScreen> {
                                 gridDelegate:
                                     SliverGridDelegateWithFixedCrossAxisCount(
                                   crossAxisCount: crossAxisCount,
-                                  crossAxisSpacing: 12,
-                                  mainAxisSpacing: 12,
-                                  mainAxisExtent: 204 * textScale,
+                                  crossAxisSpacing: gridSpacing,
+                                  mainAxisSpacing: gridSpacing,
+                                  mainAxisExtent:
+                                      (cardWidth * 1.06) + (48 * textScale),
                                 ),
                                 delegate: SliverChildBuilderDelegate(
                                   (context, index) {
@@ -3436,15 +3442,13 @@ class _ExplorePersonCard extends StatelessWidget {
       (user['displayName'] ?? 'Student').toString(),
     );
     final photoUrl = user['photoUrl']?.toString();
-    final branch = (user['branch'] ?? '').toString().trim();
-    final bio = (user['bio'] ?? '').toString().trim();
     final wavesCount = (user['wavesReceivedCount'] as num?)?.toInt() ?? 0;
-    final roleBadge = RoleBadge.fromUserData(user, size: 13);
+    final roleBadge = RoleBadge.fromUserData(user, size: 13.5);
     final isLinked = linkStatus == LinkStatus.linked;
 
     return Material(
       color: cs.surfaceContainer,
-      borderRadius: BorderRadius.circular(22),
+      borderRadius: BorderRadius.circular(24),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
         onTap: onTap,
@@ -3452,7 +3456,7 @@ class _ExplorePersonCard extends StatelessWidget {
         splashColor: cs.primary.withValues(alpha: 0.05),
         child: Container(
           decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(22),
+            borderRadius: BorderRadius.circular(24),
             border: Border.all(
               color: isLinked
                   ? cs.primary.withValues(alpha: 0.28)
@@ -3460,137 +3464,101 @@ class _ExplorePersonCard extends StatelessWidget {
               width: 0.9,
             ),
           ),
-          padding: const EdgeInsets.all(14),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
+          child: Stack(
             children: [
-              // Top Row: Avatar + Waves / Friend badge
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  _AvatarWithOnlineDot(
-                    displayName: displayName,
-                    photoUrl: photoUrl,
-                    radius: 23,
-                    isOnline: isOnline,
-                    ringColor: cs.surfaceContainer,
-                  ),
-                  const Spacer(),
-                  if (wavesCount > 0)
-                    WaveCountBadge(count: wavesCount, compact: true)
-                  else if (isLinked)
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 7,
-                        vertical: 3,
-                      ),
-                      decoration: BoxDecoration(
-                        color: cs.primaryContainer.withValues(alpha: 0.7),
-                        borderRadius: M3Shapes.fullRadius,
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(
-                            Icons.link_rounded,
-                            size: 11.5,
-                            color: cs.onPrimaryContainer,
-                          ),
-                          const SizedBox(width: 3),
-                          Text(
-                            'Friend',
-                            style: GoogleFonts.inter(
-                              color: cs.onPrimaryContainer,
-                              fontSize: 10,
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                ],
-              ),
-              const SizedBox(height: 10),
-
-              // Middle: Name + Branch + Bio
-              Expanded(
+              Padding(
+                padding: const EdgeInsets.fromLTRB(12, 18, 12, 14),
                 child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Row(
-                      children: [
-                        Flexible(
-                          child: Text(
-                            displayName,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: GoogleFonts.inter(
-                              color: cs.onSurface,
-                              fontSize: 14.5,
-                              fontWeight: FontWeight.w600,
-                              letterSpacing: -0.25,
+                    // ~80% Image: large centered circular avatar
+                    Expanded(
+                      child: Center(
+                        child: LayoutBuilder(
+                          builder: (context, constraints) {
+                            final diameter =
+                                (math.min(
+                                          constraints.maxWidth,
+                                          constraints.maxHeight,
+                                        ) *
+                                        0.88)
+                                    .clamp(64.0, 184.0);
+                            return _AvatarWithOnlineDot(
+                              displayName: displayName,
+                              photoUrl: photoUrl,
+                              radius: diameter / 2,
+                              isOnline: isOnline,
+                              ringColor: cs.surfaceContainer,
+                            );
+                          },
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+
+                    // ~20% Name: full name wrapped cleanly without truncation
+                    Text.rich(
+                      TextSpan(
+                        text: displayName,
+                        children: [
+                          if (roleBadge is! SizedBox)
+                            WidgetSpan(
+                              alignment: PlaceholderAlignment.middle,
+                              child: Padding(
+                                padding: const EdgeInsets.only(left: 4),
+                                child: roleBadge,
+                              ),
                             ),
-                          ),
-                        ),
-                        if (roleBadge is! SizedBox) ...[
-                          const SizedBox(width: 4),
-                          roleBadge,
                         ],
-                      ],
-                    ),
-                    const SizedBox(height: 2.5),
-                    Text(
-                      branch.isNotEmpty ? branch : 'Campus member',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
+                      ),
+                      textAlign: TextAlign.center,
+                      softWrap: true,
                       style: GoogleFonts.inter(
-                        color: cs.onSurfaceVariant,
-                        fontSize: 11.5,
-                        fontWeight: FontWeight.w500,
+                        color: cs.onSurface,
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w600,
+                        letterSpacing: -0.2,
+                        height: 1.22,
                       ),
                     ),
-                    if (bio.isNotEmpty) ...[
-                      const SizedBox(height: 4),
-                      Text(
-                        bio,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: GoogleFonts.inter(
-                          color: cs.onSurfaceVariant.withValues(alpha: 0.72),
-                          fontSize: 11,
-                        ),
-                      ),
-                    ],
                   ],
                 ),
               ),
 
-              // Bottom-aligned Action Pill
-              if (isMe)
-                Container(
-                  height: 34,
-                  width: double.infinity,
-                  decoration: BoxDecoration(
-                    color: cs.surfaceContainerHigh,
-                    borderRadius: M3Shapes.fullRadius,
-                  ),
-                  child: Center(
-                    child: Text(
-                      'You',
-                      style: GoogleFonts.inter(
-                        color: cs.onSurfaceVariant,
-                        fontSize: 12,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ),
-                )
-              else
-                _ExploreCardActionButton(
-                  status: linkStatus,
-                  loading: actionLoading,
-                  onTap: onPrimaryAction,
+              if (wavesCount > 0)
+                Positioned(
+                  top: 10,
+                  left: 10,
+                  child: WaveCountBadge(count: wavesCount, compact: true),
                 ),
+
+              Positioned(
+                top: 10,
+                right: 10,
+                child: isMe
+                    ? Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 4,
+                        ),
+                        decoration: BoxDecoration(
+                          color: cs.surfaceContainerHigh,
+                          borderRadius: M3Shapes.fullRadius,
+                        ),
+                        child: Text(
+                          'You',
+                          style: GoogleFonts.inter(
+                            color: cs.onSurfaceVariant,
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      )
+                    : _ExploreCardActionButton(
+                        status: linkStatus,
+                        loading: actionLoading,
+                        onTap: onPrimaryAction,
+                      ),
+              ),
             ],
           ),
         ),
@@ -3614,7 +3582,7 @@ class _ExploreCardActionButton extends StatelessWidget {
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     final String label;
-    final IconData? icon;
+    final IconData icon;
     final Color bg;
     final Color fg;
 
@@ -3645,43 +3613,30 @@ class _ExploreCardActionButton extends StatelessWidget {
         break;
     }
 
-    return M3Pressable(
-      onTap: onTap,
-      scaleFactor: 0.96,
-      borderRadius: M3Shapes.fullRadius,
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 180),
-        curve: Curves.easeOutCubic,
-        height: 34,
-        width: double.infinity,
-        decoration: BoxDecoration(
-          color: bg,
-          borderRadius: M3Shapes.fullRadius,
-        ),
-        child: Center(
-          child: loading
-              ? M3ExpressiveShapeLoader(
-                  size: 16,
-                  showContainer: false,
-                  color: fg,
-                )
-              : Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(icon, size: 13.5, color: fg),
-                    const SizedBox(width: 5),
-                    Text(
-                      label,
-                      maxLines: 1,
-                      style: GoogleFonts.inter(
-                        color: fg,
-                        fontSize: 12,
-                        fontWeight: FontWeight.w700,
-                        letterSpacing: -0.1,
-                      ),
-                    ),
-                  ],
-                ),
+    return Tooltip(
+      message: label,
+      child: M3Pressable(
+        onTap: onTap,
+        scaleFactor: 0.94,
+        borderRadius: M3Shapes.fullRadius,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 180),
+          curve: Curves.easeOutCubic,
+          width: 32,
+          height: 32,
+          decoration: BoxDecoration(
+            color: bg,
+            shape: BoxShape.circle,
+          ),
+          child: Center(
+            child: loading
+                ? M3ExpressiveShapeLoader(
+                    size: 14,
+                    showContainer: false,
+                    color: fg,
+                  )
+                : Icon(icon, size: 15.5, color: fg),
+          ),
         ),
       ),
     );
@@ -3709,7 +3664,10 @@ class _AvatarWithOnlineDot extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
-    final dotSize = radius >= 24 ? 13.0 : 11.0;
+    final dotSize = radius >= 44 ? 16.0 : (radius >= 24 ? 13.0 : 11.0);
+    final dotOffset =
+        radius >= 36 ? (radius * 0.2929 - dotSize / 2) : -1.0;
+    final borderWidth = radius >= 44 ? 2.6 : 2.2;
     final url = photoUrl;
 
     return Stack(
@@ -3726,7 +3684,7 @@ class _AvatarWithOnlineDot extends StatelessWidget {
                   displayName.isNotEmpty ? displayName[0].toUpperCase() : 'U',
                   style: GoogleFonts.inter(
                     color: cs.onPrimaryContainer,
-                    fontSize: radius * 0.74,
+                    fontSize: radius >= 40 ? radius * 0.56 : radius * 0.74,
                     fontWeight: FontWeight.w700,
                   ),
                 )
@@ -3734,8 +3692,8 @@ class _AvatarWithOnlineDot extends StatelessWidget {
         ),
         if (isOnline)
           Positioned(
-            right: -1,
-            bottom: -1,
+            right: dotOffset,
+            bottom: dotOffset,
             child: Container(
               width: dotSize,
               height: dotSize,
@@ -3744,7 +3702,7 @@ class _AvatarWithOnlineDot extends StatelessWidget {
                 shape: BoxShape.circle,
                 border: Border.all(
                   color: ringColor,
-                  width: 2.2,
+                  width: borderWidth,
                 ),
               ),
             ),
