@@ -12,6 +12,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../main.dart';
 import '../services/app_update_service.dart';
 import '../services/appearance_prefs.dart';
+import '../services/chat_service.dart';
 import '../services/follow_service.dart';
 import '../services/notification_service.dart';
 import '../services/quick_auth_service.dart';
@@ -1088,13 +1089,22 @@ class _SharpBottomNavBar extends StatelessWidget {
                                 borderRadius: BorderRadius.circular(15),
                               ),
                               child: Center(
-                                child: Icon(
-                                  isActive ? item.activeIcon : item.icon,
-                                  size: 21,
-                                  color: isActive
-                                      ? cs.onPrimaryContainer
-                                      : cs.onSurfaceVariant,
-                                ),
+                                child: i == 2
+                                    ? _PeopleNavIcon(
+                                        icon: isActive
+                                            ? item.activeIcon
+                                            : item.icon,
+                                        color: isActive
+                                            ? cs.onPrimaryContainer
+                                            : cs.onSurfaceVariant,
+                                      )
+                                    : Icon(
+                                        isActive ? item.activeIcon : item.icon,
+                                        size: 21,
+                                        color: isActive
+                                            ? cs.onPrimaryContainer
+                                            : cs.onSurfaceVariant,
+                                      ),
                               ),
                             ),
                             if (!isCompact) ...[
@@ -1125,6 +1135,64 @@ class _SharpBottomNavBar extends StatelessWidget {
               ),
             ),
           ),
+        );
+      },
+    );
+  }
+}
+
+class _PeopleNavIcon extends StatelessWidget {
+  const _PeopleNavIcon({
+    required this.icon,
+    required this.color,
+  });
+
+  final IconData icon;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    String uid = '';
+    try {
+      uid = FirebaseAuth.instance.currentUser?.uid ?? '';
+    } catch (_) {}
+
+    if (uid.isEmpty) {
+      return Icon(icon, size: 21, color: color);
+    }
+
+    return StreamBuilder<int>(
+      stream: ChatService().unreadCountStream(),
+      initialData: 0,
+      builder: (context, unreadSnap) {
+        final unread = unreadSnap.data ?? 0;
+        return StreamBuilder<int>(
+          stream: FollowService().pendingRequestsCountStream(uid),
+          initialData: 0,
+          builder: (context, reqSnap) {
+            final pending = reqSnap.data ?? 0;
+            final showDot = unread > 0 || pending > 0;
+            return Stack(
+              clipBehavior: Clip.none,
+              children: [
+                Icon(icon, size: 21, color: color),
+                if (showDot)
+                  Positioned(
+                    right: -3,
+                    top: -2,
+                    child: Container(
+                      width: 7.5,
+                      height: 7.5,
+                      decoration: BoxDecoration(
+                        color: cs.primary,
+                        shape: BoxShape.circle,
+                      ),
+                    ),
+                  ),
+              ],
+            );
+          },
         );
       },
     );

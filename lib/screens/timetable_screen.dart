@@ -589,6 +589,7 @@ class _TimetableScreenState extends State<TimetableScreen>
               Padding(
                 padding: const EdgeInsets.fromLTRB(20, 14, 12, 8),
                 child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Expanded(
                       child: Column(
@@ -596,8 +597,6 @@ class _TimetableScreenState extends State<TimetableScreen>
                         children: [
                           Text(
                             item.title,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
                             style: GoogleFonts.inter(
                               fontSize: 19,
                               fontWeight: FontWeight.w800,
@@ -1610,17 +1609,29 @@ class _TimetableScreenState extends State<TimetableScreen>
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
+                        Text(
+                          item.title,
+                          style: GoogleFonts.inter(
+                            fontSize: 16.5,
+                            fontWeight: FontWeight.w800,
+                            color: ui.text,
+                          ),
+                        ),
+                        const SizedBox(height: 4),
                         Row(
                           children: [
                             Expanded(
                               child: Text(
-                                item.title,
+                                [
+                                  item.authorName,
+                                  if (item.sectionTag.isNotEmpty)
+                                    item.sectionTag,
+                                ].join(' · '),
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: GoogleFonts.inter(
-                                  fontSize: 16.5,
-                                  fontWeight: FontWeight.w800,
-                                  color: ui.text,
+                                  fontSize: 12,
+                                  color: ui.textMuted,
                                 ),
                               ),
                             ),
@@ -1681,19 +1692,6 @@ class _TimetableScreenState extends State<TimetableScreen>
                               ),
                             ),
                           ],
-                        ),
-                        const SizedBox(height: 2),
-                        Text(
-                          [
-                            item.authorName,
-                            if (item.sectionTag.isNotEmpty) item.sectionTag,
-                          ].join(' · '),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: GoogleFonts.inter(
-                            fontSize: 12,
-                            color: ui.textMuted,
-                          ),
                         ),
                         if (subjects.isNotEmpty) ...[
                           const SizedBox(height: 10),

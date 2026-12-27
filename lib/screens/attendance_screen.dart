@@ -21,6 +21,7 @@ import '../services/user_timetable_service.dart';
 import '../theme/m3_expressive_theme.dart';
 import '../widgets/app_motion.dart';
 import '../widgets/animated_attendance_percentage.dart';
+import '../widgets/attendance_3d_chart.dart';
 import '../widgets/attendance_failure_dialog.dart';
 import '../widgets/connect_attendance_view.dart';
 import '../widgets/desktop_shell_scope.dart';
@@ -4518,6 +4519,10 @@ class _AttendanceScreenState extends State<AttendanceScreen>
     final overall = (data['overallPercentage'] as num?)?.toDouble() ?? 0;
     final totalClasses = (data['totalClasses'] as num?)?.toInt() ?? 0;
     final totalAttended = (data['totalAttended'] as num?)?.toInt() ?? 0;
+    final subjects = (data['subjects'] as List<dynamic>? ?? const [])
+        .whereType<Map>()
+        .map((s) => Map<String, dynamic>.from(s))
+        .toList();
     final color = _percentageColor(overall);
     final statusLabel = _headlineFor(overall);
     final showAcademics = _selectedCollege == 'aus' ||
@@ -4558,6 +4563,54 @@ class _AttendanceScreenState extends State<AttendanceScreen>
           const SizedBox(height: 22),
           _buildAcademicInsightsSection(data),
         ],
+
+        // ── Tier 4: Spatial Overview — 3D Attendance ──
+        if (subjects.isNotEmpty) ...[
+          const SizedBox(height: 22),
+          _build3DAttendanceSection(
+            subjects: subjects,
+            overall: overall,
+            totalAttended: totalAttended,
+            totalClasses: totalClasses,
+          ),
+        ],
+      ],
+    );
+  }
+
+  Widget _build3DAttendanceSection({
+    required List<Map<String, dynamic>> subjects,
+    required double overall,
+    required int totalAttended,
+    required int totalClasses,
+  }) {
+    final cs = Theme.of(context).colorScheme;
+    final textSub = _isClassicUi ? U.sub : cs.onSurfaceVariant;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: const EdgeInsets.only(left: 2, bottom: 10),
+          child: Text(
+            _isClassicUi ? '3D ATTENDANCE' : '3D Attendance',
+            style: _insightFont(
+              color: _isClassicUi ? U.dim : textSub,
+              fontSize: _isClassicUi ? 10.5 : 12.5,
+              fontWeight: FontWeight.w700,
+              letterSpacing: _isClassicUi ? 1.1 : 0.2,
+            ),
+          ),
+        ),
+        Attendance3DChartCard(
+          subjects: subjects,
+          overallPercentage: overall,
+          totalAttended: totalAttended,
+          totalClasses: totalClasses,
+          targetPercentage: _targetPercentage,
+          isColoredMode: _isColoredMode,
+          isClassicUi: _isClassicUi,
+        ),
       ],
     );
   }

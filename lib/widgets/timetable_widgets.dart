@@ -2009,7 +2009,7 @@ class _AiTimetableImportSheetState extends State<_AiTimetableImportSheet> {
     setState(() => _copied = true);
     showUtopiaSnackBar(
       context,
-      message: 'Prompt copied. Send with your timetable image.',
+      message: 'Prompt copied. Send it with a screenshot of your timetable.',
       tone: UtopiaSnackBarTone.success,
     );
   }
@@ -2082,6 +2082,40 @@ class _AiTimetableImportSheetState extends State<_AiTimetableImportSheet> {
                   visualDensity: VisualDensity.compact,
                 ),
               ],
+            ),
+            const SizedBox(height: 10),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              decoration: BoxDecoration(
+                color: ui.surface,
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: ui.gridLine.withValues(alpha: 0.6)),
+              ),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.only(top: 1),
+                    child: Icon(
+                      Icons.image_outlined,
+                      size: 17,
+                      color: ui.accent,
+                    ),
+                  ),
+                  const SizedBox(width: 9),
+                  Expanded(
+                    child: Text(
+                      'Copy the prompt and send it along with a screenshot of your timetable to any AI, then paste the output below.',
+                      style: GoogleFonts.inter(
+                        fontSize: 12.5,
+                        height: 1.35,
+                        fontWeight: FontWeight.w500,
+                        color: ui.textMuted,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
             ),
             const SizedBox(height: 12),
             Row(

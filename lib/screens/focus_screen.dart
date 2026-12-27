@@ -31,7 +31,6 @@ import 'appearance_screen.dart';
 import 'attendance_screen.dart';
 import 'delve/delve_shell.dart';
 import 'event_notifications_screen.dart';
-import 'friends_screen.dart';
 import 'saved_files_screen.dart';
 import 'timetable_screen.dart';
 import 'uni_chat_screen.dart';
@@ -1205,18 +1204,6 @@ class _FocusScreenState extends State<FocusScreen>
             onTap: () => navigateOrPush(
               DesktopTab.savedFiles,
               (_) => const SavedFilesScreen(),
-            ),
-          ),
-          HomeShortcutId.friends => HomeExploreCard(
-            title: id.title,
-            subtitle: id.subtitle,
-            icon: id.icon,
-            indexCode: id.indexCode,
-            style: cardStyle,
-            isDesktop: isDesktop,
-            onTap: () => navigateOrPush(
-              DesktopTab.friends,
-              (_) => const FriendsScreen(),
             ),
           ),
           HomeShortcutId.delve => ListenableBuilder(

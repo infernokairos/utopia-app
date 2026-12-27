@@ -48,7 +48,6 @@ void main() {
         HomeShortcutId.savedFiles,
         HomeShortcutId.timetable,
         HomeShortcutId.campusChat,
-        HomeShortcutId.friends,
         HomeShortcutId.delve,
       ]);
 
@@ -77,7 +76,6 @@ void main() {
         HomeShortcutId.savedFiles,
         HomeShortcutId.timetable,
         HomeShortcutId.campusChat,
-        HomeShortcutId.friends,
       ]);
     });
 

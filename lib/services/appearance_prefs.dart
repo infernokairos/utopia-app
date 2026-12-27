@@ -349,7 +349,6 @@ enum HomeShortcutId {
   campusChat,
   timetable,
   savedFiles,
-  friends,
   delve;
 
   String get title {
@@ -360,8 +359,6 @@ enum HomeShortcutId {
         return 'Timetable';
       case HomeShortcutId.savedFiles:
         return 'Saved Files';
-      case HomeShortcutId.friends:
-        return 'Friends';
       case HomeShortcutId.delve:
         return 'Delve';
     }
@@ -375,8 +372,6 @@ enum HomeShortcutId {
         return 'Class grid & schedules';
       case HomeShortcutId.savedFiles:
         return 'Files across devices';
-      case HomeShortcutId.friends:
-        return 'Direct chats & links';
       case HomeShortcutId.delve:
         return 'Daily word slips';
     }
@@ -390,8 +385,6 @@ enum HomeShortcutId {
         return Icons.calendar_view_week_rounded;
       case HomeShortcutId.savedFiles:
         return Icons.folder_copy_outlined;
-      case HomeShortcutId.friends:
-        return Icons.people_outline_rounded;
       case HomeShortcutId.delve:
         return Icons.style_outlined;
     }
@@ -405,10 +398,8 @@ enum HomeShortcutId {
         return '02';
       case HomeShortcutId.savedFiles:
         return '03';
-      case HomeShortcutId.friends:
-        return '04';
       case HomeShortcutId.delve:
-        return '05';
+        return '04';
     }
   }
 
