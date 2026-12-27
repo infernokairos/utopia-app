@@ -111,10 +111,9 @@ class _ChatScreenState extends State<ChatScreen> {
   String? _highlightedMessageId;
   Timer? _highlightTimer;
 
-  // Search & reaction states
+  // Search state
   bool _searchActive = false;
   String _searchQuery = '';
-  String? _activeReactionMessageId;
   List<QueryDocumentSnapshot<Map<String, dynamic>>> _latestVisibleDocs =
       const [];
 
@@ -399,7 +398,6 @@ class _ChatScreenState extends State<ChatScreen> {
     HapticFeedback.lightImpact();
     setState(() {
       _editingMessageId = null;
-      _activeReactionMessageId = null;
       _replyTo = {
         'id': messageId,
         'messageId': messageId,
@@ -1229,7 +1227,6 @@ class _ChatScreenState extends State<ChatScreen> {
           _replyTo = null;
           _editingMessageId = null;
           _pendingAttachment = null;
-          _activeReactionMessageId = null;
           _lastSeenTopDocId = null;
         });
         showUtopiaSnackBar(
@@ -2197,13 +2194,7 @@ class _ChatScreenState extends State<ChatScreen> {
               );
             }
 
-            return GestureDetector(
-              onTap: () {
-                if (_activeReactionMessageId != null) {
-                  setState(() => _activeReactionMessageId = null);
-                }
-              },
-              child: Column(
+            return Column(
                 children: [
                   Expanded(
                     child: Stack(
@@ -2511,60 +2502,23 @@ class _ChatScreenState extends State<ChatScreen> {
                                             ),
                                             child: GestureDetector(
                                               behavior: HitTestBehavior.opaque,
-                                              onTap: () {
-                                                if (_activeReactionMessageId ==
-                                                    messageId) {
-                                                  setState(
-                                                    () =>
-                                                        _activeReactionMessageId =
-                                                            null,
-                                                  );
-                                                }
-                                              },
-                                              onDoubleTap: () {
-                                                HapticFeedback.mediumImpact();
-                                                setState(() {
-                                                  _activeReactionMessageId =
-                                                      _activeReactionMessageId ==
-                                                              messageId
-                                                          ? null
-                                                          : messageId;
-                                                });
-                                              },
                                               onLongPress: () =>
                                                   _showMessageOptions(
                                                 messageId,
                                                 data,
                                                 isMe,
                                               ),
-                                              child: Stack(
-                                                clipBehavior: Clip.none,
-                                                children: [
-                                                  _buildMessageBubble(
-                                                    data,
-                                                    messageId,
-                                                    isMe,
-                                                    ts,
-                                                    isDarkTheme,
-                                                    metrics: metrics,
-                                                    isGroupedAbove:
-                                                        isGroupedAbove,
-                                                    isGroupedBelow:
-                                                        isGroupedBelow,
-                                                  ),
-                                                  if (_activeReactionMessageId ==
-                                                      messageId)
-                                                    Positioned(
-                                                      top: -46,
-                                                      right: isMe ? 0 : null,
-                                                      left: isMe ? null : 0,
-                                                      child:
-                                                          _buildFloatingReactionDock(
-                                                        messageId,
-                                                        data['reactions'],
-                                                      ),
-                                                    ),
-                                                ],
+                                              child: _buildMessageBubble(
+                                                data,
+                                                messageId,
+                                                isMe,
+                                                ts,
+                                                isDarkTheme,
+                                                metrics: metrics,
+                                                isGroupedAbove:
+                                                    isGroupedAbove,
+                                                isGroupedBelow:
+                                                    isGroupedBelow,
                                               ),
                                             ),
                                           ),
@@ -3106,46 +3060,9 @@ class _ChatScreenState extends State<ChatScreen> {
                     ),
                   ),
                 ],
-              ),
             );
           },
         ),
-      ),
-    );
-  }
-
-  Widget _buildFloatingReactionDock(
-    String messageId,
-    dynamic existingReactions,
-  ) {
-    final cs = Theme.of(context).colorScheme;
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-      decoration: BoxDecoration(
-        color: cs.surfaceContainerHigh,
-        borderRadius: BorderRadius.circular(30),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: 0.2),
-            blurRadius: 14,
-            offset: const Offset(0, 4),
-          ),
-        ],
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: _quickReactions.map((emoji) {
-          return GestureDetector(
-            onTap: () {
-              setState(() => _activeReactionMessageId = null);
-              _toggleReaction(messageId, emoji, existingReactions);
-            },
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 5),
-              child: Text(emoji, style: const TextStyle(fontSize: 22)),
-            ),
-          );
-        }).toList(),
       ),
     );
   }
