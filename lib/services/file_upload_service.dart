@@ -31,6 +31,17 @@ class PickedFileData {
   });
 }
 
+/// Result of picking one or more files, separating valid payloads from errors.
+class MultiPickResult {
+  final List<PickedFileData> files;
+  final List<String> errors;
+
+  const MultiPickResult({
+    this.files = const [],
+    this.errors = const [],
+  });
+}
+
 /// Service for uploading files to Cloudinary using signed uploads.
 class FileUploadService {
   static final FileUploadService _instance = FileUploadService._internal();
@@ -113,25 +124,14 @@ class FileUploadService {
     }
   }
 
-  /// Let the user pick a file across native and Web platforms.
-  /// Returns null if cancelled, or throws [FileUploadException] if oversized.
-  Future<PickedFileData?> pickFileData() async {
-    final result = await FilePicker.platform.pickFiles(
-      type: FileType.any,
-      allowMultiple: false,
-      withData: kIsWeb,
-      withReadStream: false,
-    );
-    if (result == null || result.files.isEmpty) return null;
-    final picked = result.files.first;
-
+  Future<PickedFileData?> _convertPlatformFile(PlatformFile picked) async {
     File? file;
     final Uint8List? bytes = picked.bytes;
     final int size;
 
     if (kIsWeb) {
       if (bytes == null) {
-        throw FileUploadException('Could not read the selected file.');
+        throw FileUploadException('Could not read "${picked.name}".');
       }
       size = bytes.length;
     } else {
@@ -148,13 +148,13 @@ class FileUploadService {
 
     if (size > kHardLimitBytes) {
       throw FileUploadException(
-        'File is too large (${(size / 1024 / 1024).toStringAsFixed(1)} MB). '
+        '"${picked.name}" is too large (${(size / 1024 / 1024).toStringAsFixed(1)} MB). '
         'Maximum allowed is 15 MB.',
       );
     }
     if (size > kMaxUploadBytes) {
       throw FileUploadException(
-        'File exceeds recommended size of 9 MB '
+        '"${picked.name}" exceeds recommended size of 9 MB '
         '(${(size / 1024 / 1024).toStringAsFixed(1)} MB). '
         'Please use a smaller file.',
       );
@@ -166,6 +166,52 @@ class FileUploadService {
       fileName: picked.name,
       sizeBytes: size,
     );
+  }
+
+  /// Let the user pick a file across native and Web platforms.
+  /// Returns null if cancelled, or throws [FileUploadException] if oversized.
+  Future<PickedFileData?> pickFileData() async {
+    final result = await FilePicker.platform.pickFiles(
+      type: FileType.any,
+      allowMultiple: false,
+      withData: kIsWeb,
+      withReadStream: false,
+    );
+    if (result == null || result.files.isEmpty) return null;
+    return _convertPlatformFile(result.files.first);
+  }
+
+  /// Let the user pick one or more files across native and Web platforms.
+  /// Valid files are returned in [MultiPickResult.files]; unreadable or
+  /// oversized files are recorded in [MultiPickResult.errors].
+  Future<MultiPickResult> pickMultipleFilesData() async {
+    final result = await FilePicker.platform.pickFiles(
+      type: FileType.any,
+      allowMultiple: true,
+      withData: kIsWeb,
+      withReadStream: false,
+    );
+    if (result == null || result.files.isEmpty) {
+      return const MultiPickResult();
+    }
+
+    final files = <PickedFileData>[];
+    final errors = <String>[];
+    for (final picked in result.files) {
+      try {
+        final converted = await _convertPlatformFile(picked);
+        if (converted != null) {
+          files.add(converted);
+        }
+      } on FileUploadException catch (e) {
+        errors.add(e.message);
+      }
+    }
+
+    if (files.isEmpty && errors.isNotEmpty) {
+      throw FileUploadException(errors.first);
+    }
+    return MultiPickResult(files: files, errors: errors);
   }
 
   /// Let the user pick a file. Returns null if cancelled or file too large.

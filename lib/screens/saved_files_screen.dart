@@ -36,6 +36,8 @@ class SavedFilesScreen extends StatefulWidget {
     this.onDeleteItemOverride,
     this.friendsStreamOverride,
     this.onSendToFriendOverride,
+    this.onPickFilesOverride,
+    this.onUploadFileOverride,
   });
 
   /// Optional test override to render deterministically without Firebase.
@@ -61,6 +63,12 @@ class SavedFilesScreen extends StatefulWidget {
     String otherName,
     List<SavedFileItem> items,
   )? onSendToFriendOverride;
+  final Future<MultiPickResult> Function()? onPickFilesOverride;
+  final Future<SavedFileItem> Function(
+    PickedFileData picked, {
+    String? parentId,
+    void Function(double progress)? onProgress,
+  })? onUploadFileOverride;
 
   @override
   State<SavedFilesScreen> createState() => _SavedFilesScreenState();
@@ -84,6 +92,8 @@ class _SavedFilesScreenState extends State<SavedFilesScreen>
   bool _isUploading = false;
   double _uploadProgress = 0.0;
   String _uploadingName = '';
+  int _uploadIndex = 0;
+  int _uploadTotal = 0;
   final Map<String, double> _downloadProgress = {};
   String _query = '';
 
@@ -273,43 +283,109 @@ class _SavedFilesScreenState extends State<SavedFilesScreen>
   Future<void> _pickAndUpload() async {
     if (_isUploading) return;
     try {
-      final picked = await _service.pickFile();
-      if (picked == null || !mounted) return;
+      final pickResult = widget.onPickFilesOverride != null
+          ? await widget.onPickFilesOverride!()
+          : await _service.pickFiles();
+      final files = pickResult.files;
+      if (files.isEmpty || !mounted) return;
 
-      setState(() {
-        _isUploading = true;
-        _uploadProgress = 0.02;
-        _uploadingName = picked.fileName;
-      });
+      final total = files.length;
+      final errors = <String>[...pickResult.errors];
+      var uploadedCount = 0;
+      String? lastUploadedName;
 
-      final uploaded = await _service.uploadPickedFile(
-        picked,
-        parentId: _currentFolderId,
-        onProgress: (p) {
-          if (mounted) setState(() => _uploadProgress = p);
-        },
-      );
+      for (var i = 0; i < total; i++) {
+        if (!mounted) return;
+        final picked = files[i];
+        setState(() {
+          _isUploading = true;
+          _uploadIndex = i + 1;
+          _uploadTotal = total;
+          _uploadingName = picked.fileName;
+          _uploadProgress = (i + 0.02) / total;
+        });
+
+        try {
+          void handleProgress(double p) {
+            if (mounted) {
+              setState(() {
+                _uploadProgress =
+                    ((i + p.clamp(0.0, 1.0)) / total).clamp(0.02, 1.0);
+              });
+            }
+          }
+
+          final uploaded = widget.onUploadFileOverride != null
+              ? await widget.onUploadFileOverride!(
+                  picked,
+                  parentId: _currentFolderId,
+                  onProgress: handleProgress,
+                )
+              : await _service.uploadPickedFile(
+                  picked,
+                  parentId: _currentFolderId,
+                  onProgress: handleProgress,
+                );
+
+          if (!mounted) return;
+          uploadedCount++;
+          lastUploadedName = picked.fileName;
+          setState(() {
+            if (!_items.any((e) => e.id == uploaded.id)) {
+              _items = SavedFilesService.sortDriveItems([uploaded, ..._items]);
+            }
+            _hasReceivedData = true;
+            _loadError = null;
+          });
+        } catch (e) {
+          final msg = e is FileUploadException
+              ? e.message
+              : e.toString().replaceFirst('Exception: ', '');
+          errors.add('"${picked.fileName}": $msg');
+        }
+      }
 
       if (!mounted) return;
       setState(() {
         _isUploading = false;
         _uploadingName = '';
-        if (!_items.any((e) => e.id == uploaded.id)) {
-          _items = SavedFilesService.sortDriveItems([uploaded, ..._items]);
-        }
-        _hasReceivedData = true;
-        _loadError = null;
+        _uploadIndex = 0;
+        _uploadTotal = 0;
       });
-      showUtopiaSnackBar(
-        context,
-        message: 'Uploaded "${picked.fileName}"',
-        tone: UtopiaSnackBarTone.success,
-      );
+
+      if (uploadedCount == 0 && errors.isNotEmpty) {
+        showUtopiaSnackBar(
+          context,
+          message: errors.first,
+          tone: UtopiaSnackBarTone.error,
+        );
+      } else if (uploadedCount > 0 && errors.isNotEmpty) {
+        showUtopiaSnackBar(
+          context,
+          message:
+              'Uploaded $uploadedCount ${uploadedCount == 1 ? 'file' : 'files'} (${errors.length} skipped: ${errors.first})',
+          tone: UtopiaSnackBarTone.info,
+        );
+      } else if (uploadedCount == 1 && lastUploadedName != null) {
+        showUtopiaSnackBar(
+          context,
+          message: 'Uploaded "$lastUploadedName"',
+          tone: UtopiaSnackBarTone.success,
+        );
+      } else if (uploadedCount > 1) {
+        showUtopiaSnackBar(
+          context,
+          message: 'Uploaded $uploadedCount files',
+          tone: UtopiaSnackBarTone.success,
+        );
+      }
     } catch (e) {
       if (!mounted) return;
       setState(() {
         _isUploading = false;
         _uploadingName = '';
+        _uploadIndex = 0;
+        _uploadTotal = 0;
       });
       final msg = e is FileUploadException
           ? e.message
@@ -1128,7 +1204,7 @@ class _SavedFilesScreenState extends State<SavedFilesScreen>
                                         label: FittedBox(
                                           fit: BoxFit.scaleDown,
                                           child: Text(
-                                            'Send File',
+                                            'Send Files',
                                             maxLines: 1,
                                             style: GoogleFonts.inter(
                                               fontWeight: FontWeight.w600,
@@ -1259,7 +1335,9 @@ class _SavedFilesScreenState extends State<SavedFilesScreen>
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
                                 Text(
-                                  'Uploading $_uploadingName (${(_uploadProgress * 100).round()}%)',
+                                  _uploadTotal > 1
+                                      ? 'Uploading $_uploadIndex/$_uploadTotal · $_uploadingName (${(_uploadProgress * 100).round()}%)'
+                                      : 'Uploading $_uploadingName (${(_uploadProgress * 100).round()}%)',
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
                                   style: GoogleFonts.inter(

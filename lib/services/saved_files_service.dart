@@ -215,6 +215,10 @@ class SavedFilesService {
     return FileUploadService().pickFileData();
   }
 
+  Future<MultiPickResult> pickFiles() {
+    return FileUploadService().pickMultipleFilesData();
+  }
+
   Future<SavedFileItem> uploadPickedFile(
     PickedFileData picked, {
     String? parentId,

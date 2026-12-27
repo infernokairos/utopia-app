@@ -1,3 +1,6 @@
+import 'dart:async';
+import 'dart:typed_data';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:google_fonts/google_fonts.dart';
@@ -9,6 +12,7 @@ import 'package:utopia_app/screens/academics_screen.dart';
 import 'package:utopia_app/screens/login_screen.dart';
 import 'package:utopia_app/screens/saved_files_screen.dart';
 import 'package:utopia_app/services/device_download_service.dart';
+import 'package:utopia_app/services/file_upload_service.dart';
 import 'package:utopia_app/services/quick_auth_service.dart';
 import 'package:utopia_app/services/saved_files_service.dart';
 import 'package:utopia_app/widgets/academics_widgets.dart';
@@ -294,7 +298,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(tester.takeException(), isNull);
-      expect(find.text('Send File'), findsOneWidget);
+      expect(find.text('Send Files'), findsOneWidget);
       expect(find.text('Note / Link'), findsOneWidget);
     });
 
@@ -839,6 +843,139 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('uploads multiple selected files sequentially with progress and partial-skip handling', (tester) async {
+      final uploadedNames = <String>[];
+      final uploadCompleters = <String, Completer<SavedFileItem>>{};
+
+      await tester.pumpWidget(
+        _wrapTestApp(
+          SavedFilesScreen(
+            initialItemsOverride: const [],
+            onPickFilesOverride: () async => MultiPickResult(
+              files: [
+                PickedFileData(
+                  bytes: Uint8List.fromList([1, 2, 3]),
+                  fileName: 'Lecture_1.pdf',
+                  sizeBytes: 3,
+                ),
+                PickedFileData(
+                  bytes: Uint8List.fromList([4, 5, 6]),
+                  fileName: 'Diagram.png',
+                  sizeBytes: 3,
+                ),
+                PickedFileData(
+                  bytes: Uint8List.fromList([7, 8, 9]),
+                  fileName: 'Notes.txt',
+                  sizeBytes: 3,
+                ),
+              ],
+            ),
+            onUploadFileOverride: (picked, {parentId, onProgress}) {
+              uploadedNames.add(picked.fileName);
+              onProgress?.call(0.5);
+              final completer = Completer<SavedFileItem>();
+              uploadCompleters[picked.fileName] = completer;
+              return completer.future;
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Send Files'));
+      await tester.pump();
+
+      expect(find.textContaining('Uploading 1/3 · Lecture_1.pdf'), findsOneWidget);
+
+      uploadCompleters['Lecture_1.pdf']!.complete(
+        SavedFileItem(
+          id: 'up-1',
+          name: 'Lecture_1.pdf',
+          kind: 'file',
+          fileUrl: 'https://example.com/1.pdf',
+          fileExtension: 'pdf',
+          sizeBytes: 3,
+          createdAt: DateTime(2026, 12, 27, 10, 0),
+        ),
+      );
+      await tester.pump();
+
+      expect(find.text('Lecture_1.pdf'), findsOneWidget);
+      expect(find.textContaining('Uploading 2/3 · Diagram.png'), findsOneWidget);
+
+      uploadCompleters['Diagram.png']!.complete(
+        SavedFileItem(
+          id: 'up-2',
+          name: 'Diagram.png',
+          kind: 'file',
+          fileUrl: 'https://example.com/2.png',
+          fileExtension: 'png',
+          sizeBytes: 3,
+          createdAt: DateTime(2026, 12, 27, 10, 1),
+        ),
+      );
+      await tester.pump();
+
+      expect(find.textContaining('Uploading 3/3 · Notes.txt'), findsOneWidget);
+
+      uploadCompleters['Notes.txt']!.complete(
+        SavedFileItem(
+          id: 'up-3',
+          name: 'Notes.txt',
+          kind: 'file',
+          fileUrl: 'https://example.com/3.txt',
+          fileExtension: 'txt',
+          sizeBytes: 3,
+          createdAt: DateTime(2026, 12, 27, 10, 2),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(uploadedNames, ['Lecture_1.pdf', 'Diagram.png', 'Notes.txt']);
+      expect(find.text('Lecture_1.pdf'), findsOneWidget);
+      expect(find.text('Diagram.png'), findsOneWidget);
+      expect(find.text('Notes.txt'), findsOneWidget);
+      expect(find.text('Uploaded 3 files'), findsOneWidget);
+    });
+
+    testWidgets('uploads valid files and reports skipped oversized file in multi-pick', (tester) async {
+      await tester.pumpWidget(
+        _wrapTestApp(
+          SavedFilesScreen(
+            initialItemsOverride: const [],
+            onPickFilesOverride: () async => MultiPickResult(
+              files: [
+                PickedFileData(
+                  bytes: Uint8List.fromList([1, 2]),
+                  fileName: 'Valid.pdf',
+                  sizeBytes: 2,
+                ),
+              ],
+              errors: ['"Huge.zip" is too large (20.0 MB). Maximum allowed is 15 MB.'],
+            ),
+            onUploadFileOverride: (picked, {parentId, onProgress}) async {
+              return SavedFileItem(
+                id: 'up-valid',
+                name: picked.fileName,
+                kind: 'file',
+                fileUrl: 'https://example.com/valid.pdf',
+                fileExtension: 'pdf',
+                sizeBytes: picked.sizeBytes,
+                createdAt: DateTime(2026, 12, 27, 11, 0),
+              );
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Send Files'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Valid.pdf'), findsOneWidget);
+      expect(find.textContaining('Uploaded 1 file (1 skipped:'), findsOneWidget);
     });
   });
 }
