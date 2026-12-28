@@ -977,5 +977,152 @@ void main() {
       expect(find.text('Valid.pdf'), findsOneWidget);
       expect(find.textContaining('Uploaded 1 file (1 skipped:'), findsOneWidget);
     });
+
+    testWidgets('shows full file name without truncation and opens Metadata sheet with detailed info', (tester) async {
+      const longFileName =
+          'Computer_Networks_Unit_4_Complete_Lecture_Notes_And_Solved_Papers_Final_2026.pdf';
+      final folder = SavedFileItem(
+        id: 'folder-cn',
+        name: 'Semester 4 Notes',
+        kind: 'folder',
+        createdAt: DateTime(2026, 12, 20, 9, 0),
+      );
+      final file = SavedFileItem(
+        id: 'file-cn-1',
+        name: longFileName,
+        kind: 'file',
+        parentId: 'folder-cn',
+        fileUrl: 'https://example.com/files/cn_unit_4.pdf',
+        fileExtension: 'pdf',
+        sizeBytes: 2457600,
+        sourceDevice: 'Windows',
+        createdAt: DateTime(2026, 12, 25, 14, 30),
+      );
+
+      await tester.pumpWidget(
+        _wrapTestApp(
+          SavedFilesScreen(
+            initialItemsOverride: [folder, file],
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Open folder to inspect the long-named file tile
+      await tester.tap(find.text('Semester 4 Notes'));
+      await tester.pumpAndSettle();
+
+      final tileNameFinder = find.text(longFileName);
+      expect(tileNameFinder, findsOneWidget);
+      final tileTextWidget = tester.widget<Text>(tileNameFinder);
+      expect(tileTextWidget.maxLines, isNull);
+      expect(tileTextWidget.overflow, isNull);
+
+      // Open More actions -> Metadata
+      await tester.tap(find.byTooltip('More actions').first);
+      await tester.pumpAndSettle();
+      expect(find.text('Metadata'), findsOneWidget);
+
+      await tester.tap(find.text('Metadata'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('File metadata'), findsOneWidget);
+      expect(find.text('Full name'), findsOneWidget);
+      expect(find.text('Format'), findsOneWidget);
+      expect(find.text('PDF File'), findsOneWidget);
+      expect(find.text('MIME type'), findsOneWidget);
+      expect(find.text('application/pdf'), findsOneWidget);
+      expect(find.text('Size'), findsOneWidget);
+      expect(find.textContaining('2.34 MB (2,457,600 bytes)'), findsOneWidget);
+      expect(find.text('Location'), findsOneWidget);
+      expect(find.text('My Files / Semester 4 Notes'), findsOneWidget);
+      expect(find.text('Uploaded from'), findsOneWidget);
+      expect(find.text('Windows'), findsOneWidget);
+      expect(find.text('File URL'), findsOneWidget);
+      expect(
+        find.text('https://example.com/files/cn_unit_4.pdf'),
+        findsOneWidget,
+      );
+      expect(find.text('Item ID'), findsOneWidget);
+      expect(find.text('file-cn-1'), findsOneWidget);
+      expect(find.text('Copy all metadata'), findsOneWidget);
+
+      await tester.tap(find.text('Copy all metadata'));
+      await tester.pumpAndSettle();
+      expect(find.text('Copied all metadata'), findsOneWidget);
+    });
+
+    testWidgets('Metadata sheet shows folder and note details cleanly on narrow mobile', (tester) async {
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      tester.view.physicalSize = const Size(320, 568);
+      tester.view.devicePixelRatio = 1.0;
+
+      final folder = SavedFileItem(
+        id: 'folder-1',
+        name: 'Lab Records',
+        kind: 'folder',
+        sourceDevice: 'Android',
+        createdAt: DateTime(2026, 12, 22, 11, 15),
+      );
+      final insideFile = SavedFileItem(
+        id: 'file-inside',
+        name: 'Experiment_1.png',
+        kind: 'file',
+        parentId: 'folder-1',
+        fileUrl: 'https://example.com/exp1.png',
+        fileExtension: 'png',
+        sizeBytes: 1024,
+        createdAt: DateTime(2026, 12, 22, 11, 20),
+      );
+      final note = SavedFileItem(
+        id: 'note-1',
+        name: 'Quick Exam Checklist',
+        kind: 'note',
+        textContent: 'Revise deadlocks and paging',
+        sourceDevice: 'Web',
+        createdAt: DateTime(2026, 12, 23, 18, 0),
+      );
+
+      await tester.pumpWidget(
+        MediaQuery(
+          data: MediaQueryData.fromView(tester.view).copyWith(
+            textScaler: const TextScaler.linear(1.3),
+          ),
+          child: _wrapTestApp(
+            SavedFilesScreen(
+              initialItemsOverride: [folder, insideFile, note],
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Open Metadata for folder (first item in root list)
+      await tester.tap(find.byTooltip('More actions').first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Metadata'));
+      await tester.pumpAndSettle();
+
+      expect(tester.takeException(), isNull);
+      expect(find.text('Folder metadata'), findsOneWidget);
+      expect(find.textContaining('1 direct · 1 total (1 file, 0 folders)'), findsOneWidget);
+      expect(find.text('Total size'), findsOneWidget);
+      expect(find.text('1.0 KB (1,024 bytes)'), findsOneWidget);
+
+      await tester.tap(find.byTooltip('Close'));
+      await tester.pumpAndSettle();
+
+      // Open Metadata for note (second item in root list)
+      await tester.tap(find.byTooltip('More actions').last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Metadata'));
+      await tester.pumpAndSettle();
+
+      expect(tester.takeException(), isNull);
+      expect(find.text('Note metadata'), findsOneWidget);
+      expect(find.text('Saved Note / Link'), findsOneWidget);
+      expect(find.text('27 chars · 4 words · 1 line'), findsOneWidget);
+    });
   });
 }

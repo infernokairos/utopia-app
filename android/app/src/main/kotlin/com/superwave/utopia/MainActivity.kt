@@ -1,17 +1,23 @@
 package com.superwave.utopia
 
 import android.content.ContentValues
+import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.pdf.PdfRenderer
+import android.media.AudioAttributes
 import android.media.MediaScannerConnection
 import android.os.Build
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.os.ParcelFileDescriptor
+import android.os.VibrationAttributes
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
 import android.provider.MediaStore
 import android.provider.Settings
 import android.view.WindowManager
@@ -48,6 +54,19 @@ class MainActivity : FlutterActivity() {
                 "restartApp" -> {
                     restartApp()
                     result.success(null)
+                }
+
+                "getDeviceInfo" -> {
+                    result.success(
+                        mapOf(
+                            "manufacturer" to Build.MANUFACTURER,
+                            "brand" to Build.BRAND,
+                            "model" to Build.MODEL,
+                            "release" to Build.VERSION.RELEASE,
+                            "sdkInt" to Build.VERSION.SDK_INT,
+                            "abi" to (Build.SUPPORTED_ABIS.firstOrNull() ?: ""),
+                        ),
+                    )
                 }
 
                 else -> result.notImplemented()
@@ -182,6 +201,16 @@ class MainActivity : FlutterActivity() {
                     result.success(null)
                 }
 
+                else -> result.notImplemented()
+            }
+        }
+
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "utopia_app/haptics",
+        ).setMethodCallHandler { call, result ->
+            when (call.method) {
+                "smoothSuccess" -> result.success(playSmoothSuccessHaptic())
                 else -> result.notImplemented()
             }
         }
@@ -395,6 +424,88 @@ class MainActivity : FlutterActivity() {
                 "filePath" to targetFile.absolutePath,
                 "uri" to "",
             )
+        }
+    }
+
+    private fun getActiveVibrator(): Vibrator? {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val manager = getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager
+            manager?.defaultVibrator
+        } else {
+            @Suppress("DEPRECATION")
+            getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+        }
+    }
+
+    private fun vibrateWithTouchAttributes(vibrator: Vibrator, effect: VibrationEffect) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val attrs = VibrationAttributes.Builder()
+                .setUsage(VibrationAttributes.USAGE_TOUCH)
+                .build()
+            vibrator.vibrate(effect, attrs)
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            @Suppress("DEPRECATION")
+            val attrs = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                .build()
+            @Suppress("DEPRECATION")
+            vibrator.vibrate(effect, attrs)
+        }
+    }
+
+    private fun playSmoothSuccessHaptic(): Boolean {
+        val vibrator = getActiveVibrator() ?: return false
+        if (!vibrator.hasVibrator()) return false
+
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                if (vibrator.areAllPrimitivesSupported(
+                        VibrationEffect.Composition.PRIMITIVE_QUICK_RISE,
+                        VibrationEffect.Composition.PRIMITIVE_TICK,
+                    )
+                ) {
+                    val effect = VibrationEffect.startComposition()
+                        .addPrimitive(VibrationEffect.Composition.PRIMITIVE_QUICK_RISE, 0.40f)
+                        .addPrimitive(VibrationEffect.Composition.PRIMITIVE_TICK, 0.65f, 28)
+                        .compose()
+                    vibrateWithTouchAttributes(vibrator, effect)
+                    return true
+                }
+                if (vibrator.areAllPrimitivesSupported(
+                        VibrationEffect.Composition.PRIMITIVE_LOW_TICK,
+                        VibrationEffect.Composition.PRIMITIVE_TICK,
+                    )
+                ) {
+                    val effect = VibrationEffect.startComposition()
+                        .addPrimitive(VibrationEffect.Composition.PRIMITIVE_LOW_TICK, 0.45f)
+                        .addPrimitive(VibrationEffect.Composition.PRIMITIVE_TICK, 0.70f, 44)
+                        .compose()
+                    vibrateWithTouchAttributes(vibrator, effect)
+                    return true
+                }
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                if (vibrator.areAllPrimitivesSupported(VibrationEffect.Composition.PRIMITIVE_TICK)) {
+                    val effect = VibrationEffect.startComposition()
+                        .addPrimitive(VibrationEffect.Composition.PRIMITIVE_TICK, 0.45f)
+                        .addPrimitive(VibrationEffect.Composition.PRIMITIVE_TICK, 0.70f, 52)
+                        .compose()
+                    vibrateWithTouchAttributes(vibrator, effect)
+                    return true
+                }
+            }
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && vibrator.hasAmplitudeControl()) {
+                val timings = longArrayOf(12, 14, 18, 16, 12, 38, 12, 16, 12)
+                val amplitudes = intArrayOf(28, 62, 108, 96, 42, 0, 44, 78, 28)
+                val effect = VibrationEffect.createWaveform(timings, amplitudes, -1)
+                vibrateWithTouchAttributes(vibrator, effect)
+                return true
+            }
+
+            false
+        } catch (_: Exception) {
+            false
         }
     }
 

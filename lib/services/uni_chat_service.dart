@@ -154,6 +154,7 @@ class UniChatService {
     String? senderPhotoUrl,
     required bool isAnonymous,
     Map<String, dynamic>? replyTo,
+    Object? timestamp,
   }) {
     final cleanPhotoUrl = senderPhotoUrl?.trim() ?? '';
     return <String, dynamic>{
@@ -163,7 +164,7 @@ class UniChatService {
       if (!isAnonymous && cleanPhotoUrl.isNotEmpty)
         'senderPhotoUrl': cleanPhotoUrl,
       if (isAnonymous) 'isAnonymous': true,
-      'timestamp': FieldValue.serverTimestamp(),
+      'timestamp': timestamp ?? FieldValue.serverTimestamp(),
       'views': [senderId],
       'viewCount': 1,
       'replyTo': ?replyTo,

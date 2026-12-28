@@ -829,4 +829,31 @@ class FocusDatabaseService {
       whereArgs: [id],
     );
   }
+
+  /// Deletes all Focus local records for [userId] (or all tables if [userId] is null).
+  Future<void> clearAllData({String? userId}) async {
+    try {
+      final db = await database;
+      const tables = [
+        'daily_notes',
+        'focus_user_habits',
+        'habit_completions',
+        'reminders',
+        'focus_templates',
+        'habits',
+        'habit_records',
+      ];
+      await db.transaction((txn) async {
+        for (final table in tables) {
+          if (userId != null && userId.isNotEmpty) {
+            await txn.delete(table, where: 'user_id = ?', whereArgs: [userId]);
+          } else {
+            await txn.delete(table);
+          }
+        }
+      });
+    } catch (e) {
+      debugPrint('FocusDatabaseService.clearAllData error: $e');
+    }
+  }
 }

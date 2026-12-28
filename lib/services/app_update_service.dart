@@ -298,23 +298,39 @@ class AppUpdateService {
     }
   }
 
-  /// Launch Google Play Store or custom download URL
+  /// Launch Google Play Store or custom download URL.
+  ///
+  /// Uses the HTTPS Play Store URL directly (preferring a non-browser app
+  /// handoff first on Android) instead of trying `market://` first, because
+  /// OEM app stores (e.g. Oppo/Realme/Xiaomi App Market) often hijack
+  /// `market://` links and show "app is unpublished".
   static Future<bool> openStore({String? customUrl}) async {
     final targetUrl =
         (customUrl != null && customUrl.isNotEmpty) ? customUrl : defaultStoreUrl;
 
-    if (Platform.isAndroid && targetUrl == defaultStoreUrl) {
-      try {
-        final marketUri = Uri.parse(defaultMarketUrl);
-        if (await launchUrl(marketUri, mode: LaunchMode.externalApplication)) {
-          return true;
-        }
-      } catch (_) {}
-    }
-
     try {
       final uri = Uri.parse(targetUrl);
-      return await launchUrl(uri, mode: LaunchMode.externalApplication);
+
+      if (!kIsWeb && Platform.isAndroid && uri.host == 'play.google.com') {
+        try {
+          if (await launchUrl(
+            uri,
+            mode: LaunchMode.externalNonBrowserApplication,
+          )) {
+            return true;
+          }
+        } catch (_) {}
+      }
+
+      if (await launchUrl(uri, mode: LaunchMode.externalApplication)) {
+        return true;
+      }
+
+      if (!kIsWeb && Platform.isAndroid && targetUrl == defaultStoreUrl) {
+        final marketUri = Uri.parse(defaultMarketUrl);
+        return await launchUrl(marketUri, mode: LaunchMode.externalApplication);
+      }
+      return false;
     } catch (e) {
       debugPrint('AppUpdateService.openStore error: $e');
       return false;

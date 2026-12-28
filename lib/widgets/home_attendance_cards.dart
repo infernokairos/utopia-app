@@ -190,9 +190,16 @@ class HomeAttendanceSnapshot {
     this.trendPoints = const [],
   });
 
+  bool get isNotListed =>
+      hasSelectedUniversity &&
+      isConnected &&
+      ((overallPercentage != null && overallPercentage! > 100.0) ||
+          (totalClasses > 0 && totalAttended > totalClasses));
+
   bool get hasPercentage =>
       hasSelectedUniversity &&
       isConnected &&
+      !isNotListed &&
       overallPercentage != null &&
       overallPercentage! > 0;
 
@@ -368,6 +375,20 @@ class HomeAttendancePrefs {
       await prefs.setBool(colorByPctKey, enabled);
     } catch (_) {}
   }
+
+  /// Resets in-memory and persisted home attendance preferences & snapshot.
+  static Future<void> reset() async {
+    variantNotifier.value = HomeAttendanceVariant.gyroShip;
+    colorByPercentageNotifier.value = true;
+    cachedSnapshot = null;
+    _loaded = false;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.remove(variantKey);
+      await prefs.remove(colorByPctKey);
+      await prefs.remove(cachedSnapshotKey);
+    } catch (_) {}
+  }
 }
 
 /// Maps attendance percentage to red / orange / yellow / green tiers, or falls
@@ -457,6 +478,7 @@ class HomeAttendanceCardHost extends StatelessWidget {
   final ValueChanged<HomeAttendanceVariant>? onVariantChanged;
   final HomeAttendanceSnapshot snapshot;
   final VoidCallback onTap;
+  final VoidCallback? onLongPress;
   final bool showSwitcher;
   final bool colorByPercentage;
 
@@ -466,6 +488,7 @@ class HomeAttendanceCardHost extends StatelessWidget {
     this.onVariantChanged,
     required this.snapshot,
     required this.onTap,
+    this.onLongPress,
     this.showSwitcher = false,
     this.colorByPercentage = true,
   });
@@ -483,101 +506,121 @@ class HomeAttendanceCardHost extends StatelessWidget {
           HomeAttendanceVariant.editorialSplit => _EditorialSplitCard(
             snapshot: snapshot,
             onTap: onTap,
+            onLongPress: onLongPress,
             colorByPercentage: colorByPercentage,
           ),
           HomeAttendanceVariant.tonalInk => _TonalInkCard(
             snapshot: snapshot,
             onTap: onTap,
+            onLongPress: onLongPress,
             colorByPercentage: colorByPercentage,
           ),
           HomeAttendanceVariant.utopiaNative => _UtopiaNativeCard(
             snapshot: snapshot,
             onTap: onTap,
+            onLongPress: onLongPress,
             colorByPercentage: colorByPercentage,
           ),
           HomeAttendanceVariant.thinArc => _ThinArcCard(
             snapshot: snapshot,
             onTap: onTap,
+            onLongPress: onLongPress,
             colorByPercentage: colorByPercentage,
           ),
           HomeAttendanceVariant.verticalMist => _VerticalMistCard(
             snapshot: snapshot,
             onTap: onTap,
+            onLongPress: onLongPress,
             colorByPercentage: colorByPercentage,
           ),
           HomeAttendanceVariant.cleanLedger => _CleanLedgerCard(
             snapshot: snapshot,
             onTap: onTap,
+            onLongPress: onLongPress,
             colorByPercentage: colorByPercentage,
           ),
           HomeAttendanceVariant.splitGroove => _SplitGrooveCard(
             snapshot: snapshot,
             onTap: onTap,
+            onLongPress: onLongPress,
             colorByPercentage: colorByPercentage,
           ),
           HomeAttendanceVariant.serifGlow => _SerifGlowCard(
             snapshot: snapshot,
             onTap: onTap,
+            onLongPress: onLongPress,
             colorByPercentage: colorByPercentage,
           ),
           HomeAttendanceVariant.tickMeter => _TickMeterCard(
             snapshot: snapshot,
             onTap: onTap,
+            onLongPress: onLongPress,
             colorByPercentage: colorByPercentage,
           ),
           HomeAttendanceVariant.miniRing => _MiniRingCard(
             snapshot: snapshot,
             onTap: onTap,
+            onLongPress: onLongPress,
             colorByPercentage: colorByPercentage,
           ),
           HomeAttendanceVariant.caliperRule => _CaliperRuleCard(
             snapshot: snapshot,
             onTap: onTap,
+            onLongPress: onLongPress,
             colorByPercentage: colorByPercentage,
           ),
           HomeAttendanceVariant.diagonalWash => _DiagonalWashCard(
             snapshot: snapshot,
             onTap: onTap,
+            onLongPress: onLongPress,
             colorByPercentage: colorByPercentage,
           ),
           HomeAttendanceVariant.dotMatrix => _DotMatrixCard(
             snapshot: snapshot,
             onTap: onTap,
+            onLongPress: onLongPress,
             colorByPercentage: colorByPercentage,
           ),
           HomeAttendanceVariant.skipFolio => _SkipFolioCard(
             snapshot: snapshot,
             onTap: onTap,
+            onLongPress: onLongPress,
             colorByPercentage: colorByPercentage,
           ),
           HomeAttendanceVariant.gyroShip => _GyroShipCard(
             snapshot: snapshot,
             onTap: onTap,
+            onLongPress: onLongPress,
             colorByPercentage: colorByPercentage,
           ),
           HomeAttendanceVariant.gyroDunes => _GyroDunesCard(
             snapshot: snapshot,
             onTap: onTap,
+            onLongPress: onLongPress,
             colorByPercentage: colorByPercentage,
           ),
           HomeAttendanceVariant.gyroOrbit => _GyroOrbitCard(
             snapshot: snapshot,
             onTap: onTap,
+            onLongPress: onLongPress,
             colorByPercentage: colorByPercentage,
           ),
           HomeAttendanceVariant.gyroAurora => _GyroAuroraCard(
             snapshot: snapshot,
             onTap: onTap,
+            onLongPress: onLongPress,
             colorByPercentage: colorByPercentage,
           ),
           HomeAttendanceVariant.gyroBalloon => _GyroBalloonCard(
             snapshot: snapshot,
             onTap: onTap,
+            onLongPress: onLongPress,
             colorByPercentage: colorByPercentage,
           ),
           HomeAttendanceVariant.gyroPond => _GyroPondCard(
             snapshot: snapshot,
             onTap: onTap,
+            onLongPress: onLongPress,
             colorByPercentage: colorByPercentage,
           ),
         },
@@ -643,11 +686,13 @@ class HomeAttendanceCardHost extends StatelessWidget {
 class _UtopiaNativeCard extends StatelessWidget {
   final HomeAttendanceSnapshot snapshot;
   final VoidCallback onTap;
+  final VoidCallback? onLongPress;
   final bool colorByPercentage;
 
   const _UtopiaNativeCard({
     required this.snapshot,
     required this.onTap,
+    this.onLongPress,
     this.colorByPercentage = true,
   });
 
@@ -666,6 +711,8 @@ class _UtopiaNativeCard extends StatelessWidget {
       subtitle = 'Select university';
     } else if (!snapshot.isConnected) {
       subtitle = 'Connect portal';
+    } else if (snapshot.isNotListed) {
+      subtitle = 'Attendance is not listed currently';
     } else if (snapshot.lastFetched != null) {
       subtitle = 'Synced ${_formatOriginalDate(snapshot.lastFetched!)}';
     } else {
@@ -678,6 +725,7 @@ class _UtopiaNativeCard extends StatelessWidget {
       color: Colors.transparent,
       child: InkWell(
         onTap: onTap,
+        onLongPress: onLongPress,
         borderRadius: BorderRadius.circular(20),
         child: Ink(
           decoration: BoxDecoration(
@@ -741,11 +789,13 @@ class _UtopiaNativeCard extends StatelessWidget {
 class _EditorialSplitCard extends StatelessWidget {
   final HomeAttendanceSnapshot snapshot;
   final VoidCallback onTap;
+  final VoidCallback? onLongPress;
   final bool colorByPercentage;
 
   const _EditorialSplitCard({
     required this.snapshot,
     required this.onTap,
+    this.onLongPress,
     this.colorByPercentage = true,
   });
 
@@ -755,6 +805,7 @@ class _EditorialSplitCard extends StatelessWidget {
       return _UtopiaNativeCard(
         snapshot: snapshot,
         onTap: onTap,
+        onLongPress: onLongPress,
         colorByPercentage: colorByPercentage,
       );
     }
@@ -804,6 +855,7 @@ class _EditorialSplitCard extends StatelessWidget {
           color: Colors.transparent,
           child: InkWell(
             onTap: onTap,
+            onLongPress: onLongPress,
             borderRadius: BorderRadius.circular(20),
             child: ClipRRect(
               borderRadius: BorderRadius.circular(20),
@@ -1022,11 +1074,13 @@ class _EdgeHairlinePainter extends CustomPainter {
 class _TonalInkCard extends StatelessWidget {
   final HomeAttendanceSnapshot snapshot;
   final VoidCallback onTap;
+  final VoidCallback? onLongPress;
   final bool colorByPercentage;
 
   const _TonalInkCard({
     required this.snapshot,
     required this.onTap,
+    this.onLongPress,
     this.colorByPercentage = true,
   });
 
@@ -1036,6 +1090,7 @@ class _TonalInkCard extends StatelessWidget {
       return _UtopiaNativeCard(
         snapshot: snapshot,
         onTap: onTap,
+        onLongPress: onLongPress,
         colorByPercentage: colorByPercentage,
       );
     }
@@ -1056,6 +1111,7 @@ class _TonalInkCard extends StatelessWidget {
       color: Colors.transparent,
       child: InkWell(
         onTap: onTap,
+        onLongPress: onLongPress,
         borderRadius: BorderRadius.circular(20),
         child: ClipRRect(
           borderRadius: BorderRadius.circular(20),
@@ -1176,11 +1232,13 @@ class _TonalLevelPainter extends CustomPainter {
 class _ThinArcCard extends StatelessWidget {
   final HomeAttendanceSnapshot snapshot;
   final VoidCallback onTap;
+  final VoidCallback? onLongPress;
   final bool colorByPercentage;
 
   const _ThinArcCard({
     required this.snapshot,
     required this.onTap,
+    this.onLongPress,
     this.colorByPercentage = true,
   });
 
@@ -1190,6 +1248,7 @@ class _ThinArcCard extends StatelessWidget {
       return _UtopiaNativeCard(
         snapshot: snapshot,
         onTap: onTap,
+        onLongPress: onLongPress,
         colorByPercentage: colorByPercentage,
       );
     }
@@ -1208,6 +1267,7 @@ class _ThinArcCard extends StatelessWidget {
       color: Colors.transparent,
       child: InkWell(
         onTap: onTap,
+        onLongPress: onLongPress,
         borderRadius: BorderRadius.circular(20),
         child: Ink(
           decoration: BoxDecoration(
@@ -1366,11 +1426,13 @@ class _ThinHalfArcPainter extends CustomPainter {
 class _VerticalMistCard extends StatelessWidget {
   final HomeAttendanceSnapshot snapshot;
   final VoidCallback onTap;
+  final VoidCallback? onLongPress;
   final bool colorByPercentage;
 
   const _VerticalMistCard({
     required this.snapshot,
     required this.onTap,
+    this.onLongPress,
     this.colorByPercentage = true,
   });
 
@@ -1380,6 +1442,7 @@ class _VerticalMistCard extends StatelessWidget {
       return _UtopiaNativeCard(
         snapshot: snapshot,
         onTap: onTap,
+        onLongPress: onLongPress,
         colorByPercentage: colorByPercentage,
       );
     }
@@ -1398,6 +1461,7 @@ class _VerticalMistCard extends StatelessWidget {
       color: Colors.transparent,
       child: InkWell(
         onTap: onTap,
+        onLongPress: onLongPress,
         borderRadius: BorderRadius.circular(20),
         child: ClipRRect(
           borderRadius: BorderRadius.circular(20),
@@ -1555,11 +1619,13 @@ class _VerticalMistPainter extends CustomPainter {
 class _CleanLedgerCard extends StatelessWidget {
   final HomeAttendanceSnapshot snapshot;
   final VoidCallback onTap;
+  final VoidCallback? onLongPress;
   final bool colorByPercentage;
 
   const _CleanLedgerCard({
     required this.snapshot,
     required this.onTap,
+    this.onLongPress,
     this.colorByPercentage = true,
   });
 
@@ -1569,6 +1635,7 @@ class _CleanLedgerCard extends StatelessWidget {
       return _UtopiaNativeCard(
         snapshot: snapshot,
         onTap: onTap,
+        onLongPress: onLongPress,
         colorByPercentage: colorByPercentage,
       );
     }
@@ -1595,6 +1662,7 @@ class _CleanLedgerCard extends StatelessWidget {
           color: Colors.transparent,
           child: InkWell(
             onTap: onTap,
+            onLongPress: onLongPress,
             borderRadius: BorderRadius.circular(20),
             child: Ink(
               decoration: BoxDecoration(
@@ -1698,11 +1766,13 @@ class _CleanLedgerCard extends StatelessWidget {
 class _SplitGrooveCard extends StatelessWidget {
   final HomeAttendanceSnapshot snapshot;
   final VoidCallback onTap;
+  final VoidCallback? onLongPress;
   final bool colorByPercentage;
 
   const _SplitGrooveCard({
     required this.snapshot,
     required this.onTap,
+    this.onLongPress,
     this.colorByPercentage = true,
   });
 
@@ -1712,6 +1782,7 @@ class _SplitGrooveCard extends StatelessWidget {
       return _UtopiaNativeCard(
         snapshot: snapshot,
         onTap: onTap,
+        onLongPress: onLongPress,
         colorByPercentage: colorByPercentage,
       );
     }
@@ -1732,6 +1803,7 @@ class _SplitGrooveCard extends StatelessWidget {
       color: Colors.transparent,
       child: InkWell(
         onTap: onTap,
+        onLongPress: onLongPress,
         borderRadius: BorderRadius.circular(20),
         child: Ink(
           decoration: BoxDecoration(
@@ -1872,11 +1944,13 @@ class _GrooveTrackPainter extends CustomPainter {
 class _SerifGlowCard extends StatelessWidget {
   final HomeAttendanceSnapshot snapshot;
   final VoidCallback onTap;
+  final VoidCallback? onLongPress;
   final bool colorByPercentage;
 
   const _SerifGlowCard({
     required this.snapshot,
     required this.onTap,
+    this.onLongPress,
     this.colorByPercentage = true,
   });
 
@@ -1886,6 +1960,7 @@ class _SerifGlowCard extends StatelessWidget {
       return _UtopiaNativeCard(
         snapshot: snapshot,
         onTap: onTap,
+        onLongPress: onLongPress,
         colorByPercentage: colorByPercentage,
       );
     }
@@ -1905,6 +1980,7 @@ class _SerifGlowCard extends StatelessWidget {
       color: Colors.transparent,
       child: InkWell(
         onTap: onTap,
+        onLongPress: onLongPress,
         borderRadius: BorderRadius.circular(22),
         child: ClipRRect(
           borderRadius: BorderRadius.circular(22),
@@ -1925,48 +2001,71 @@ class _SerifGlowCard extends StatelessWidget {
                 ],
               ),
             ),
-            padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 20),
-            child: Row(
-              children: [
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'Attendance',
-                        style: GoogleFonts.newsreader(
-                          fontSize: 25,
-                          fontWeight: FontWeight.w600,
-                          fontStyle: FontStyle.italic,
-                          letterSpacing: -0.4,
-                          height: 1.05,
-                          color: cs.onSurface,
+            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 18),
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                return Row(
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          FittedBox(
+                            fit: BoxFit.scaleDown,
+                            alignment: Alignment.centerLeft,
+                            child: Text(
+                              'Attendance',
+                              maxLines: 1,
+                              softWrap: false,
+                              style: GoogleFonts.newsreader(
+                                fontSize: 21,
+                                fontWeight: FontWeight.w600,
+                                fontStyle: FontStyle.italic,
+                                letterSpacing: -0.35,
+                                height: 1.15,
+                                color: cs.onSurface,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(height: 3),
+                          Text(
+                            '${snapshot.compactStatus} · $syncText',
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: GoogleFonts.inter(
+                              fontSize: 12,
+                              color: muted,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    ConstrainedBox(
+                      constraints: BoxConstraints(
+                        maxWidth: constraints.maxWidth * 0.40,
+                      ),
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        alignment: Alignment.centerRight,
+                        child: _animatedHomePct(
+                          snapshot,
+                          style: GoogleFonts.robotoFlex(
+                            fontSize: 25,
+                            fontWeight: FontWeight.w800,
+                            letterSpacing: -0.8,
+                            color: tone,
+                            fontFeatures: const [FontFeature.tabularFigures()],
+                          ),
                         ),
                       ),
-                      const SizedBox(height: 4),
-                      Text(
-                        '${snapshot.compactStatus} · $syncText',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: GoogleFonts.inter(fontSize: 12.5, color: muted),
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(width: 12),
-                _animatedHomePct(
-                  snapshot,
-                  style: GoogleFonts.robotoFlex(
-                    fontSize: 32,
-                    fontWeight: FontWeight.w800,
-                    letterSpacing: -1.0,
-                    color: tone,
-                    fontFeatures: const [FontFeature.tabularFigures()],
-                  ),
-                ),
-                const SizedBox(width: 4),
-                Icon(Icons.chevron_right_rounded, size: 20, color: muted),
-              ],
+                    ),
+                    const SizedBox(width: 4),
+                    Icon(Icons.chevron_right_rounded, size: 20, color: muted),
+                  ],
+                );
+              },
             ),
           ),
         ),
@@ -1981,11 +2080,13 @@ class _SerifGlowCard extends StatelessWidget {
 class _TickMeterCard extends StatelessWidget {
   final HomeAttendanceSnapshot snapshot;
   final VoidCallback onTap;
+  final VoidCallback? onLongPress;
   final bool colorByPercentage;
 
   const _TickMeterCard({
     required this.snapshot,
     required this.onTap,
+    this.onLongPress,
     this.colorByPercentage = true,
   });
 
@@ -1995,6 +2096,7 @@ class _TickMeterCard extends StatelessWidget {
       return _UtopiaNativeCard(
         snapshot: snapshot,
         onTap: onTap,
+        onLongPress: onLongPress,
         colorByPercentage: colorByPercentage,
       );
     }
@@ -2046,6 +2148,7 @@ class _TickMeterCard extends StatelessWidget {
           color: Colors.transparent,
           child: InkWell(
             onTap: onTap,
+            onLongPress: onLongPress,
             borderRadius: BorderRadius.circular(20),
             child: Ink(
               decoration: BoxDecoration(
@@ -2143,12 +2246,14 @@ class _TickMeterCard extends StatelessWidget {
 /// Shared stroke-free surface shell for minimal card variants.
 class _SurfaceCardShell extends StatelessWidget {
   final VoidCallback onTap;
+  final VoidCallback? onLongPress;
   final Gradient? gradient;
   final EdgeInsetsGeometry padding;
   final Widget child;
 
   const _SurfaceCardShell({
     required this.onTap,
+    this.onLongPress,
     this.gradient,
     this.padding = const EdgeInsets.symmetric(horizontal: 20, vertical: 18),
     required this.child,
@@ -2161,6 +2266,7 @@ class _SurfaceCardShell extends StatelessWidget {
       color: Colors.transparent,
       child: InkWell(
         onTap: onTap,
+        onLongPress: onLongPress,
         borderRadius: BorderRadius.circular(20),
         child: Ink(
           decoration: BoxDecoration(
@@ -2183,11 +2289,13 @@ class _SurfaceCardShell extends StatelessWidget {
 class _MiniRingCard extends StatelessWidget {
   final HomeAttendanceSnapshot snapshot;
   final VoidCallback onTap;
+  final VoidCallback? onLongPress;
   final bool colorByPercentage;
 
   const _MiniRingCard({
     required this.snapshot,
     required this.onTap,
+    this.onLongPress,
     this.colorByPercentage = true,
   });
 
@@ -2197,6 +2305,7 @@ class _MiniRingCard extends StatelessWidget {
       return _UtopiaNativeCard(
         snapshot: snapshot,
         onTap: onTap,
+        onLongPress: onLongPress,
         colorByPercentage: colorByPercentage,
       );
     }
@@ -2212,6 +2321,7 @@ class _MiniRingCard extends StatelessWidget {
 
     return _SurfaceCardShell(
       onTap: onTap,
+      onLongPress: onLongPress,
       child: Row(
         children: [
           SizedBox(
@@ -2332,11 +2442,13 @@ class _MiniRingPainter extends CustomPainter {
 class _CaliperRuleCard extends StatelessWidget {
   final HomeAttendanceSnapshot snapshot;
   final VoidCallback onTap;
+  final VoidCallback? onLongPress;
   final bool colorByPercentage;
 
   const _CaliperRuleCard({
     required this.snapshot,
     required this.onTap,
+    this.onLongPress,
     this.colorByPercentage = true,
   });
 
@@ -2346,6 +2458,7 @@ class _CaliperRuleCard extends StatelessWidget {
       return _UtopiaNativeCard(
         snapshot: snapshot,
         onTap: onTap,
+        onLongPress: onLongPress,
         colorByPercentage: colorByPercentage,
       );
     }
@@ -2361,6 +2474,7 @@ class _CaliperRuleCard extends StatelessWidget {
 
     return _SurfaceCardShell(
       onTap: onTap,
+      onLongPress: onLongPress,
       padding: const EdgeInsets.fromLTRB(20, 18, 20, 16),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -2493,11 +2607,13 @@ class _CaliperRulePainter extends CustomPainter {
 class _DiagonalWashCard extends StatelessWidget {
   final HomeAttendanceSnapshot snapshot;
   final VoidCallback onTap;
+  final VoidCallback? onLongPress;
   final bool colorByPercentage;
 
   const _DiagonalWashCard({
     required this.snapshot,
     required this.onTap,
+    this.onLongPress,
     this.colorByPercentage = true,
   });
 
@@ -2507,6 +2623,7 @@ class _DiagonalWashCard extends StatelessWidget {
       return _UtopiaNativeCard(
         snapshot: snapshot,
         onTap: onTap,
+        onLongPress: onLongPress,
         colorByPercentage: colorByPercentage,
       );
     }
@@ -2521,6 +2638,7 @@ class _DiagonalWashCard extends StatelessWidget {
 
     return _SurfaceCardShell(
       onTap: onTap,
+      onLongPress: onLongPress,
       padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 20),
       gradient: LinearGradient(
         begin: Alignment.topLeft,
@@ -2595,11 +2713,13 @@ class _DiagonalWashCard extends StatelessWidget {
 class _DotMatrixCard extends StatelessWidget {
   final HomeAttendanceSnapshot snapshot;
   final VoidCallback onTap;
+  final VoidCallback? onLongPress;
   final bool colorByPercentage;
 
   const _DotMatrixCard({
     required this.snapshot,
     required this.onTap,
+    this.onLongPress,
     this.colorByPercentage = true,
   });
 
@@ -2609,6 +2729,7 @@ class _DotMatrixCard extends StatelessWidget {
       return _UtopiaNativeCard(
         snapshot: snapshot,
         onTap: onTap,
+        onLongPress: onLongPress,
         colorByPercentage: colorByPercentage,
       );
     }
@@ -2641,6 +2762,7 @@ class _DotMatrixCard extends StatelessWidget {
 
         return _SurfaceCardShell(
           onTap: onTap,
+          onLongPress: onLongPress,
           child: isWide
               ? Row(
                   children: [
@@ -2792,11 +2914,13 @@ class _DotMatrixPainter extends CustomPainter {
 class _SkipFolioCard extends StatelessWidget {
   final HomeAttendanceSnapshot snapshot;
   final VoidCallback onTap;
+  final VoidCallback? onLongPress;
   final bool colorByPercentage;
 
   const _SkipFolioCard({
     required this.snapshot,
     required this.onTap,
+    this.onLongPress,
     this.colorByPercentage = true,
   });
 
@@ -2806,6 +2930,7 @@ class _SkipFolioCard extends StatelessWidget {
       return _UtopiaNativeCard(
         snapshot: snapshot,
         onTap: onTap,
+        onLongPress: onLongPress,
         colorByPercentage: colorByPercentage,
       );
     }
@@ -2821,6 +2946,7 @@ class _SkipFolioCard extends StatelessWidget {
 
     return _SurfaceCardShell(
       onTap: onTap,
+      onLongPress: onLongPress,
       child: Row(
         children: [
           Expanded(
@@ -3248,6 +3374,7 @@ class _MotionAttendanceCardShell extends StatelessWidget {
   final bool colorByPercentage;
   final Animation<double> animation;
   final VoidCallback onTap;
+  final VoidCallback? onLongPress;
   final CustomPainter Function(
     double progress,
     Color tone,
@@ -3261,6 +3388,7 @@ class _MotionAttendanceCardShell extends StatelessWidget {
     required this.colorByPercentage,
     required this.animation,
     required this.onTap,
+    this.onLongPress,
     required this.painterBuilder,
   });
 
@@ -3295,6 +3423,8 @@ class _MotionAttendanceCardShell extends StatelessWidget {
       subtitle = 'Select university';
     } else if (!s.isConnected) {
       subtitle = 'Tap to link college portal';
+    } else if (s.isNotListed) {
+      subtitle = 'Attendance is not listed currently';
     } else if (s.overallPercentage == null) {
       subtitle = 'Fetching latest data...';
     } else if (s.compactStatus.isNotEmpty) {
@@ -3317,6 +3447,7 @@ class _MotionAttendanceCardShell extends StatelessWidget {
       clipBehavior: Clip.antiAlias,
       child: InkWell(
         onTap: onTap,
+        onLongPress: onLongPress,
         borderRadius: BorderRadius.circular(24),
         child: AnimatedBuilder(
           animation: animation,
@@ -3553,11 +3684,13 @@ class _MotionAttendanceCardShell extends StatelessWidget {
 class _GyroShipCard extends StatefulWidget {
   final HomeAttendanceSnapshot snapshot;
   final VoidCallback onTap;
+  final VoidCallback? onLongPress;
   final bool colorByPercentage;
 
   const _GyroShipCard({
     required this.snapshot,
     required this.onTap,
+    this.onLongPress,
     this.colorByPercentage = true,
   });
 
@@ -3627,6 +3760,7 @@ class _GyroShipCardState extends State<_GyroShipCard>
         triggerTapImpulse();
         widget.onTap();
       },
+      onLongPress: widget.onLongPress,
       painterBuilder: (progress, tone, fillPct, isDark) => _LiquidWavePainter(
         color: tone,
         progress: progress,
@@ -4057,11 +4191,13 @@ class _LiquidWavePainter extends CustomPainter {
 class _GyroDunesCard extends StatefulWidget {
   final HomeAttendanceSnapshot snapshot;
   final VoidCallback onTap;
+  final VoidCallback? onLongPress;
   final bool colorByPercentage;
 
   const _GyroDunesCard({
     required this.snapshot,
     required this.onTap,
+    this.onLongPress,
     this.colorByPercentage = true,
   });
 
@@ -4109,6 +4245,7 @@ class _GyroDunesCardState extends State<_GyroDunesCard>
         triggerTapImpulse();
         widget.onTap();
       },
+      onLongPress: widget.onLongPress,
       painterBuilder: (progress, tone, fillPct, isDark) => _DunesPainter(
         color: tone,
         progress: progress,
@@ -4464,11 +4601,13 @@ class _DunesPainter extends CustomPainter {
 class _GyroOrbitCard extends StatefulWidget {
   final HomeAttendanceSnapshot snapshot;
   final VoidCallback onTap;
+  final VoidCallback? onLongPress;
   final bool colorByPercentage;
 
   const _GyroOrbitCard({
     required this.snapshot,
     required this.onTap,
+    this.onLongPress,
     this.colorByPercentage = true,
   });
 
@@ -4503,6 +4642,7 @@ class _GyroOrbitCardState extends State<_GyroOrbitCard>
         triggerTapImpulse();
         widget.onTap();
       },
+      onLongPress: widget.onLongPress,
       painterBuilder: (progress, tone, fillPct, isDark) => _OrbitPainter(
         color: tone,
         progress: progress,
@@ -4702,11 +4842,13 @@ class _OrbitPainter extends CustomPainter {
 class _GyroAuroraCard extends StatefulWidget {
   final HomeAttendanceSnapshot snapshot;
   final VoidCallback onTap;
+  final VoidCallback? onLongPress;
   final bool colorByPercentage;
 
   const _GyroAuroraCard({
     required this.snapshot,
     required this.onTap,
+    this.onLongPress,
     this.colorByPercentage = true,
   });
 
@@ -4736,6 +4878,7 @@ class _GyroAuroraCardState extends State<_GyroAuroraCard>
         triggerTapImpulse();
         widget.onTap();
       },
+      onLongPress: widget.onLongPress,
       painterBuilder: (progress, tone, fillPct, isDark) => _AuroraPainter(
         color: tone,
         progress: progress,
@@ -5020,11 +5163,13 @@ class _AuroraPainter extends CustomPainter {
 class _GyroBalloonCard extends StatefulWidget {
   final HomeAttendanceSnapshot snapshot;
   final VoidCallback onTap;
+  final VoidCallback? onLongPress;
   final bool colorByPercentage;
 
   const _GyroBalloonCard({
     required this.snapshot,
     required this.onTap,
+    this.onLongPress,
     this.colorByPercentage = true,
   });
 
@@ -5073,6 +5218,7 @@ class _GyroBalloonCardState extends State<_GyroBalloonCard>
         triggerTapImpulse();
         widget.onTap();
       },
+      onLongPress: widget.onLongPress,
       painterBuilder: (progress, tone, fillPct, isDark) => _BalloonPainter(
         color: tone,
         progress: progress,
@@ -5378,11 +5524,13 @@ class _BalloonPainter extends CustomPainter {
 class _GyroPondCard extends StatefulWidget {
   final HomeAttendanceSnapshot snapshot;
   final VoidCallback onTap;
+  final VoidCallback? onLongPress;
   final bool colorByPercentage;
 
   const _GyroPondCard({
     required this.snapshot,
     required this.onTap,
+    this.onLongPress,
     this.colorByPercentage = true,
   });
 
@@ -5550,6 +5698,7 @@ class _GyroPondCardState extends State<_GyroPondCard>
         triggerTapImpulse();
         widget.onTap();
       },
+      onLongPress: widget.onLongPress,
       painterBuilder: (progress, tone, fillPct, isDark) => _PondPainter(
         color: tone,
         progress: progress,
@@ -6011,6 +6160,7 @@ class _AttendanceCardStyleSheet extends StatelessWidget {
                                     showSwitcher: false,
                                     colorByPercentage: colorByPct,
                                     onTap: () async {
+                                      HapticFeedback.selectionClick();
                                       await HomeAttendancePrefs.setVariant(v);
                                       if (context.mounted) {
                                         Navigator.pop(context, v);

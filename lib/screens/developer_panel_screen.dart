@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
@@ -12,6 +14,7 @@ import '../services/do_you_know_service.dart';
 import '../services/moderation_service.dart';
 import '../services/moderator_verification_service.dart';
 import '../services/notification_service.dart';
+import '../services/rate_app_service.dart';
 import '../services/role_service.dart';
 import '../services/uni_chat_service.dart';
 import '../services/writer_firestore_service.dart';
@@ -75,6 +78,7 @@ class _DeveloperPanelScreenState extends State<DeveloperPanelScreen> {
     _roleLoading = cached == null;
     _loadRole();
     if (!widget.adminOnlyMode) {
+      unawaited(RateAppService.instance.ensureLoaded());
       WidgetsBinding.instance.addPostFrameCallback((_) {
         _loadStats();
         _loadUpdateConfig();
@@ -434,6 +438,34 @@ class _DeveloperPanelScreenState extends State<DeveloperPanelScreen> {
       message: "Reset 'Do you know?' tips for this device",
       tone: UtopiaSnackBarTone.success,
     );
+  }
+
+  Future<void> _resetRateAppForSelf() async {
+    HapticFeedback.lightImpact();
+    await RateAppService.instance.resetForSelf();
+    if (!mounted) return;
+    showUtopiaSnackBar(
+      context,
+      message: "Reset 'Rate on Play Store' pop-up — armed for next launch",
+      tone: UtopiaSnackBarTone.success,
+    );
+  }
+
+  Future<void> _previewRateAppPopup() async {
+    HapticFeedback.selectionClick();
+    await RateAppService.instance.showRateDialog(context);
+  }
+
+  String _rateAppStatusText(RateAppService svc) {
+    return switch (svc.status) {
+      RateAppStatus.rated => 'Already rated · Tap to reset',
+      RateAppStatus.permanentlyDismissed =>
+        'Disabled on this device · Tap to reset',
+      RateAppStatus.snoozed => 'Snoozed for later · Tap to reset',
+      RateAppStatus.eligible => svc.forceNextPrompt
+          ? 'Armed for next open · Tap to reset'
+          : 'Active (${svc.openCount}/${RateAppService.minOpensBeforeFirstPrompt} opens) · Tap to reset',
+    };
   }
 
   Future<void> _triggerPopupEvent() async {
@@ -933,14 +965,49 @@ class _DeveloperPanelScreenState extends State<DeveloperPanelScreen> {
                             final svc = DoYouKnowService.instance;
                             final statusText = svc.isPermanentlyDisabled
                                 ? 'Disabled on this device · Tap to restore'
-                                : (svc.hasSessionDismissals
-                                    ? 'Some boxes hidden · Tap to reset'
-                                    : 'Active on this device · Tap to reset');
+                                : (svc.hasPermanentlyDisabledSections
+                                    ? '${svc.permanentlyDisabledSections.length} hidden permanently · Tap to reset'
+                                    : (svc.hasSessionDismissals
+                                        ? 'Some boxes hidden · Tap to reset'
+                                        : 'Active on this device · Tap to reset'));
                             return _ControlTile(
                               icon: Icons.tips_and_updates_outlined,
                               title: "Reset 'Do you know?' (self)",
                               subtitle: statusText,
                               onTap: _resetDoYouKnowForSelf,
+                            );
+                          },
+                        ),
+                        ListenableBuilder(
+                          listenable: RateAppService.instance,
+                          builder: (context, _) {
+                            final svc = RateAppService.instance;
+                            return _ControlTile(
+                              icon: Icons.star_outline_rounded,
+                              title: "Reset 'Rate on Play Store' (self)",
+                              subtitle: _rateAppStatusText(svc),
+                              trailing: TextButton(
+                                onPressed: _previewRateAppPopup,
+                                style: TextButton.styleFrom(
+                                  foregroundColor: cs.primary,
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 10,
+                                    vertical: 6,
+                                  ),
+                                  minimumSize: Size.zero,
+                                  tapTargetSize:
+                                      MaterialTapTargetSize.shrinkWrap,
+                                  shape: const StadiumBorder(),
+                                ),
+                                child: Text(
+                                  'Test',
+                                  style: GoogleFonts.inter(
+                                    fontSize: 12.5,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ),
+                              onTap: _resetRateAppForSelf,
                             );
                           },
                         ),

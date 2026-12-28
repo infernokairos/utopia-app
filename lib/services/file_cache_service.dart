@@ -196,4 +196,14 @@ class FileCacheService {
 
     return false;
   }
+
+  /// Removes all locally cached downloaded files in `utopia_cache`.
+  Future<void> clearAll() async {
+    try {
+      final dir = Directory(await _cacheDir());
+      if (await dir.exists()) {
+        await dir.delete(recursive: true);
+      }
+    } catch (_) {}
+  }
 }

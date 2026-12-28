@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
 
 import '../main.dart';
+import '../models/user_timetable.dart';
 import '../theme/attendance_colors.dart';
 import '../utils/attendance_subject_utils.dart';
 
@@ -24,15 +25,19 @@ enum Attendance3DMode {
 class Attendance3DSubject {
   const Attendance3DSubject({
     required this.name,
+    required this.displayName,
     required this.shortLabel,
     required this.attended,
     required this.held,
     required this.percentage,
+    this.courseCode,
     this.isErrorData = false,
     this.duplicateCount = 1,
   });
 
   final String name;
+  final String displayName;
+  final String? courseCode;
   final String shortLabel;
   final int attended;
   final int held;
@@ -42,26 +47,113 @@ class Attendance3DSubject {
 
   int get missed => math.max(0, held - attended);
 
-  static String formatShortLabel(String raw) {
-    final cleaned = raw.trim();
+  static const Map<String, String> _singleWordAbbreviations = {
+    'mathematics': 'MATH',
+    'maths': 'MATH',
+    'physics': 'PHYS',
+    'chemistry': 'CHEM',
+    'english': 'ENG',
+    'biology': 'BIO',
+    'economics': 'ECON',
+    'statistics': 'STAT',
+    'algorithms': 'ALGO',
+    'electronics': 'ELEC',
+    'electrical': 'ELEC',
+    'mechanics': 'MECH',
+    'mechanical': 'MECH',
+    'thermodynamics': 'THERM',
+    'calculus': 'CALC',
+    'programming': 'PROG',
+    'management': 'MGMT',
+    'accounting': 'ACCT',
+    'environment': 'ENV',
+    'environmental': 'ENV',
+    'graphics': 'GRAPH',
+    'drawing': 'DRAW',
+    'workshop': 'WKSP',
+    'architecture': 'ARCH',
+    'networks': 'NET',
+    'networking': 'NET',
+    'computer': 'COMP',
+    'communication': 'COMM',
+    'microprocessor': 'MP',
+    'microprocessors': 'MP',
+    'probability': 'PROB',
+    'cybersecurity': 'CYBER',
+  };
+
+  static const Map<String, String> _romanPartMap = {
+    'I': '1',
+    'II': '2',
+    'III': '3',
+    'IV': '4',
+    'V': '5',
+  };
+
+  static String formatShortLabel(String raw, {String? customNickname}) {
+    final nick = customNickname?.trim() ?? '';
+    if (nick.isNotEmpty) {
+      if (nick.length <= 6 && !nick.contains(' ')) {
+        return nick.toUpperCase();
+      }
+      return _formatCleanedTitle(nick);
+    }
+
+    final parsed = parseAttendanceSubjectName(raw);
+    final code = parsed.courseCode;
+    if (code != null &&
+        code.length <= 6 &&
+        RegExp(r'^[A-Za-z]{2,4}\d{2,4}$').hasMatch(code)) {
+      return code.toUpperCase();
+    }
+
+    return _formatCleanedTitle(parsed.displayName);
+  }
+
+  static String _formatCleanedTitle(String title) {
+    final cleaned = title.trim();
     if (cleaned.isEmpty) return 'SUB';
     if (cleaned.length <= 6 && !cleaned.contains(' ')) {
       return cleaned.toUpperCase();
     }
 
     // Extract parenthetical code if present, e.g. "Data Structures (DS)" -> "DS".
-    final parenMatch = RegExp(r'\(([A-Za-z0-9&\-]{2,7})\)').firstMatch(cleaned);
+    final parenMatch = RegExp(r'\(([A-Za-z0-9&\-]{2,6})\)').firstMatch(cleaned);
     if (parenMatch != null) {
-      return parenMatch.group(1)!.toUpperCase();
+      final candidate = parenMatch.group(1)!;
+      if (!RegExp(r'^\d').hasMatch(candidate)) {
+        return candidate.toUpperCase();
+      }
     }
 
-    // Extract prefix code if formatted like "CS101 - Data Structures".
-    final dashParts = cleaned.split(RegExp(r'\s*[-–:]\s*'));
-    if (dashParts.length >= 2 &&
-        dashParts.first.trim().isNotEmpty &&
-        dashParts.first.trim().length <= 6) {
-      return dashParts.first.trim().toUpperCase();
+    var working = cleaned;
+    var isLab = false;
+    final labMatch = RegExp(
+      r'\s+(?:lab|laboratory)$',
+      caseSensitive: false,
+    ).firstMatch(working);
+    if (labMatch != null) {
+      final stripped = working.substring(0, labMatch.start).trim();
+      if (stripped.isNotEmpty) {
+        working = stripped;
+        isLab = true;
+      }
     }
+
+    var partSuffix = '';
+    final partMatch = RegExp(
+      r'(?:\s+[-–:]?\s*|\s*[-–:]\s*)(I{1,3}|IV|V|[1-6])$',
+    ).firstMatch(working);
+    if (partMatch != null) {
+      final stripped = working.substring(0, partMatch.start).trim();
+      if (stripped.isNotEmpty) {
+        final token = partMatch.group(1)!;
+        partSuffix = _romanPartMap[token] ?? token;
+        working = stripped;
+      }
+    }
+
+    final suffix = '${isLab ? 'L' : ''}$partSuffix';
 
     const filler = {
       'and',
@@ -77,8 +169,8 @@ class Attendance3DSubject {
       'an',
       '&',
     };
-    final words = cleaned
-        .split(RegExp(r'[\s_/]+'))
+    final words = working
+        .split(RegExp(r'[\s_/\-]+'))
         .where((w) => w.isNotEmpty)
         .toList();
     final significant = words
@@ -86,39 +178,67 @@ class Attendance3DSubject {
         .toList();
     final source = significant.isNotEmpty ? significant : words;
 
-    if (source.length == 1) {
+    String base;
+    if (source.isEmpty) {
+      base = 'SUB';
+    } else if (source.length == 1) {
       final token = source.first.replaceAll(RegExp(r'[^A-Za-z0-9]'), '');
-      if (token.isEmpty) return 'SUB';
-      return token
-          .substring(0, math.min(5, token.length))
-          .toUpperCase();
+      if (token.isEmpty) {
+        base = 'SUB';
+      } else {
+        final abbr = _singleWordAbbreviations[token.toLowerCase()];
+        if (abbr != null) {
+          base = abbr;
+        } else if (token.length <= 6 && suffix.isEmpty) {
+          base = token.toUpperCase();
+        } else {
+          final maxLen = math.max(2, 5 - suffix.length);
+          base = token
+              .substring(0, math.min(maxLen, token.length))
+              .toUpperCase();
+        }
+      }
+    } else {
+      final maxAcronymLen = math.max(2, 5 - suffix.length);
+      final buffer = StringBuffer();
+      for (final w in source) {
+        final clean = w.replaceAll(RegExp(r'[^A-Za-z0-9]'), '');
+        if (clean.isEmpty) continue;
+        if (buffer.length >= maxAcronymLen) break;
+        buffer.write(clean[0].toUpperCase());
+      }
+      base = buffer.isEmpty ? 'SUB' : buffer.toString();
     }
 
-    final buffer = StringBuffer();
-    for (final w in source) {
-      final clean = w.replaceAll(RegExp(r'[^A-Za-z0-9]'), '');
-      if (clean.isEmpty) continue;
-      if (buffer.length >= 5) break;
-      buffer.write(clean[0].toUpperCase());
-    }
-    final result = buffer.toString();
-    return result.isEmpty ? 'SUB' : result;
+    if (suffix.isEmpty) return base;
+    final maxBase = math.max(1, 6 - suffix.length);
+    final trimmedBase = base.length > maxBase ? base.substring(0, maxBase) : base;
+    return '$trimmedBase$suffix';
   }
 
   static List<Attendance3DSubject> fromRawList(
-    List<Map<String, dynamic>> rawSubjects,
-  ) {
+    List<Map<String, dynamic>> rawSubjects, {
+    UserTimetable? timetable,
+  }) {
     final grouped = groupAttendanceSubjects(rawSubjects);
     final items = <Attendance3DSubject>[];
     final seenLabels = <String, int>{};
 
     for (final s in grouped) {
       final name = s.name;
+      final parsed = parseAttendanceSubjectName(name);
+      final nickname = timetable?.nicknameForAttendanceSubject(name) ??
+          timetable?.nicknameForAttendanceSubject(parsed.displayName);
+      final displayName = (nickname != null && nickname.trim().isNotEmpty)
+          ? nickname.trim()
+          : parsed.displayName;
       final held = s.totalClasses;
       final attended = s.attendedClasses;
       final pct = s.percentage;
 
-      var short = s.isErrorData ? 'ERR' : formatShortLabel(name);
+      var short = s.isErrorData
+          ? 'ERR'
+          : formatShortLabel(name, customNickname: nickname);
       final count = (seenLabels[short] ?? 0) + 1;
       seenLabels[short] = count;
       if (count > 1 && short.length >= 2) {
@@ -130,6 +250,8 @@ class Attendance3DSubject {
       items.add(
         Attendance3DSubject(
           name: name,
+          displayName: displayName,
+          courseCode: parsed.courseCode,
           shortLabel: short,
           attended: attended,
           held: held,
@@ -157,6 +279,7 @@ class Attendance3DChartCard extends StatefulWidget {
     required this.targetPercentage,
     required this.isColoredMode,
     this.isClassicUi = false,
+    this.timetable,
   });
 
   final List<Map<String, dynamic>> subjects;
@@ -166,6 +289,7 @@ class Attendance3DChartCard extends StatefulWidget {
   final int targetPercentage;
   final bool isColoredMode;
   final bool isClassicUi;
+  final UserTimetable? timetable;
 
   @override
   State<Attendance3DChartCard> createState() => _Attendance3DChartCardState();
@@ -200,7 +324,10 @@ class _Attendance3DChartCardState extends State<Attendance3DChartCard>
   @override
   void initState() {
     super.initState();
-    _items = Attendance3DSubject.fromRawList(widget.subjects);
+    _items = Attendance3DSubject.fromRawList(
+      widget.subjects,
+      timetable: widget.timetable,
+    );
 
     _entryController = AnimationController(
       vsync: this,
@@ -240,8 +367,12 @@ class _Attendance3DChartCardState extends State<Attendance3DChartCard>
   @override
   void didUpdateWidget(covariant Attendance3DChartCard oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (!identical(oldWidget.subjects, widget.subjects)) {
-      _items = Attendance3DSubject.fromRawList(widget.subjects);
+    if (!identical(oldWidget.subjects, widget.subjects) ||
+        !identical(oldWidget.timetable, widget.timetable)) {
+      _items = Attendance3DSubject.fromRawList(
+        widget.subjects,
+        timetable: widget.timetable,
+      );
       if (_selectedIndex != null && _selectedIndex! >= _items.length) {
         _selectedIndex = null;
       }
@@ -389,17 +520,25 @@ class _Attendance3DChartCardState extends State<Attendance3DChartCard>
 
     final validItems = _items.where((s) => !s.isErrorData).toList();
     final errorCount = _items.length - validItems.length;
-    final safeCount =
-        validItems.where((s) => s.percentage >= widget.targetPercentage).length;
-    final belowCount = validItems.length - safeCount;
+    final activeValidItems = validItems
+        .where((s) => !(s.held <= 0 && s.attended <= 0 && s.percentage <= 0))
+        .toList();
+    final safeCount = activeValidItems
+        .where((s) => s.percentage >= widget.targetPercentage)
+        .length;
+    final belowCount = activeValidItems.length - safeCount;
     final String statusSubtitle;
     if (errorCount > 0) {
       statusSubtitle = belowCount == 0
           ? '${validItems.length} valid • $errorCount error data'
           : '$safeCount safe • $belowCount below ${widget.targetPercentage}% • $errorCount error';
+    } else if (activeValidItems.isEmpty) {
+      statusSubtitle = 'No classes held yet';
     } else {
       statusSubtitle = belowCount == 0
-          ? 'All ${_items.length} above ${widget.targetPercentage}%'
+          ? (activeValidItems.length == _items.length
+              ? 'All ${_items.length} above ${widget.targetPercentage}%'
+              : 'All ${activeValidItems.length} active above ${widget.targetPercentage}%')
           : '$safeCount safe • $belowCount below ${widget.targetPercentage}%';
     }
 
@@ -739,8 +878,8 @@ class _Attendance3DChartCardState extends State<Attendance3DChartCard>
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                item.name,
-                maxLines: 1,
+                item.displayName,
+                maxLines: 2,
                 overflow: TextOverflow.ellipsis,
                 style: _font(
                   color: textPrimary,
@@ -751,8 +890,8 @@ class _Attendance3DChartCardState extends State<Attendance3DChartCard>
               const SizedBox(height: 1),
               Text(
                 item.isErrorData
-                    ? '${item.duplicateCount} duplicate entries grouped'
-                    : '${item.attended}/${item.held} attended • ${item.missed} missed',
+                    ? '${item.courseCode != null ? '${item.courseCode} • ' : ''}${item.duplicateCount} duplicate entries grouped'
+                    : '${item.courseCode != null ? '${item.courseCode} • ' : ''}${item.attended}/${item.held} attended • ${item.missed} missed',
                 style: _font(
                   color: item.isErrorData ? _coralRed(cs) : textSub,
                   fontSize: 11.5,

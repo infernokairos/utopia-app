@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="delve_widget_bg">#F6F5FB</color>
+    <color name="delve_widget_border">#E2E0EC</color>
+    <color name="delve_widget_pill_bg">#ECEAF5</color>
+    <color name="delve_widget_text">#17171F</color>
+    <color name="delve_widget_muted">#636274</color>
+    <color name="delve_widget_accent">#6750A4</color>
+    <color name="delve_widget_btn_fg">#FFFFFF</color>
+</resources>

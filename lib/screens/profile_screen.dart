@@ -25,6 +25,7 @@ import '../services/people_interaction_service.dart';
 import '../services/platform_support.dart';
 import '../services/quick_auth_service.dart';
 import '../services/role_service.dart';
+import '../widgets/delete_account_dialog.dart';
 import '../widgets/home_attendance_cards.dart';
 import '../widgets/instagram_badge.dart';
 import '../widgets/link_google_account_dialog.dart';
@@ -155,6 +156,13 @@ class _ProfileScreenState extends State<ProfileScreen> {
     }
     await FirebaseAuth.instance.signOut();
     if (mounted) {
+      Navigator.of(context).popUntil((route) => route.isFirst);
+    }
+  }
+
+  Future<void> _showDeleteAccountDialog() async {
+    final deleted = await DeleteAccountDialog.show(context);
+    if (deleted == true && mounted) {
       Navigator.of(context).popUntil((route) => route.isFirst);
     }
   }
@@ -433,6 +441,10 @@ class _ProfileScreenState extends State<ProfileScreen> {
         onFeedbackSupport: () {
           Navigator.pop(sheetCtx);
           _openRaiseIssue();
+        },
+        onDeleteAccount: () {
+          Navigator.pop(sheetCtx);
+          _showDeleteAccountDialog();
         },
       ),
     );
@@ -877,7 +889,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                         ),
                         title: 'Browser quick login',
                         subtitle: username.isNotEmpty
-                            ? '@$username · utopia.infernokairos.in'
+                            ? '@$username'
                             : 'Assigning username & password...',
                         trailing: Row(
                           mainAxisSize: MainAxisSize.min,
@@ -1451,12 +1463,102 @@ class _SocialLinksSheet extends StatelessWidget {
   final String letterboxdId;
   final String websiteUrl;
 
+  static String _sanitizeInstagram(String raw) {
+    var clean = raw.trim();
+    if (clean.startsWith('@')) clean = clean.substring(1).trim();
+    clean = clean.replaceFirst(
+      RegExp(r'^https?://(www\.)?instagram\.com/', caseSensitive: false),
+      '',
+    );
+    clean = clean.replaceFirst(
+      RegExp(r'^(www\.)?instagram\.com/', caseSensitive: false),
+      '',
+    );
+    return clean.replaceAll('/', '').trim();
+  }
+
+  List<_GroupedSheetSocials> _buildGroups(BuildContext context) {
+    final items = <_SheetSocialItem>[];
+
+    final igClean = _sanitizeInstagram(instagramId);
+    if (igClean.isNotEmpty) {
+      items.add(
+        _SheetSocialItem(
+          platform: 'Instagram',
+          displayHandle: '@$igClean',
+          icon: const RealInstagramIcon(size: 18),
+          onTap: () => InstagramBadge.launchInstagramProfile(igClean),
+          singleBadge: InstagramBadge(handle: instagramId),
+        ),
+      );
+    }
+
+    final ghClean = GithubBadge.sanitizeHandle(githubId);
+    if (ghClean.isNotEmpty) {
+      items.add(
+        _SheetSocialItem(
+          platform: 'GitHub',
+          displayHandle: '@$ghClean',
+          icon: const RealGithubIcon(size: 18),
+          onTap: () => GithubBadge.launchGithubProfile(ghClean),
+          singleBadge: GithubBadge(handle: githubId),
+        ),
+      );
+    }
+
+    final dcClean = DiscordBadge.sanitizeHandle(discordId);
+    if (dcClean.isNotEmpty) {
+      final isUrl = dcClean.startsWith('http://') ||
+          dcClean.startsWith('https://') ||
+          dcClean.startsWith('discord.gg/') ||
+          dcClean.startsWith('discord.com/') ||
+          RegExp(r'^\d{17,20}$').hasMatch(dcClean);
+      items.add(
+        _SheetSocialItem(
+          platform: 'Discord',
+          displayHandle: dcClean.contains('#') || isUrl ? dcClean : '@$dcClean',
+          icon: const RealDiscordIcon(size: 18),
+          onTap: () => DiscordBadge.launchDiscordProfile(dcClean, context),
+          singleBadge: DiscordBadge(handle: discordId),
+        ),
+      );
+    }
+
+    final lbClean = LetterboxdBadge.sanitizeHandle(letterboxdId);
+    if (lbClean.isNotEmpty) {
+      final isShortUrl = lbClean.toLowerCase().startsWith('boxd.it/');
+      items.add(
+        _SheetSocialItem(
+          platform: 'Letterboxd',
+          displayHandle: isShortUrl ? lbClean : '@$lbClean',
+          icon: const RealLetterboxdIcon(size: 18),
+          onTap: () => LetterboxdBadge.launchLetterboxdProfile(lbClean),
+          singleBadge: LetterboxdBadge(handle: letterboxdId),
+        ),
+      );
+    }
+
+    final groups = <String, _GroupedSheetSocials>{};
+    for (final item in items) {
+      final key = item.displayHandle.trim().toLowerCase();
+      final existing = groups[key];
+      if (existing != null) {
+        existing.items.add(item);
+      } else {
+        groups[key] = _GroupedSheetSocials(
+          displayHandle: item.displayHandle,
+          items: [item],
+        );
+      }
+    }
+    return groups.values.toList();
+  }
+
   @override
   Widget build(BuildContext context) {
-    final hasBadges = instagramId.isNotEmpty ||
-        githubId.isNotEmpty ||
-        discordId.isNotEmpty ||
-        letterboxdId.isNotEmpty;
+    final cs = Theme.of(context).colorScheme;
+    final groups = _buildGroups(context);
+    final hasBadges = groups.isNotEmpty;
 
     return _ProfileSheetShell(
       title: 'Social links',
@@ -1475,12 +1577,78 @@ class _SocialLinksSheet extends StatelessWidget {
                 spacing: 8,
                 runSpacing: 8,
                 children: [
-                  if (instagramId.isNotEmpty)
-                    InstagramBadge(handle: instagramId),
-                  if (githubId.isNotEmpty) GithubBadge(handle: githubId),
-                  if (discordId.isNotEmpty) DiscordBadge(handle: discordId),
-                  if (letterboxdId.isNotEmpty)
-                    LetterboxdBadge(handle: letterboxdId),
+                  for (final group in groups)
+                    if (group.items.length == 1)
+                      group.items.first.singleBadge
+                    else
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 5,
+                        ),
+                        decoration: BoxDecoration(
+                          color: cs.surfaceContainer,
+                          borderRadius: BorderRadius.circular(20),
+                          border: Border.all(
+                            color: cs.outlineVariant.withValues(alpha: 0.45),
+                            width: 0.8,
+                          ),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            for (final item in group.items)
+                              Tooltip(
+                                message: item.platform,
+                                child: Material(
+                                  color: Colors.transparent,
+                                  child: InkWell(
+                                    onTap: item.onTap,
+                                    borderRadius: BorderRadius.circular(999),
+                                    child: Padding(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 2.5,
+                                        vertical: 1,
+                                      ),
+                                      child: item.icon,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            const SizedBox(width: 6),
+                            GestureDetector(
+                              onTap: () {
+                                Clipboard.setData(
+                                  ClipboardData(text: group.displayHandle),
+                                );
+                                HapticFeedback.lightImpact();
+                                ScaffoldMessenger.of(context)
+                                  ..hideCurrentSnackBar()
+                                  ..showSnackBar(
+                                    SnackBar(
+                                      behavior: SnackBarBehavior.floating,
+                                      content: Text(
+                                        'Copied ${group.displayHandle}',
+                                        style: GoogleFonts.inter(fontSize: 13),
+                                      ),
+                                      duration: const Duration(
+                                        milliseconds: 1800,
+                                      ),
+                                    ),
+                                  );
+                              },
+                              child: Text(
+                                group.displayHandle,
+                                style: GoogleFonts.outfit(
+                                  color: cs.onSurface,
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
                 ],
               ),
           ],
@@ -1488,6 +1656,29 @@ class _SocialLinksSheet extends StatelessWidget {
       ),
     );
   }
+}
+
+class _SheetSocialItem {
+  const _SheetSocialItem({
+    required this.platform,
+    required this.displayHandle,
+    required this.icon,
+    required this.onTap,
+    required this.singleBadge,
+  });
+
+  final String platform;
+  final String displayHandle;
+  final Widget icon;
+  final VoidCallback onTap;
+  final Widget singleBadge;
+}
+
+class _GroupedSheetSocials {
+  _GroupedSheetSocials({required this.displayHandle, required this.items});
+
+  final String displayHandle;
+  final List<_SheetSocialItem> items;
 }
 
 class _ModerationControlsSheet extends StatelessWidget {
@@ -1582,10 +1773,12 @@ class _AboutSupportSheet extends StatelessWidget {
   const _AboutSupportSheet({
     required this.onAboutUtopia,
     required this.onFeedbackSupport,
+    required this.onDeleteAccount,
   });
 
   final VoidCallback onAboutUtopia;
   final VoidCallback onFeedbackSupport;
+  final VoidCallback onDeleteAccount;
 
   @override
   Widget build(BuildContext context) {
@@ -1623,6 +1816,22 @@ class _AboutSupportSheet extends StatelessWidget {
               color: cs.onSurfaceVariant.withValues(alpha: 0.6),
             ),
             onTap: onFeedbackSupport,
+          ),
+          _ProfileSettingsTile(
+            leading: Icon(
+              Icons.delete_outline_rounded,
+              size: 21,
+              color: cs.error,
+            ),
+            title: 'Delete account',
+            titleColor: cs.error,
+            subtitle: 'Permanently delete account & all data',
+            trailing: Icon(
+              Icons.chevron_right_rounded,
+              size: 20,
+              color: cs.error.withValues(alpha: 0.7),
+            ),
+            onTap: onDeleteAccount,
           ),
         ],
       ),
@@ -1688,6 +1897,7 @@ class _ProfileSettingsGroup extends StatelessWidget {
 class _ProfileSettingsTile extends StatelessWidget {
   final Widget leading;
   final String title;
+  final Color? titleColor;
   final String? subtitle;
   final Widget? trailing;
   final VoidCallback? onTap;
@@ -1695,6 +1905,7 @@ class _ProfileSettingsTile extends StatelessWidget {
   const _ProfileSettingsTile({
     required this.leading,
     required this.title,
+    this.titleColor,
     this.subtitle,
     this.trailing,
     this.onTap,
@@ -1727,7 +1938,7 @@ class _ProfileSettingsTile extends StatelessWidget {
                         fontSize: 15,
                         fontWeight: FontWeight.w500,
                         letterSpacing: -0.2,
-                        color: cs.onSurface,
+                        color: titleColor ?? cs.onSurface,
                       ),
                     ),
                     if (subtitle != null) ...[
@@ -2592,49 +2803,73 @@ class _RaiseIssueSheetState extends State<_RaiseIssueSheet> {
     setState(() => _submitting = true);
     try {
       final user = FirebaseAuth.instance.currentUser;
-      final userName = user?.displayName ?? 'Student';
-      final userEmail = user?.email ?? 'anonymous';
+      final userName = (user?.displayName ?? '').trim().isNotEmpty
+          ? user!.displayName!.trim()
+          : 'Student';
+      final userEmail = (user?.email ?? '').trim().isNotEmpty
+          ? user!.email!.trim()
+          : 'noreply@utopia.app';
+
+      final title = _titleController.text.trim();
+      final desc = _descController.text.trim();
 
       String imageUrl = '';
       if (_selectedFile != null) {
-        final univId = U.cachedUniversityId.isNotEmpty ? U.cachedUniversityId : 'support';
-        imageUrl = await FileUploadService().uploadFile(
-          file: _selectedFile!,
-          originalFilename: _selectedFilename ?? 'image.png',
-          universityId: univId,
-        );
+        try {
+          final univId =
+              U.cachedUniversityId.isNotEmpty ? U.cachedUniversityId : 'support';
+          imageUrl = await FileUploadService().uploadFile(
+            file: _selectedFile!,
+            originalFilename: _selectedFilename ?? 'image.png',
+            universityId: univId,
+          );
+        } catch (uploadErr) {
+          debugPrint('Feedback upload warning: $uploadErr');
+        }
       }
 
-      final success = await EmailService().sendIssueReport(
+      final result = await EmailService().sendIssueReportDetailed(
         userName: userName,
         userEmail: userEmail,
-        title: _titleController.text.trim(),
-        description: _descController.text.trim(),
+        title: title,
+        description: desc,
         imageUrls: imageUrl,
       );
 
-      if (success) {
+      if (result.success) {
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
               backgroundColor: U.green,
               content: Text(
                 'Report submitted successfully!',
-                style: GoogleFonts.robotoFlex(color: U.bg, fontWeight: FontWeight.w600, fontSize: 13),
+                style: GoogleFonts.robotoFlex(
+                  color: U.bg,
+                  fontWeight: FontWeight.w600,
+                  fontSize: 13,
+                ),
               ),
             ),
           );
           Navigator.pop(context);
         }
-      } else {
-        throw Exception('Failed to send report');
+        return;
       }
+
+      // In-app email only (never auto-launch external mail app)
+      throw Exception(
+        result.errorMessage ?? 'Failed to send report. Please try again.',
+      );
     } catch (e) {
       if (mounted) {
+        final msg = e.toString().replaceFirst('Exception: ', '').trim();
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             backgroundColor: U.red,
-            content: Text(e.toString(), style: GoogleFonts.robotoFlex(color: Colors.white, fontSize: 13)),
+            content: Text(
+              msg,
+              style: GoogleFonts.robotoFlex(color: Colors.white, fontSize: 13),
+            ),
           ),
         );
       }

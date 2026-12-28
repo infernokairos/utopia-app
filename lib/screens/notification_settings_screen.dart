@@ -262,16 +262,16 @@ class _NotificationSettingsScreenState extends State<NotificationSettingsScreen>
                         children: [
                           _ToggleSettingsTile(
                             icon: Icons.waving_hand_outlined,
-                            title: 'Waves',
-                            subtitle: 'When classmates wave at you',
+                            title: 'Howdies',
+                            subtitle: 'When classmates send you a howdy',
                             value: _wavesEnabled,
                             onChanged: (val) =>
                                 _updatePreference('waves', val),
                           ),
                           _ToggleSettingsTile(
-                            icon: Icons.link_rounded,
-                            title: 'Link requests',
-                            subtitle: 'New requests and accepted links',
+                            icon: Icons.person_add_outlined,
+                            title: 'Friend requests',
+                            subtitle: 'New requests and accepted friends',
                             value: _followsEnabled,
                             onChanged: (val) =>
                                 _updatePreference('follows', val),

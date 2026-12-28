@@ -508,4 +508,38 @@ class CacheService {
       };
     }).toList();
   }
+
+  /// Clears all locally cached SQLite tables and web app settings.
+  Future<void> clearAll() async {
+    if (kIsWeb) {
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        final keys = prefs
+            .getKeys()
+            .where((k) => k.startsWith(_webAppSettingPrefix))
+            .toList();
+        for (final key in keys) {
+          await prefs.remove(key);
+        }
+      } catch (_) {}
+      return;
+    }
+
+    try {
+      final database = await db;
+      for (final table in const [
+        'folders',
+        'files',
+        'note_content',
+        'image_refs',
+        'app_settings',
+        'google_calendars',
+        'google_calendar_events',
+      ]) {
+        await database.delete(table).catchError((_) => 0);
+      }
+    } catch (e) {
+      debugPrint('CacheService.clearAll error: $e');
+    }
+  }
 }

@@ -11,8 +11,10 @@ import 'package:utopia_app/providers/delve_controller.dart';
 import 'package:utopia_app/screens/delve/delve_reminders_sheet.dart';
 import 'package:utopia_app/screens/delve/delve_settings_screen.dart';
 import 'package:utopia_app/screens/delve/delve_shell.dart';
+import 'package:utopia_app/services/appearance_prefs.dart';
 import 'package:utopia_app/services/delve_dictionary_service.dart';
 import 'package:utopia_app/theme/m3_expressive_theme.dart';
+import 'package:utopia_app/widgets/home_explore_card.dart';
 
 class _FakeCloudWorkspaceStore implements CloudWorkspaceStore {
   String? _uid;
@@ -101,6 +103,7 @@ void main() {
 
   testWidgets('Mobile DelveShell renders Today, Habit Calendar, and Decks',
       (WidgetTester tester) async {
+    SharedPreferences.setMockInitialValues({'delve_seen_how_to_play_v1': true});
     tester.view.physicalSize = const Size(390, 844);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.resetPhysicalSize);
@@ -133,6 +136,7 @@ void main() {
   testWidgets(
       'Desktop DelveShell navigates Today -> New Slip -> View Deck -> Settings & Reminders',
       (WidgetTester tester) async {
+    SharedPreferences.setMockInitialValues({'delve_seen_how_to_play_v1': true});
     tester.view.physicalSize = const Size(1280, 800);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.resetPhysicalSize);
@@ -655,5 +659,100 @@ void main() {
     expect(ctrl.state.streakDays, 14);
     expect(ctrl.state.todayDueDeck(now)?.id, 'pkt_orig');
     expect(ctrl.state.slipsInPacket('pkt_orig').first.word, 'quixotic');
+  });
+
+  testWidgets('openNewSlipAndFocus switches to New Slip and focuses Word input',
+      (WidgetTester tester) async {
+    SharedPreferences.setMockInitialValues({'delve_seen_how_to_play_v1': true});
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final ctrl = DelveController(cloudStore: _FakeCloudWorkspaceStore());
+    addTearDown(ctrl.dispose);
+    ctrl.openNewSlipAndFocus();
+
+    await tester.pumpWidget(_wrapWithUtopiaTheme(DelveShell(controller: ctrl)));
+    await tester.pumpAndSettle();
+
+    expect(ctrl.currentTab, 2);
+    expect(DelveShell.isOpen, isTrue);
+
+    final wordField = tester.widget<TextField>(
+      find.widgetWithText(TextField, 'Word'),
+    );
+    expect(wordField.focusNode?.hasFocus, isTrue);
+  });
+
+  testWidgets(
+      'Delve shows NEW badge until opened, displays How to play on first open, and replays from Settings',
+      (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final ctrl = DelveController(cloudStore: _FakeCloudWorkspaceStore());
+    addTearDown(ctrl.dispose);
+
+    await tester.pumpWidget(
+      _wrapWithUtopiaTheme(
+        Scaffold(
+          body: ListenableBuilder(
+            listenable: ctrl,
+            builder: (context, _) => HomeExploreCard(
+              title: 'Delve',
+              subtitle: 'Daily word slips',
+              icon: Icons.style_outlined,
+              indexCode: '04',
+              style: HomeExploreCardStyle.tonal,
+              isDesktop: true,
+              badgeText: ctrl.isNewBadgeVisible ? 'NEW' : null,
+              onTap: () {},
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(ctrl.isNewBadgeVisible, isTrue);
+    expect(find.text('NEW'), findsOneWidget);
+
+    await tester.pumpWidget(_wrapWithUtopiaTheme(DelveShell(controller: ctrl)));
+    await tester.pumpAndSettle();
+
+    expect(find.text('How to play'), findsOneWidget);
+    expect(find.text('Add words'), findsOneWidget);
+    expect(ctrl.isNewBadgeVisible, isFalse);
+    expect(ctrl.hasSeenHowToPlay, isTrue);
+
+    await tester.tap(find.text('Got it'));
+    await tester.pumpAndSettle();
+    expect(find.text('How to play'), findsNothing);
+
+    final prefs = await SharedPreferences.getInstance();
+    expect(prefs.getBool('delve_seen_how_to_play_v1'), isTrue);
+
+    // Reopening Delve with persisted state does not auto-open How to play.
+    final reopenedCtrl = DelveController(cloudStore: _FakeCloudWorkspaceStore());
+    addTearDown(reopenedCtrl.dispose);
+    await tester.pumpWidget(
+      _wrapWithUtopiaTheme(DelveShell(controller: reopenedCtrl)),
+    );
+    await tester.pumpAndSettle();
+    expect(reopenedCtrl.isNewBadgeVisible, isFalse);
+    expect(find.text('How to play'), findsNothing);
+
+    // Settings exposes How to play and opens the guide on tap.
+    await tester.tap(find.text('Settings').first);
+    await tester.pumpAndSettle();
+    expect(find.text('How to play'), findsOneWidget);
+    await tester.tap(find.text('How to play'));
+    await tester.pumpAndSettle();
+    expect(find.text('Review on cue'), findsOneWidget);
+    await tester.tap(find.text('Got it'));
+    await tester.pumpAndSettle();
   });
 }

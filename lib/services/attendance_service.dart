@@ -433,8 +433,10 @@ class AttendanceService {
         college: college,
         stage: lastStage,
       );
-      final enriched =
-          await AttendanceFailureClassifier.enrichWithNetwork(classified);
+      final enriched = await AttendanceFailureClassifier.enrichWithNetwork(
+        classified,
+        cacheNote: AttendanceCacheService.lastLoadNote,
+      );
       lastFailureNotifier.value = enriched;
       emit(AttendanceFetchStage.error, enriched.title, failure: enriched);
       Error.throwWithStackTrace(enriched, StackTrace.current);

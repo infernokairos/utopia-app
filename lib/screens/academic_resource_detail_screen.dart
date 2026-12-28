@@ -1946,8 +1946,8 @@ class _AcademicShareSheetState extends State<AcademicShareSheet> {
             if (friendUids.isEmpty) {
               return const _ShareEmptyState(
                 icon: Icons.people_outline_rounded,
-                title: 'No friends linked yet',
-                subtitle: 'Link up with classmates in People to share directly.',
+                title: 'No friends yet',
+                subtitle: 'Add friends in People to share directly.',
               );
             }
 
@@ -2000,8 +2000,8 @@ class _AcademicShareSheetState extends State<AcademicShareSheet> {
       }
       return const _ShareEmptyState(
         icon: Icons.people_outline_rounded,
-        title: 'No friends linked yet',
-        subtitle: 'Link up with classmates in People to share directly.',
+        title: 'No friends yet',
+        subtitle: 'Add friends in People to share directly.',
       );
     }
 

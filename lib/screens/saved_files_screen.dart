@@ -651,6 +651,15 @@ class _SavedFilesScreenState extends State<SavedFilesScreen>
     );
   }
 
+  Future<void> _openMetadataSheet(SavedFileItem item) async {
+    HapticFeedback.selectionClick();
+    await showSavedItemMetadataSheet(
+      context: context,
+      item: item,
+      allItems: _items,
+    );
+  }
+
   Future<void> _openItemActionsSheet(SavedFileItem item) async {
     HapticFeedback.selectionClick();
     final cs = Theme.of(context).colorScheme;
@@ -742,8 +751,6 @@ class _SavedFilesScreenState extends State<SavedFilesScreen>
                               children: [
                                 Text(
                                   item.name,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
                                   style: GoogleFonts.inter(
                                     fontSize: 15,
                                     fontWeight: FontWeight.w700,
@@ -811,6 +818,11 @@ class _SavedFilesScreenState extends State<SavedFilesScreen>
                                 label: 'Copy note',
                                 onTap: () => _copyNote(item),
                               ),
+                            actionTile(
+                              icon: Icons.info_outline_rounded,
+                              label: 'Metadata',
+                              onTap: () => _openMetadataSheet(item),
+                            ),
                             actionTile(
                               icon: Icons.delete_outline_rounded,
                               label: 'Delete',
@@ -1793,8 +1805,6 @@ class _SavedFileTile extends StatelessWidget {
                   children: [
                     Text(
                       item.name,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
                       style: GoogleFonts.inter(
                         fontSize: 14,
                         fontWeight: FontWeight.w600,

@@ -2136,7 +2136,7 @@ class NotificationService {
           if (!isReply)
             const AndroidNotificationAction(
               'action_wave_back',
-              '👋 Wave Back',
+              '👋 Howdy Back',
               showsUserInterface: false,
               cancelNotification: true,
             ),
@@ -2967,6 +2967,18 @@ class NotificationService {
       }
     }
     return false;
+  }
+
+  /// Cancels all scheduled and active local notifications and deletes FCM token.
+  static Future<void> cancelAllLocalNotifications() async {
+    inAppNotificationCountNotifier.value = 0;
+    if (!PlatformSupport.supportsNotifications) return;
+    try {
+      await _localNotifications.cancelAll();
+    } catch (_) {}
+    try {
+      await FirebaseMessaging.instance.deleteToken();
+    } catch (_) {}
   }
 }
 

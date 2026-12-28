@@ -3,8 +3,12 @@ import 'dart:io';
 
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_inappwebview/flutter_inappwebview.dart';
+import 'package:package_info_plus/package_info_plus.dart';
 
 import 'attendance_service.dart';
+import 'secure_storage_service.dart';
 
 enum AttendanceErrorCategory {
   noInternet,
@@ -67,6 +71,167 @@ class AttendanceNetworkDetails {
 }
 
 @immutable
+class AttendanceDeviceDiagnostics {
+  const AttendanceDeviceDiagnostics({
+    this.appVersion,
+    this.deviceModel,
+    this.osVersion,
+    this.abi,
+    this.webViewSummary,
+    this.webViewReady,
+    this.storageNote,
+    this.cacheNote,
+  });
+
+  final String? appVersion;
+  final String? deviceModel;
+  final String? osVersion;
+  final String? abi;
+  final String? webViewSummary;
+  final bool? webViewReady;
+  final String? storageNote;
+  final String? cacheNote;
+
+  AttendanceDeviceDiagnostics copyWith({
+    String? appVersion,
+    String? deviceModel,
+    String? osVersion,
+    String? abi,
+    String? webViewSummary,
+    bool? webViewReady,
+    String? storageNote,
+    String? cacheNote,
+  }) {
+    return AttendanceDeviceDiagnostics(
+      appVersion: appVersion ?? this.appVersion,
+      deviceModel: deviceModel ?? this.deviceModel,
+      osVersion: osVersion ?? this.osVersion,
+      abi: abi ?? this.abi,
+      webViewSummary: webViewSummary ?? this.webViewSummary,
+      webViewReady: webViewReady ?? this.webViewReady,
+      storageNote: storageNote ?? this.storageNote,
+      cacheNote: cacheNote ?? this.cacheNote,
+    );
+  }
+}
+
+class AttendanceDeviceProbe {
+  static const MethodChannel _appChannel = MethodChannel('utopia_app/app_update');
+
+  @visibleForTesting
+  static Future<AttendanceDeviceDiagnostics?> Function()? debugProbeOverride;
+
+  static AttendanceDeviceDiagnostics? _cachedStatic;
+
+  static Future<AttendanceDeviceDiagnostics?> capture({
+    String? cacheNote,
+  }) async {
+    final override = debugProbeOverride;
+    if (override != null) {
+      final res = await override();
+      return cacheNote != null ? res?.copyWith(cacheNote: cacheNote) : res;
+    }
+
+    if (kIsWeb) {
+      return AttendanceDeviceDiagnostics(
+        osVersion: 'Web',
+        cacheNote: cacheNote,
+      );
+    }
+
+    final base = _cachedStatic ?? await _captureStatic();
+    _cachedStatic = base;
+
+    String? webViewSummary;
+    bool? webViewReady;
+    try {
+      webViewReady = InAppWebViewPlatform.instance != null;
+      if (Platform.isAndroid) {
+        final pkg = await InAppWebViewController.getCurrentWebViewPackage()
+            .timeout(const Duration(milliseconds: 600));
+        if (pkg != null) {
+          final name = (pkg.packageName ?? '').trim();
+          final ver = (pkg.versionName ?? '').trim();
+          webViewSummary = [
+            if (name.isNotEmpty) name,
+            if (ver.isNotEmpty) ver,
+          ].join(' ');
+        } else {
+          webViewSummary = webViewReady ? 'Unknown package' : 'Unavailable / disabled';
+        }
+      } else {
+        webViewSummary = webViewReady ? 'Platform WebView ready' : 'Unavailable';
+      }
+    } catch (e) {
+      webViewSummary = 'Probe failed (${e.runtimeType})';
+    }
+
+    final storageParts = <String>[
+      if (SecureStorageService.lastReadUsedFallback) 'Prefs fallback used',
+      if (SecureStorageService.lastReadDiagnostic != null)
+        SecureStorageService.lastReadDiagnostic!,
+    ];
+
+    return base.copyWith(
+      webViewSummary: webViewSummary,
+      webViewReady: webViewReady,
+      storageNote: storageParts.isEmpty ? 'SecureStorage OK' : storageParts.join(' • '),
+      cacheNote: cacheNote,
+    );
+  }
+
+  static Future<AttendanceDeviceDiagnostics> _captureStatic() async {
+    String? appVersion;
+    try {
+      final info = await PackageInfo.fromPlatform().timeout(
+        const Duration(milliseconds: 500),
+      );
+      appVersion = info.buildNumber.isNotEmpty
+          ? '${info.version}+${info.buildNumber}'
+          : info.version;
+    } catch (_) {}
+
+    String? deviceModel;
+    String? osVersion = '${Platform.operatingSystem} ${Platform.operatingSystemVersion}';
+    String? abi;
+
+    if (Platform.isAndroid) {
+      try {
+        final raw = await _appChannel
+            .invokeMapMethod<String, dynamic>('getDeviceInfo')
+            .timeout(const Duration(milliseconds: 500));
+        if (raw != null) {
+          final mfg = (raw['manufacturer'] ?? '').toString().trim();
+          final model = (raw['model'] ?? '').toString().trim();
+          final release = (raw['release'] ?? '').toString().trim();
+          final sdk = raw['sdkInt'];
+          final rawAbi = (raw['abi'] ?? '').toString().trim();
+          if (mfg.isNotEmpty || model.isNotEmpty) {
+            deviceModel = mfg.isNotEmpty &&
+                    !model.toLowerCase().startsWith(mfg.toLowerCase())
+                ? '$mfg $model'
+                : (model.isNotEmpty ? model : mfg);
+          }
+          if (release.isNotEmpty || sdk != null) {
+            osVersion = 'Android $release${sdk != null ? ' (SDK $sdk)' : ''}'.trim();
+          }
+          if (rawAbi.isNotEmpty) {
+            abi = rawAbi;
+          }
+        }
+      } catch (_) {}
+    }
+
+    return AttendanceDeviceDiagnostics(
+      appVersion: appVersion,
+      deviceModel: deviceModel,
+      osVersion: osVersion,
+      abi: abi,
+    );
+  }
+}
+
+@immutable
 class AttendanceFailure implements Exception {
   const AttendanceFailure({
     required this.category,
@@ -85,6 +250,7 @@ class AttendanceFailure implements Exception {
     this.responseLatencyMs,
     this.rawError,
     this.networkDetails,
+    this.deviceDiagnostics,
   });
 
   final AttendanceErrorCategory category;
@@ -103,6 +269,7 @@ class AttendanceFailure implements Exception {
   final int? responseLatencyMs;
   final String? rawError;
   final AttendanceNetworkDetails? networkDetails;
+  final AttendanceDeviceDiagnostics? deviceDiagnostics;
 
   bool get isCredentialIssue =>
       category == AttendanceErrorCategory.invalidCredentials;
@@ -168,6 +335,7 @@ class AttendanceFailure implements Exception {
     int? responseLatencyMs,
     String? rawError,
     AttendanceNetworkDetails? networkDetails,
+    AttendanceDeviceDiagnostics? deviceDiagnostics,
   }) {
     return AttendanceFailure(
       category: category ?? this.category,
@@ -186,6 +354,7 @@ class AttendanceFailure implements Exception {
       responseLatencyMs: responseLatencyMs ?? this.responseLatencyMs,
       rawError: rawError ?? this.rawError,
       networkDetails: networkDetails ?? this.networkDetails,
+      deviceDiagnostics: deviceDiagnostics ?? this.deviceDiagnostics,
     );
   }
 
@@ -198,6 +367,31 @@ class AttendanceFailure implements Exception {
       ..writeln('Failed Stage: $stageLabel')
       ..writeln('College: ${college.toUpperCase()} ($portalHost)')
       ..writeln('Time: ${timestamp.toIso8601String()}');
+
+    if (deviceDiagnostics != null) {
+      final d = deviceDiagnostics!;
+      if (d.appVersion != null && d.appVersion!.isNotEmpty) {
+        buf.writeln('App: ${d.appVersion}');
+      }
+      if (d.deviceModel != null && d.deviceModel!.isNotEmpty) {
+        buf.writeln('Device: ${d.deviceModel}');
+      }
+      if (d.osVersion != null && d.osVersion!.isNotEmpty) {
+        buf.writeln('OS: ${d.osVersion}${d.abi != null ? ' [${d.abi}]' : ''}');
+      }
+      if (d.webViewSummary != null && d.webViewSummary!.isNotEmpty) {
+        buf.writeln(
+          'WebView: ${d.webViewSummary}'
+          '${d.webViewReady != null ? ' (ready=${d.webViewReady})' : ''}',
+        );
+      }
+      if (d.storageNote != null && d.storageNote!.isNotEmpty) {
+        buf.writeln('Storage: ${d.storageNote}');
+      }
+      if (d.cacheNote != null && d.cacheNote!.isNotEmpty) {
+        buf.writeln('Cache: ${d.cacheNote}');
+      }
+    }
 
     if (stepDetail != null && stepDetail!.isNotEmpty) {
       buf.writeln('Step: $stepDetail');
@@ -641,21 +835,42 @@ class AttendanceFailureClassifier {
   }
 
   static Future<AttendanceFailure> enrichWithNetwork(
-    AttendanceFailure failure,
-  ) async {
-    if (failure.networkDetails != null ||
-        failure.category == AttendanceErrorCategory.cancelled) {
+    AttendanceFailure failure, {
+    String? cacheNote,
+  }) async {
+    if (failure.category == AttendanceErrorCategory.cancelled) {
       return failure;
     }
-    final net = await AttendanceNetworkProbe.capture(failure.portalHost);
-    if (net == null) return failure;
+
+    var updated = failure;
+
+    if (updated.deviceDiagnostics == null) {
+      final device = await AttendanceDeviceProbe.capture(cacheNote: cacheNote);
+      if (device != null) {
+        updated = updated.copyWith(deviceDiagnostics: device);
+      }
+    } else if (cacheNote != null &&
+        updated.deviceDiagnostics!.cacheNote == null) {
+      updated = updated.copyWith(
+        deviceDiagnostics: updated.deviceDiagnostics!.copyWith(
+          cacheNote: cacheNote,
+        ),
+      );
+    }
+
+    if (updated.networkDetails != null) {
+      return updated;
+    }
+
+    final net = await AttendanceNetworkProbe.capture(updated.portalHost);
+    if (net == null) return updated;
 
     // Refine generic unreachable/timeout when device is definitively offline.
     if (net.isDeviceOffline &&
-        (failure.category == AttendanceErrorCategory.portalUnreachable ||
-            failure.category == AttendanceErrorCategory.portalTimeout ||
-            failure.category == AttendanceErrorCategory.unknown)) {
-      return failure.copyWith(
+        (updated.category == AttendanceErrorCategory.portalUnreachable ||
+            updated.category == AttendanceErrorCategory.portalTimeout ||
+            updated.category == AttendanceErrorCategory.unknown)) {
+      return updated.copyWith(
         category: AttendanceErrorCategory.noInternet,
         title: 'No internet connection',
         summary: 'Your phone is offline right now.',
@@ -667,8 +882,8 @@ class AttendanceFailureClassifier {
     // Refine host-only DNS failure when general internet works.
     if (net.generalInternetReachable == true &&
         net.portalDnsResolved == false &&
-        failure.category == AttendanceErrorCategory.noInternet) {
-      return failure.copyWith(
+        updated.category == AttendanceErrorCategory.noInternet) {
+      return updated.copyWith(
         category: AttendanceErrorCategory.portalUnreachable,
         title: 'College portal unreachable',
         summary:
@@ -679,6 +894,6 @@ class AttendanceFailureClassifier {
       );
     }
 
-    return failure.copyWith(networkDetails: net);
+    return updated.copyWith(networkDetails: net);
   }
 }

@@ -44,19 +44,71 @@ class _PendingDmAttachment {
   });
 }
 
-class _OptimisticAttachmentSend {
+class _OptimisticOutgoingMessage {
   final String id;
-  final _PendingDmAttachment attachment;
+  final String senderId;
+  final Timestamp sentAt;
+  final String text;
   final String caption;
   final Map<String, dynamic>? replyPayload;
+  final _PendingDmAttachment? attachment;
+  final String? mediaType;
+  String? mediaUrl;
+  bool isUploading;
   double progress = 0.02;
   String? errorMessage;
 
-  _OptimisticAttachmentSend({
+  _OptimisticOutgoingMessage({
     required this.id,
-    required this.attachment,
-    required this.caption,
-    required this.replyPayload,
+    required this.senderId,
+    required this.sentAt,
+    required this.text,
+    this.caption = '',
+    this.replyPayload,
+    this.attachment,
+    this.mediaType,
+    this.mediaUrl,
+    this.isUploading = false,
+  });
+
+  Map<String, dynamic> toMessageData() {
+    final effectiveType = mediaType ?? attachment?.mediaType;
+    return <String, dynamic>{
+      'senderId': senderId,
+      'text': text,
+      'timestamp': sentAt,
+      'read': false,
+      if (caption.isNotEmpty) 'caption': caption,
+      if (mediaUrl != null && mediaUrl!.isNotEmpty) 'mediaUrl': mediaUrl,
+      'mediaType': ?effectiveType,
+      if (attachment != null) ...{
+        'fileName': attachment!.fileName,
+        'fileSizeBytes': attachment!.sizeBytes,
+        'fileSizeLabel': _formatBytes(attachment!.sizeBytes),
+      },
+      'replyTo': ?replyPayload,
+    };
+  }
+
+  static String _formatBytes(int bytes) {
+    if (bytes <= 0) return '0 B';
+    if (bytes < 1024) return '$bytes B';
+    if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(1)} KB';
+    return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
+  }
+}
+
+class _DmMessageEntry {
+  final String id;
+  final Map<String, dynamic> data;
+  final bool hasPendingWrites;
+  final _OptimisticOutgoingMessage? optimistic;
+
+  const _DmMessageEntry({
+    required this.id,
+    required this.data,
+    required this.hasPendingWrites,
+    this.optimistic,
   });
 }
 
@@ -101,7 +153,8 @@ class _ChatScreenState extends State<ChatScreen> {
   Map<String, dynamic>? _replyTo;
   String? _editingMessageId;
   _PendingDmAttachment? _pendingAttachment;
-  final List<_OptimisticAttachmentSend> _pendingUploads = [];
+  final List<_OptimisticOutgoingMessage> _optimisticMessages = [];
+  final Map<String, File> _localMediaFiles = {};
 
   bool _showScrollDown = false;
   bool _hasNewMessagesWhileScrolled = false;
@@ -488,22 +541,35 @@ class _ChatScreenState extends State<ChatScreen> {
     }
 
     final replyPayload = _buildReplyPayload();
+    final messageId = _chatService.newMessageId(widget.otherUserId);
+    final sentAt = Timestamp.now();
+
+    _typingDebounce?.cancel();
+    _typingActive = false;
+    unawaited(
+      _chatService.setTypingState(
+        otherUserId: widget.otherUserId,
+        isTyping: false,
+      ),
+    );
 
     if (pendingAttachment != null) {
-      final uploadItem = _OptimisticAttachmentSend(
-        id: 'local_${DateTime.now().microsecondsSinceEpoch}',
-        attachment: pendingAttachment,
+      final isImage = pendingAttachment.mediaType == 'image';
+      if (isImage) {
+        _localMediaFiles[messageId] = pendingAttachment.file;
+      }
+      final fallbackLabel =
+          isImage ? '📷 Photo' : '📎 ${pendingAttachment.fileName}';
+      final item = _OptimisticOutgoingMessage(
+        id: messageId,
+        senderId: _currentUid,
+        sentAt: sentAt,
+        text: composedText.isNotEmpty ? composedText : fallbackLabel,
         caption: composedText,
         replyPayload: replyPayload,
-      );
-
-      _typingDebounce?.cancel();
-      _typingActive = false;
-      unawaited(
-        _chatService.setTypingState(
-          otherUserId: widget.otherUserId,
-          isTyping: false,
-        ),
+        attachment: pendingAttachment,
+        mediaType: pendingAttachment.mediaType,
+        isUploading: true,
       );
 
       _messageController.clear();
@@ -511,7 +577,7 @@ class _ChatScreenState extends State<ChatScreen> {
         _pendingAttachment = null;
         _replyTo = null;
         _editingMessageId = null;
-        _pendingUploads.insert(0, uploadItem);
+        _optimisticMessages.insert(0, item);
       });
 
       if (_scrollController.hasClients) {
@@ -522,108 +588,128 @@ class _ChatScreenState extends State<ChatScreen> {
         );
       }
 
-      unawaited(_uploadAndCommitAttachment(uploadItem));
+      unawaited(_uploadAndCommitAttachment(item));
       return;
     }
 
-    setState(() => _sending = true);
+    final item = _OptimisticOutgoingMessage(
+      id: messageId,
+      senderId: _currentUid,
+      sentAt: sentAt,
+      text: composedText,
+      replyPayload: replyPayload,
+    );
+
+    _messageController.clear();
+    setState(() {
+      _replyTo = null;
+      _editingMessageId = null;
+      _optimisticMessages.insert(0, item);
+    });
+
+    if (_scrollController.hasClients) {
+      _scrollController.animateTo(
+        0,
+        duration: const Duration(milliseconds: 240),
+        curve: Curves.easeOutCubic,
+      );
+    }
+
+    unawaited(_commitTextMessage(item));
+  }
+
+  Future<void> _commitTextMessage(_OptimisticOutgoingMessage item) async {
+    if (mounted && item.errorMessage != null) {
+      setState(() => item.errorMessage = null);
+    }
     try {
       await _chatService.sendMessage(
         otherUserId: widget.otherUserId,
-        text: composedText,
-        replyTo: replyPayload,
+        messageId: item.id,
+        sentAt: item.sentAt,
+        text: item.text,
+        replyTo: item.replyPayload,
       );
-
-      _typingDebounce?.cancel();
-      _typingActive = false;
-      unawaited(
-        _chatService.setTypingState(
-          otherUserId: widget.otherUserId,
-          isTyping: false,
-        ),
-      );
-
-      _messageController.clear();
       if (mounted) {
         setState(() {
-          _replyTo = null;
-          _editingMessageId = null;
+          _optimisticMessages.removeWhere((m) => m.id == item.id);
         });
-      }
-
-      if (_scrollController.hasClients) {
-        _scrollController.animateTo(
-          0,
-          duration: const Duration(milliseconds: 280),
-          curve: Curves.easeOutCubic,
-        );
       }
     } catch (e) {
       if (mounted) {
         final message = e is FirebaseException
             ? (e.message ?? e.code)
             : 'Failed to send message';
-        showUtopiaSnackBar(
-          context,
-          message: message,
-          tone: UtopiaSnackBarTone.error,
-        );
-      }
-    } finally {
-      if (mounted) {
-        setState(() => _sending = false);
+        setState(() => item.errorMessage = message);
       }
     }
   }
 
   Future<void> _uploadAndCommitAttachment(
-    _OptimisticAttachmentSend item,
+    _OptimisticOutgoingMessage item,
   ) async {
+    final attachment = item.attachment;
+    if (attachment == null) return;
+
     if (mounted) {
       setState(() {
         item.errorMessage = null;
-        item.progress = 0.02;
+        item.isUploading = item.mediaUrl == null;
+        if (item.isUploading) item.progress = 0.02;
       });
     }
 
     try {
-      final uploadScope =
-          U.cachedUniversityId.isNotEmpty ? U.cachedUniversityId : 'dm_chats';
-      final uploadedUrl = await FileUploadService().uploadFile(
-        file: item.attachment.file,
-        originalFilename: item.attachment.fileName,
-        universityId: uploadScope,
-        onProgress: (p) {
-          if (!mounted) return;
-          if ((p - item.progress).abs() >= 0.03 || p >= 0.99) {
-            setState(() => item.progress = p);
-          }
-        },
-      );
+      var uploadedUrl = item.mediaUrl;
+      if (uploadedUrl == null || uploadedUrl.isEmpty) {
+        final uploadScope =
+            U.cachedUniversityId.isNotEmpty ? U.cachedUniversityId : 'dm_chats';
+        uploadedUrl = await FileUploadService().uploadFile(
+          file: attachment.file,
+          originalFilename: attachment.fileName,
+          universityId: uploadScope,
+          onProgress: (p) {
+            if (!mounted) return;
+            if ((p - item.progress).abs() >= 0.03 || p >= 0.99) {
+              setState(() => item.progress = p);
+            }
+          },
+        );
+        item.mediaUrl = uploadedUrl;
+        if (mounted) {
+          setState(() => item.isUploading = false);
+        }
+      }
 
       await _chatService.sendMedia(
         otherUserId: widget.otherUserId,
+        messageId: item.id,
+        sentAt: item.sentAt,
         mediaUrl: uploadedUrl,
-        mediaType: item.attachment.mediaType,
+        mediaType: attachment.mediaType,
         caption: item.caption,
-        fileName: item.attachment.fileName,
-        fileSizeBytes: item.attachment.sizeBytes,
-        fileSizeLabel: _formatFileSize(item.attachment.sizeBytes),
+        fileName: attachment.fileName,
+        fileSizeBytes: attachment.sizeBytes,
+        fileSizeLabel: _formatFileSize(attachment.sizeBytes),
         replyTo: item.replyPayload,
       );
 
       if (mounted) {
         setState(() {
-          _pendingUploads.removeWhere((u) => u.id == item.id);
+          _optimisticMessages.removeWhere((u) => u.id == item.id);
         });
       }
     } on FileUploadException catch (e) {
       if (mounted) {
-        setState(() => item.errorMessage = e.message);
+        setState(() {
+          item.isUploading = false;
+          item.errorMessage = e.message;
+        });
       }
     } catch (e) {
       if (mounted) {
         setState(() {
+          item.isUploading = false;
           item.errorMessage = e is FirebaseException
               ? (e.message ?? e.code)
               : 'Upload failed';
@@ -637,38 +723,78 @@ class _ChatScreenState extends State<ChatScreen> {
     required String mediaType, // 'gif' or 'sticker'
   }) async {
     if (_sending) return;
+    final messageId = _chatService.newMessageId(widget.otherUserId);
+    final sentAt = Timestamp.now();
+    final item = _OptimisticOutgoingMessage(
+      id: messageId,
+      senderId: _currentUid,
+      sentAt: sentAt,
+      text: mediaType == 'gif' ? '👾 GIF' : '🎨 Sticker',
+      mediaUrl: mediaUrl,
+      mediaType: mediaType,
+      replyPayload: _buildReplyPayload(),
+    );
 
-    setState(() => _sending = true);
+    setState(() {
+      _replyTo = null;
+      _optimisticMessages.insert(0, item);
+    });
+
+    if (_scrollController.hasClients) {
+      _scrollController.animateTo(
+        0,
+        duration: const Duration(milliseconds: 240),
+        curve: Curves.easeOutCubic,
+      );
+    }
+
+    unawaited(_commitMediaMessage(item));
+  }
+
+  Future<void> _commitMediaMessage(_OptimisticOutgoingMessage item) async {
+    if (mounted && item.errorMessage != null) {
+      setState(() => item.errorMessage = null);
+    }
     try {
       await _chatService.sendMedia(
         otherUserId: widget.otherUserId,
-        mediaUrl: mediaUrl,
-        mediaType: mediaType,
-        replyTo: _buildReplyPayload(),
+        messageId: item.id,
+        sentAt: item.sentAt,
+        mediaUrl: item.mediaUrl ?? '',
+        mediaType: item.mediaType ?? 'gif',
+        replyTo: item.replyPayload,
       );
-
       if (mounted) {
-        setState(() => _replyTo = null);
+        setState(() {
+          _optimisticMessages.removeWhere((m) => m.id == item.id);
+        });
       }
-
-      if (_scrollController.hasClients) {
-        _scrollController.animateTo(
-          0,
-          duration: const Duration(milliseconds: 280),
-          curve: Curves.easeOutCubic,
-        );
-      }
-    } catch (_) {
+    } catch (e) {
       if (mounted) {
-        showUtopiaSnackBar(
-          context,
-          message: 'Failed to send $mediaType',
-          tone: UtopiaSnackBarTone.error,
-        );
+        setState(() {
+          item.errorMessage = e is FirebaseException
+              ? (e.message ?? e.code)
+              : 'Failed to send ${item.mediaType ?? 'media'}';
+        });
       }
-    } finally {
-      if (mounted) setState(() => _sending = false);
     }
+  }
+
+  void _retryOptimistic(_OptimisticOutgoingMessage item) {
+    if (item.attachment != null) {
+      unawaited(_uploadAndCommitAttachment(item));
+    } else if (item.mediaUrl != null) {
+      unawaited(_commitMediaMessage(item));
+    } else {
+      unawaited(_commitTextMessage(item));
+    }
+  }
+
+  void _removeOptimistic(String id) {
+    setState(() {
+      _optimisticMessages.removeWhere((m) => m.id == id);
+      _localMediaFiles.remove(id);
+    });
   }
 
   Future<void> _pickImage(ImageSource source) async {
@@ -1103,6 +1229,7 @@ class _ChatScreenState extends State<ChatScreen> {
         ChatMediaItem(
           id: doc.id,
           url: url,
+          localFilePath: _localMediaFiles[doc.id]?.path,
           heroTag: 'dm_media_${doc.id}',
           fileName: data['fileName'] as String?,
           caption: (data['caption'] ?? '').toString().trim(),
@@ -1116,6 +1243,7 @@ class _ChatScreenState extends State<ChatScreen> {
 
   void _openMediaPreview(
     String url, {
+    String? localFilePath,
     String? fileName,
     String? messageId,
     String? caption,
@@ -1143,6 +1271,7 @@ class _ChatScreenState extends State<ChatScreen> {
         ChatMediaItem(
           id: messageId ?? url,
           url: url,
+          localFilePath: localFilePath,
           heroTag: messageId != null ? 'dm_media_$messageId' : 'dm_media_$url',
           fileName: fileName,
           caption: caption,
@@ -1718,16 +1847,16 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 
   bool _shouldShowDateSeparator(
-    List<QueryDocumentSnapshot<Map<String, dynamic>>> docs,
+    List<_DmMessageEntry> entries,
     int index,
   ) {
-    final currentData = docs[index].data();
+    final currentData = entries[index].data;
     final currentTs = currentData['timestamp'] as Timestamp?;
     if (currentTs == null) return false;
 
-    if (index == docs.length - 1) return true;
+    if (index == entries.length - 1) return true;
 
-    final nextData = docs[index + 1].data();
+    final nextData = entries[index + 1].data;
     final nextTs = nextData['timestamp'] as Timestamp?;
     if (nextTs == null) return false;
 
@@ -1739,18 +1868,18 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 
   bool _isSameGroup(
-    List<QueryDocumentSnapshot<Map<String, dynamic>>> docs,
+    List<_DmMessageEntry> entries,
     int aIndex,
     int bIndex,
   ) {
     if (aIndex < 0 ||
         bIndex < 0 ||
-        aIndex >= docs.length ||
-        bIndex >= docs.length) {
+        aIndex >= entries.length ||
+        bIndex >= entries.length) {
       return false;
     }
-    final a = docs[aIndex].data();
-    final b = docs[bIndex].data();
+    final a = entries[aIndex].data;
+    final b = entries[bIndex].data;
     if ((a['senderId'] ?? '') != (b['senderId'] ?? '')) return false;
     final tsA = a['timestamp'] as Timestamp?;
     final tsB = b['timestamp'] as Timestamp?;
@@ -2266,7 +2395,14 @@ class _ChatScreenState extends State<ChatScreen> {
                             }).toList();
                             _latestVisibleDocs = allDocs;
 
-                            if (allDocs.isEmpty && _pendingUploads.isEmpty) {
+                            final streamDocIds = allDocs.map((d) => d.id).toSet();
+                            final visibleOptimistic = _searchQuery.isEmpty
+                                ? _optimisticMessages
+                                    .where((m) => !streamDocIds.contains(m.id))
+                                    .toList()
+                                : const <_OptimisticOutgoingMessage>[];
+
+                            if (allDocs.isEmpty && visibleOptimistic.isEmpty) {
                               return Center(
                                 child: Padding(
                                   padding: const EdgeInsets.symmetric(
@@ -2314,43 +2450,48 @@ class _ChatScreenState extends State<ChatScreen> {
                               );
                             }
 
-                            // Only mark read when unread incoming messages exist
-                            final hasUnreadIncoming = allDocs.any((d) {
-                              final m = d.data();
-                              return (m['senderId'] ?? '') ==
-                                      widget.otherUserId &&
-                                  m['read'] != true;
-                            });
+                            if (allDocs.isNotEmpty) {
+                              // Only mark read when unread incoming messages exist
+                              final hasUnreadIncoming = allDocs.any((d) {
+                                final m = d.data();
+                                return (m['senderId'] ?? '') ==
+                                        widget.otherUserId &&
+                                    m['read'] != true;
+                              });
 
-                            final topDoc = allDocs.first.data();
-                            final topSenderId = topDoc['senderId'] as String?;
-                            final topTs = topDoc['timestamp'] as Timestamp?;
-                            if (_lastSeenTopDocId != allDocs.first.id &&
-                                topSenderId != _currentUid &&
-                                topTs != null) {
-                              _lastSeenTopDocId = allDocs.first.id;
-                              if (_showScrollDown) {
-                                if (!_hasNewMessagesWhileScrolled) {
+                              final topDoc = allDocs.first.data();
+                              final topSenderId =
+                                  topDoc['senderId'] as String?;
+                              final topTs = topDoc['timestamp'] as Timestamp?;
+                              if (_lastSeenTopDocId != allDocs.first.id &&
+                                  topSenderId != _currentUid &&
+                                  topTs != null) {
+                                _lastSeenTopDocId = allDocs.first.id;
+                                if (_showScrollDown) {
+                                  if (!_hasNewMessagesWhileScrolled) {
+                                    WidgetsBinding.instance
+                                        .addPostFrameCallback((_) {
+                                      if (mounted) {
+                                        setState(
+                                          () => _hasNewMessagesWhileScrolled =
+                                              true,
+                                        );
+                                      }
+                                    });
+                                  }
+                                } else if (hasUnreadIncoming) {
                                   WidgetsBinding.instance
                                       .addPostFrameCallback((_) {
-                                    if (mounted) {
-                                      setState(
-                                        () => _hasNewMessagesWhileScrolled =
-                                            true,
-                                      );
-                                    }
+                                    _triggerMarkRead();
                                   });
                                 }
-                              } else if (hasUnreadIncoming) {
+                              } else if (hasUnreadIncoming &&
+                                  !_showScrollDown) {
                                 WidgetsBinding.instance
                                     .addPostFrameCallback((_) {
                                   _triggerMarkRead();
                                 });
                               }
-                            } else if (hasUnreadIncoming && !_showScrollDown) {
-                              WidgetsBinding.instance.addPostFrameCallback((_) {
-                                _triggerMarkRead();
-                              });
                             }
 
                             // Search filtering across text, caption, and fileName
@@ -2397,9 +2538,22 @@ class _ChatScreenState extends State<ChatScreen> {
                               );
                             }
 
-                            final visibleUploads = _searchQuery.isEmpty
-                                ? _pendingUploads
-                                : const <_OptimisticAttachmentSend>[];
+                            final entries = <_DmMessageEntry>[
+                              for (final opt in visibleOptimistic)
+                                _DmMessageEntry(
+                                  id: opt.id,
+                                  data: opt.toMessageData(),
+                                  hasPendingWrites: true,
+                                  optimistic: opt,
+                                ),
+                              for (final doc in docs)
+                                _DmMessageEntry(
+                                  id: doc.id,
+                                  data: doc.data(),
+                                  hasPendingWrites:
+                                      doc.metadata.hasPendingWrites,
+                                ),
+                            ];
 
                             return ListView.builder(
                               reverse: true,
@@ -2408,43 +2562,42 @@ class _ChatScreenState extends State<ChatScreen> {
                                 horizontal: metrics.horizontalPadding,
                                 vertical: 12,
                               ),
-                              itemCount: visibleUploads.length + docs.length,
-                              itemBuilder: (context, rawIndex) {
-                                if (rawIndex < visibleUploads.length) {
-                                  final uploadItem = visibleUploads[rawIndex];
-                                  return constrainToContent(
-                                    Align(
-                                      alignment: Alignment.centerRight,
-                                      child: _buildOptimisticUploadBubble(
-                                        uploadItem,
-                                        isDarkTheme,
-                                        metrics: metrics,
-                                      ),
-                                    ),
-                                  );
-                                }
-                                final index = rawIndex - visibleUploads.length;
-                                final data = docs[index].data();
-                                final messageId = docs[index].id;
+                              itemCount: entries.length,
+                              itemBuilder: (context, index) {
+                                final entry = entries[index];
+                                final data = entry.data;
+                                final messageId = entry.id;
                                 final isMe =
                                     (data['senderId'] ?? '') == _currentUid;
                                 final ts = data['timestamp'] as Timestamp?;
                                 final showDateSep =
-                                    _shouldShowDateSeparator(docs, index);
+                                    _shouldShowDateSeparator(entries, index);
                                 final senderName =
                                     isMe ? _currentName : cleanPeerName;
 
                                 // List is reversed: index+1 is older (above), index-1 is newer (below)
                                 final isGroupedAbove =
-                                    _isSameGroup(docs, index, index + 1);
+                                    _isSameGroup(entries, index, index + 1);
                                 final isGroupedBelow =
-                                    _isSameGroup(docs, index, index - 1);
+                                    _isSameGroup(entries, index, index - 1);
                                 final msgKey = _messageKeys.putIfAbsent(
                                   messageId,
                                   () => GlobalKey(),
                                 );
                                 final isHighlighted =
                                     _highlightedMessageId == messageId;
+                                final bubble = _buildMessageBubble(
+                                  data,
+                                  messageId,
+                                  isMe,
+                                  ts,
+                                  isDarkTheme,
+                                  metrics: metrics,
+                                  isGroupedAbove: isGroupedAbove,
+                                  isGroupedBelow: isGroupedBelow,
+                                  hasPendingWrites: entry.hasPendingWrites,
+                                  optimistic: entry.optimistic,
+                                );
 
                                 return constrainToContent(
                                   Column(
@@ -2494,34 +2647,26 @@ class _ChatScreenState extends State<ChatScreen> {
                                           alignment: isMe
                                               ? Alignment.centerRight
                                               : Alignment.centerLeft,
-                                          child: _SwipeToReplyBubble(
-                                            onReply: () => _startReply(
-                                              data,
-                                              messageId,
-                                              senderName,
-                                            ),
-                                            child: GestureDetector(
-                                              behavior: HitTestBehavior.opaque,
-                                              onLongPress: () =>
-                                                  _showMessageOptions(
-                                                messageId,
-                                                data,
-                                                isMe,
-                                              ),
-                                              child: _buildMessageBubble(
-                                                data,
-                                                messageId,
-                                                isMe,
-                                                ts,
-                                                isDarkTheme,
-                                                metrics: metrics,
-                                                isGroupedAbove:
-                                                    isGroupedAbove,
-                                                isGroupedBelow:
-                                                    isGroupedBelow,
-                                              ),
-                                            ),
-                                          ),
+                                          child: entry.optimistic != null
+                                              ? bubble
+                                              : _SwipeToReplyBubble(
+                                                  onReply: () => _startReply(
+                                                    data,
+                                                    messageId,
+                                                    senderName,
+                                                  ),
+                                                  child: GestureDetector(
+                                                    behavior:
+                                                        HitTestBehavior.opaque,
+                                                    onLongPress: () =>
+                                                        _showMessageOptions(
+                                                      messageId,
+                                                      data,
+                                                      isMe,
+                                                    ),
+                                                    child: bubble,
+                                                  ),
+                                                ),
                                         ),
                                       ),
                                     ],
@@ -3067,363 +3212,41 @@ class _ChatScreenState extends State<ChatScreen> {
     );
   }
 
-  Widget _buildOptimisticUploadBubble(
-    _OptimisticAttachmentSend item,
-    bool isDarkTheme, {
-    required ChatAdaptiveMetrics metrics,
-  }) {
+  Widget _buildFailedSendBar(_OptimisticOutgoingMessage optimistic) {
     final cs = Theme.of(context).colorScheme;
-    final sentBubbleColor = cs.primaryContainer;
-    final sentTextColor = cs.onPrimaryContainer;
-    final sentSubColor = cs.onPrimaryContainer.withValues(alpha: 0.72);
-    final isImage = item.attachment.mediaType == 'image';
-    final hasError = item.errorMessage != null;
-    final pct = (item.progress * 100).round().clamp(1, 100);
-    final hasCaption = item.caption.isNotEmpty;
-    final hasReply = item.replyPayload != null;
-    final isStandaloneImage = isImage && !hasCaption && !hasReply;
-
-    if (isStandaloneImage) {
-      return Container(
-        margin: const EdgeInsets.only(bottom: 8),
-        constraints: BoxConstraints(maxWidth: metrics.maxMediaWidth),
-        child: ClipRRect(
-          borderRadius: BorderRadius.circular(20),
-          child: Stack(
-            alignment: Alignment.center,
-            children: [
-              ConstrainedBox(
-                constraints: BoxConstraints(
-                  maxWidth: metrics.maxMediaWidth,
-                  maxHeight: metrics.maxMediaHeight,
-                  minHeight: 120,
-                  minWidth: 160,
-                ),
-                child: Image.file(
-                  item.attachment.file,
-                  fit: BoxFit.cover,
-                ),
-              ),
-              Positioned.fill(
-                child: Container(
-                  color: Colors.black.withValues(alpha: hasError ? 0.55 : 0.35),
-                ),
-              ),
-              if (hasError)
-                GestureDetector(
-                  onTap: () => _uploadAndCommitAttachment(item),
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 14,
-                      vertical: 8,
-                    ),
-                    decoration: BoxDecoration(
-                      color: Colors.black.withValues(alpha: 0.72),
-                      borderRadius: BorderRadius.circular(99),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        const Icon(
-                          Icons.refresh_rounded,
-                          color: Colors.white,
-                          size: 16,
-                        ),
-                        const SizedBox(width: 6),
-                        Text(
-                          'Retry',
-                          style: GoogleFonts.inter(
-                            color: Colors.white,
-                            fontSize: 12.5,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                )
-              else
-                Container(
-                  padding: const EdgeInsets.all(10),
-                  decoration: BoxDecoration(
-                    color: Colors.black.withValues(alpha: 0.52),
-                    shape: BoxShape.circle,
-                  ),
-                  child: const M3ExpressiveShapeLoader(
-                    size: 36,
-                    showContainer: false,
-                    color: Colors.white,
-                  ),
-                ),
-              Positioned(
-                right: 8,
-                bottom: 7,
-                child: Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 7,
-                    vertical: 3,
-                  ),
-                  decoration: BoxDecoration(
-                    color: Colors.black.withValues(alpha: 0.54),
-                    borderRadius: BorderRadius.circular(99),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        hasError ? 'Failed' : '$pct%',
-                        style: GoogleFonts.inter(
-                          color: Colors.white,
-                          fontSize: 10.5,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                      const SizedBox(width: 4),
-                      Icon(
-                        hasError
-                            ? Icons.error_outline_rounded
-                            : Icons.schedule_rounded,
-                        size: 12,
-                        color: Colors.white,
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ),
-      );
-    }
-
-    return Container(
-      margin: const EdgeInsets.only(bottom: 8),
-      constraints: BoxConstraints(
-        maxWidth: isImage ? metrics.maxMediaWidth : metrics.maxBubbleWidth,
-      ),
-      clipBehavior: Clip.antiAlias,
-      decoration: BoxDecoration(
-        color: sentBubbleColor,
-        borderRadius: BorderRadius.circular(20),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.end,
+    return Padding(
+      padding: const EdgeInsets.only(top: 4, right: 4),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
         children: [
-          if (hasReply)
-            Padding(
-              padding: EdgeInsets.fromLTRB(
-                isImage ? 8 : 10,
-                10,
-                isImage ? 8 : 10,
-                4,
-              ),
-              child: _buildReplyPreviewSnippet(
-                item.replyPayload,
-                true,
-                isDarkTheme,
-              ),
-            ),
-          if (isImage)
-            Stack(
-              alignment: Alignment.center,
-              children: [
-                ConstrainedBox(
-                  constraints: BoxConstraints(
-                    maxWidth: metrics.maxMediaWidth,
-                    maxHeight: metrics.maxMediaHeight,
-                    minHeight: 120,
-                    minWidth: 160,
-                  ),
-                  child: SizedBox(
-                    width: double.infinity,
-                    child: Image.file(
-                      item.attachment.file,
-                      fit: BoxFit.cover,
-                    ),
-                  ),
-                ),
-                Positioned.fill(
-                  child: Container(
-                    color:
-                        Colors.black.withValues(alpha: hasError ? 0.55 : 0.35),
-                  ),
-                ),
-                if (hasError)
-                  GestureDetector(
-                    onTap: () => _uploadAndCommitAttachment(item),
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 14,
-                        vertical: 8,
-                      ),
-                      decoration: BoxDecoration(
-                        color: Colors.black.withValues(alpha: 0.72),
-                        borderRadius: BorderRadius.circular(99),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          const Icon(
-                            Icons.refresh_rounded,
-                            color: Colors.white,
-                            size: 16,
-                          ),
-                          const SizedBox(width: 6),
-                          Text(
-                            'Retry',
-                            style: GoogleFonts.inter(
-                              color: Colors.white,
-                              fontSize: 12.5,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  )
-                else
-                  Container(
-                    padding: const EdgeInsets.all(10),
-                    decoration: BoxDecoration(
-                      color: Colors.black.withValues(alpha: 0.52),
-                      shape: BoxShape.circle,
-                    ),
-                    child: const M3ExpressiveShapeLoader(
-                      size: 36,
-                      showContainer: false,
-                      color: Colors.white,
-                    ),
-                  ),
-              ],
-            )
-          else
-            Padding(
-              padding: const EdgeInsets.fromLTRB(10, 10, 10, 0),
-              child: Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                decoration: BoxDecoration(
-                  color: isDarkTheme
-                      ? Colors.black.withValues(alpha: 0.16)
-                      : Colors.white.withValues(alpha: 0.45),
-                  borderRadius: BorderRadius.circular(14),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Container(
-                      width: 40,
-                      height: 40,
-                      decoration: BoxDecoration(
-                        color: sentTextColor.withValues(alpha: 0.14),
-                        borderRadius: BorderRadius.circular(10),
-                      ),
-                      child: Icon(
-                        _fileIconForName(item.attachment.fileName),
-                        color: sentTextColor,
-                        size: 22,
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    Flexible(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            item.attachment.fileName,
-                            style: GoogleFonts.inter(
-                              color: sentTextColor,
-                              fontSize: 13.5,
-                              fontWeight: FontWeight.w600,
-                            ),
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                          const SizedBox(height: 2),
-                          Text(
-                            hasError
-                                ? item.errorMessage!
-                                : '${_formatFileSize(item.attachment.sizeBytes)} • Uploading $pct%',
-                            style: GoogleFonts.inter(
-                              color: hasError ? cs.error : sentSubColor,
-                              fontSize: 11,
-                              fontWeight: FontWeight.w500,
-                            ),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    if (hasError)
-                      IconButton(
-                        onPressed: () => _uploadAndCommitAttachment(item),
-                        icon: Icon(
-                          Icons.refresh_rounded,
-                          color: cs.error,
-                          size: 20,
-                        ),
-                        visualDensity: VisualDensity.compact,
-                      )
-                    else
-                      M3ExpressiveShapeLoader(
-                        size: 18,
-                        showContainer: false,
-                        color: sentTextColor,
-                      ),
-                  ],
-                ),
-              ),
-            ),
-          if (hasCaption)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(12, 8, 12, 2),
-              child: Text(
-                item.caption,
-                style: GoogleFonts.inter(
-                  color: sentTextColor,
-                  fontSize: 14.5,
-                  height: 1.4,
-                ),
-              ),
-            ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
+          GestureDetector(
+            onTap: () => _retryOptimistic(optimistic),
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                if (hasError) ...[
-                  GestureDetector(
-                    onTap: () => setState(() {
-                      _pendingUploads.removeWhere((u) => u.id == item.id);
-                    }),
-                    child: Text(
-                      'Remove',
-                      style: GoogleFonts.inter(
-                        color: cs.error,
-                        fontSize: 10.5,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                ],
+                Icon(Icons.refresh_rounded, size: 13, color: cs.error),
+                const SizedBox(width: 3),
                 Text(
-                  hasError ? 'Failed' : 'Sending $pct%',
+                  'Failed • Retry',
                   style: GoogleFonts.inter(
-                    color: hasError ? cs.error : sentSubColor,
-                    fontSize: 10.5,
-                    fontWeight: FontWeight.w500,
+                    color: cs.error,
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
                   ),
-                ),
-                const SizedBox(width: 4),
-                Icon(
-                  hasError ? Icons.error_outline_rounded : Icons.schedule_rounded,
-                  size: 13,
-                  color: hasError ? cs.error : sentSubColor,
                 ),
               ],
+            ),
+          ),
+          const SizedBox(width: 10),
+          GestureDetector(
+            onTap: () => _removeOptimistic(optimistic.id),
+            child: Text(
+              'Remove',
+              style: GoogleFonts.inter(
+                color: cs.onSurfaceVariant,
+                fontSize: 11,
+                fontWeight: FontWeight.w500,
+              ),
             ),
           ),
         ],
@@ -3440,6 +3263,8 @@ class _ChatScreenState extends State<ChatScreen> {
     required ChatAdaptiveMetrics metrics,
     bool isGroupedAbove = false,
     bool isGroupedBelow = false,
+    bool hasPendingWrites = false,
+    _OptimisticOutgoingMessage? optimistic,
   }) {
     final cs = Theme.of(context).colorScheme;
     final rawText = (data['text'] ?? '').toString();
@@ -3478,14 +3303,35 @@ class _ChatScreenState extends State<ChatScreen> {
 
     Widget buildDeliveryStatus({bool insideSentBubble = false, bool overlay = false}) {
       if (!isMe) return const SizedBox.shrink();
+      if (optimistic?.errorMessage != null) {
+        return Padding(
+          padding: const EdgeInsets.only(left: 4),
+          child: Icon(
+            Icons.error_outline_rounded,
+            size: overlay ? 13 : 14,
+            color: overlay ? const Color(0xFFFCA5A5) : cs.error,
+          ),
+        );
+      }
+      final isPending = hasPendingWrites || optimistic != null;
+      final IconData statusIcon;
+      if (isPending) {
+        statusIcon = Icons.schedule_rounded;
+      } else if (isRead) {
+        statusIcon = Icons.done_all_rounded;
+      } else {
+        statusIcon = Icons.done_rounded;
+      }
       return Padding(
         padding: const EdgeInsets.only(left: 4),
         child: Icon(
-          isRead ? Icons.done_all_rounded : Icons.done_rounded,
+          statusIcon,
           size: overlay ? 13 : 14,
           color: overlay
-              ? (isRead ? const Color(0xFF60A5FA) : Colors.white.withValues(alpha: 0.85))
-              : (isRead
+              ? (isRead && !isPending
+                  ? const Color(0xFF60A5FA)
+                  : Colors.white.withValues(alpha: 0.88))
+              : (isRead && !isPending
                   ? cs.primary
                   : (insideSentBubble ? sentSubColor : cs.onSurfaceVariant)),
         ),
@@ -3554,6 +3400,8 @@ class _ChatScreenState extends State<ChatScreen> {
               padding: const EdgeInsets.only(right: 4, top: 1),
               child: buildFooterRow(),
             ),
+            if (optimistic?.errorMessage != null)
+              _buildFailedSendBar(optimistic!),
           ],
         ),
       );
@@ -3599,6 +3447,8 @@ class _ChatScreenState extends State<ChatScreen> {
               padding: const EdgeInsets.only(right: 4, top: 2),
               child: buildFooterRow(),
             ),
+            if (optimistic?.errorMessage != null)
+              _buildFailedSendBar(optimistic!),
           ],
         ),
       );
@@ -3678,13 +3528,19 @@ class _ChatScreenState extends State<ChatScreen> {
               ),
             ),
             _buildReactionsRow(messageId, reactions, isMe, isDarkTheme),
+            if (optimistic?.errorMessage != null)
+              _buildFailedSendBar(optimistic!),
           ],
         ),
       );
     }
 
     // ── 4. Borderless Shared Image Attachment ──
-    if (isImage && mediaUrl != null) {
+    final localImageFile =
+        optimistic?.attachment?.mediaType == 'image'
+            ? optimistic?.attachment?.file
+            : _localMediaFiles[messageId];
+    if (isImage && (mediaUrl != null || localImageFile != null)) {
       final fileName = data['fileName'] as String?;
       return Container(
         margin: EdgeInsets.only(bottom: bottomGap),
@@ -3694,7 +3550,8 @@ class _ChatScreenState extends State<ChatScreen> {
               isMe ? CrossAxisAlignment.end : CrossAxisAlignment.start,
           children: [
             ChatBorderlessImageBubble(
-              imageUrl: mediaUrl,
+              imageUrl: mediaUrl ?? '',
+              localFile: localImageFile,
               heroTag: 'dm_media_$messageId',
               isMe: isMe,
               bubbleRadius: groupedRadius,
@@ -3702,6 +3559,13 @@ class _ChatScreenState extends State<ChatScreen> {
               maxHeight: metrics.maxMediaHeight,
               caption: caption,
               isDarkTheme: isDarkTheme,
+              isUploading: optimistic?.isUploading == true,
+              uploadProgress: optimistic?.progress,
+              uploadError: optimistic?.errorMessage,
+              onRetryUpload:
+                  optimistic != null ? () => _retryOptimistic(optimistic) : null,
+              onRemoveUpload:
+                  optimistic != null ? () => _removeOptimistic(optimistic.id) : null,
               replySnippet: data['replyTo'] != null
                   ? _buildReplyPreviewSnippet(
                       data['replyTo'],
@@ -3711,27 +3575,38 @@ class _ChatScreenState extends State<ChatScreen> {
                   : null,
               overlayBadge: buildMediaOverlayBadge(),
               inlineFooter: buildFooterRow(insideSentBubble: isMe),
-              onTap: () => _openMediaPreview(
-                mediaUrl,
-                fileName: fileName,
-                messageId: messageId,
-                caption: caption,
-                senderName: senderLabel,
-                timestampLabel: timeLabel,
-              ),
+              onTap: () {
+                if (optimistic?.errorMessage != null) {
+                  _retryOptimistic(optimistic!);
+                  return;
+                }
+                _openMediaPreview(
+                  mediaUrl ?? '',
+                  localFilePath: localImageFile?.path,
+                  fileName: fileName,
+                  messageId: messageId,
+                  caption: caption,
+                  senderName: senderLabel,
+                  timestampLabel: timeLabel,
+                );
+              },
             ),
             _buildReactionsRow(messageId, reactions, isMe, isDarkTheme),
+            if (optimistic?.errorMessage != null)
+              _buildFailedSendBar(optimistic!),
           ],
         ),
       );
     }
 
     // ── 5. Shared File Attachment ──
-    if (isFile && mediaUrl != null) {
+    if (isFile && (mediaUrl != null || optimistic?.attachment != null)) {
       final fileName = (data['fileName'] ?? 'Shared file').toString();
       final sizeLabel = (data['fileSizeLabel'] ?? '').toString();
       final ext =
           fileName.contains('.') ? fileName.split('.').last.toUpperCase() : 'FILE';
+      final isUploadingFile = optimistic?.isUploading == true;
+      final hasUploadError = optimistic?.errorMessage != null;
       final isDownloading = _downloadingFileIds.contains(messageId);
       final hasLinksInCaption = caption.isNotEmpty &&
           LinkMetadataService.extractFirstUrl(caption) != null;
@@ -3768,11 +3643,19 @@ class _ChatScreenState extends State<ChatScreen> {
                     borderRadius: BorderRadius.circular(14),
                     clipBehavior: Clip.antiAlias,
                     child: InkWell(
-                      onTap: () => _openFileAttachment(
-                        messageId: messageId,
-                        url: mediaUrl,
-                        fileName: fileName,
-                      ),
+                      onTap: () {
+                        if (hasUploadError && optimistic != null) {
+                          _retryOptimistic(optimistic);
+                          return;
+                        }
+                        if (mediaUrl != null && mediaUrl.isNotEmpty) {
+                          _openFileAttachment(
+                            messageId: messageId,
+                            url: mediaUrl,
+                            fileName: fileName,
+                          );
+                        }
+                      },
                       child: Padding(
                         padding: const EdgeInsets.symmetric(
                           horizontal: 12,
@@ -3828,7 +3711,13 @@ class _ChatScreenState extends State<ChatScreen> {
                               ),
                             ),
                             const SizedBox(width: 10),
-                            if (isDownloading)
+                            if (hasUploadError)
+                              Icon(
+                                Icons.refresh_rounded,
+                                color: cs.error,
+                                size: 20,
+                              )
+                            else if (isUploadingFile || isDownloading)
                               M3ExpressiveShapeLoader(
                                 size: 18,
                                 showContainer: false,
@@ -3871,7 +3760,11 @@ class _ChatScreenState extends State<ChatScreen> {
                 ],
               ),
             ),
+            if (hasUploadError && optimistic != null)
+              _buildFailedSendBar(optimistic),
             _buildReactionsRow(messageId, reactions, isMe, isDarkTheme),
+            if (optimistic?.errorMessage != null)
+              _buildFailedSendBar(optimistic!),
           ],
         ),
       );
@@ -4023,6 +3916,8 @@ class _ChatScreenState extends State<ChatScreen> {
               ],
             ),
           ),
+          if (optimistic?.errorMessage != null)
+            _buildFailedSendBar(optimistic!),
           _buildReactionsRow(messageId, reactions, isMe, isDarkTheme),
         ],
       ),

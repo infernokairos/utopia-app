@@ -6,6 +6,8 @@ import 'dart:ui';
 import 'package:encrypt/encrypt.dart' as encrypt;
 import 'package:flutter/foundation.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart' hide Cookie;
+import '../main.dart' show navigatorKey;
+import '../widgets/portal_webview_login_sheet.dart';
 import 'attendance_cache_service.dart';
 import 'attendance_service.dart';
 
@@ -328,6 +330,23 @@ class AusAttendanceService {
           );
         }
 
+        if (InAppWebViewPlatform.instance == null) {
+          throw AttendanceFailure(
+            category: AttendanceErrorCategory.unknown,
+            title: 'WebView unavailable on this phone',
+            summary:
+                'Android System WebView is disabled or not available on this device.',
+            suggestion:
+                'Enable or update Android System WebView / Google Chrome in Play Store, then tap Retry.',
+            failedStage: AttendanceFetchStage.connecting,
+            college: 'aus',
+            portalHost: _portalHost,
+            timestamp: DateTime.now(),
+            stepDetail: 'InAppWebViewPlatform.instance check',
+            endpoint: _loginPath,
+          );
+        }
+
         try {
           await CookieManager.instance().deleteCookies(
             url: WebUri('https://$_portalHost'),
@@ -348,10 +367,27 @@ class AusAttendanceService {
         final isNonRetryable = e is FormatException ||
             (e is AttendanceFailure &&
                 (e.category == AttendanceErrorCategory.invalidCredentials ||
-                    e.category == AttendanceErrorCategory.cancelled)) ||
+                    e.category == AttendanceErrorCategory.cancelled ||
+                    e.stepDetail == 'InAppWebViewPlatform.instance check')) ||
             msg.contains('Invalid credentials') ||
             msg.contains('Connection cancelled');
         if (isNonRetryable || attempt >= 2) {
+          final canShowVisibleFallback = attempt >= 2 &&
+              debugWebViewLoginOverride == null &&
+              epochAtStart == _sessionEpoch &&
+              e is AttendanceFailure &&
+              (e.category == AttendanceErrorCategory.authFlowError ||
+                  e.category == AttendanceErrorCategory.portalTimeout);
+          if (canShowVisibleFallback) {
+            final fallbackResult = await _tryInteractiveWebViewFallback(
+              rollNumber,
+              password,
+              onStatus: onStatus,
+            );
+            if (fallbackResult != null) {
+              return fallbackResult;
+            }
+          }
           rethrow;
         }
         debugPrint(
@@ -360,6 +396,48 @@ class AusAttendanceService {
       }
     }
     throw lastError ?? Exception('Could not sign in to the college portal');
+  }
+
+  static Future<_WebViewLoginResult?> _tryInteractiveWebViewFallback(
+    String rollNumber,
+    String password, {
+    AttendanceStatusCallback? onStatus,
+  }) async {
+    final ctx = navigatorKey.currentContext;
+    if (ctx == null || !ctx.mounted || InAppWebViewPlatform.instance == null) {
+      return null;
+    }
+    _emit(
+      onStatus,
+      AttendanceFetchStage.solvingCaptcha,
+      'Opening portal check',
+      rollNumber,
+    );
+    final encryptedPwd = await _encryptPassword(password);
+    if (!ctx.mounted) return null;
+
+    final result = await showPortalWebViewLoginSheet(
+      ctx,
+      portalHost: _portalHost,
+      loginPath: _loginPath,
+      college: 'aus',
+      rollNumber: rollNumber,
+      encryptedPassword: encryptedPwd,
+      defaultUserAgent: _defaultUserAgent,
+    );
+    if (result == null) {
+      return null;
+    }
+    _emit(
+      onStatus,
+      AttendanceFetchStage.loginSuccess,
+      'Login successful',
+      rollNumber,
+    );
+    return _WebViewLoginResult(
+      cookies: result.cookies,
+      userAgent: result.userAgent,
+    );
   }
 
   static Future<_WebViewLoginResult> _loginViaWebView(
@@ -591,7 +669,10 @@ class AusAttendanceService {
           return;
         }
 
-        if (lowerUrl.contains('default.aspx')) {
+        final isLoginOrGateUrl = lowerUrl.contains('default.aspx') ||
+            lowerUrl.endsWith('/aus') ||
+            lowerUrl.endsWith('/aus/');
+        if (isLoginOrGateUrl) {
           if (isHandlingDefaultPage) {
             debugPrint(
               '[AusAttendanceService] Ignoring duplicate onLoadStop while login page handler is active.',
@@ -709,7 +790,7 @@ class AusAttendanceService {
                 return !!(u && p);
               })();
             ''';
-            for (int i = 0; i < 20; i++) {
+            for (int i = 0; i < 36; i++) {
               if (isDisposed || completer.isCompleted || hasCompletedAuth) {
                 return;
               }
@@ -991,6 +1072,29 @@ class AusAttendanceService {
             ),
           );
         }
+      },
+      onRenderProcessGone: (controller, detail) {
+        debugPrint(
+          '[AusAttendanceService] WebView render process gone (didCrash=${detail.didCrash})',
+        );
+        if (isDisposed || completer.isCompleted || hasCompletedAuth) return;
+        finishError(
+          AttendanceFailure(
+            category: AttendanceErrorCategory.authFlowError,
+            title: 'Browser check crashed on this phone',
+            summary:
+                'The device closed the background browser while loading the portal.',
+            suggestion:
+                'Tap Retry to verify using the interactive portal window.',
+            failedStage: currentStage,
+            college: 'aus',
+            portalHost: _portalHost,
+            timestamp: DateTime.now(),
+            stepDetail:
+                'WebView render process gone (didCrash=${detail.didCrash})',
+            endpoint: _loginPath,
+          ),
+        );
       },
       onConsoleMessage: (controller, consoleMessage) {
         debugPrint(
@@ -1327,6 +1431,15 @@ class AusAttendanceService {
 
       if (studentNameFromHtml.isNotEmpty) {
         parsedMap['studentName'] = studentNameFromHtml;
+      }
+
+      final branchFromBio = _extractBioTableField(profileHtml, 'Branch');
+      if (branchFromBio != null && branchFromBio.isNotEmpty) {
+        parsedMap['branch'] = branchFromBio;
+      }
+      final semFromBio = _extractBioTableField(profileHtml, 'Semester');
+      if (semFromBio != null && semFromBio.isNotEmpty) {
+        parsedMap['semester'] = semFromBio;
       }
 
       if (academicInsights != null) {
@@ -1743,6 +1856,8 @@ class AusAttendanceService {
 
     final plainText = _cleanHtmlText(tableHtml);
     final studentName = _extractLabeledValue(plainText, 'Student Name');
+    final branch = _extractLabeledValue(plainText, 'Branch');
+    final semester = _extractLabeledValue(plainText, 'Semester');
     final rowMatches = RegExp(
       r'<tr[^>]*>(.*?)</tr>',
       caseSensitive: false,
@@ -1908,9 +2023,24 @@ class AusAttendanceService {
       'totalAttended': totalAttendedFromReport ?? totalAttended,
       'subjects': subjects,
       'studentName': studentName,
+      'branch': ?branch,
+      'semester': ?semester,
       'hasReport': hasReport,
       'rawHtml': html,
     };
+  }
+
+  static String? _extractBioTableField(String html, String label) {
+    final pattern = RegExp(
+      '>$label\\s*<\\s*/t[dh]>\\s*(?:<t[dh][^>]*>\\s*:?\\s*</t[dh]>\\s*)?<t[dh][^>]*>([^<]+)</t[dh]>',
+      caseSensitive: false,
+      dotAll: true,
+    );
+    final m = pattern.firstMatch(html);
+    if (m == null) return null;
+    final val = _cleanHtmlText(m.group(1) ?? '');
+    if (val.isEmpty || val == ':') return null;
+    return val;
   }
 
   static String? _extractLabeledValue(String plainText, String label) {

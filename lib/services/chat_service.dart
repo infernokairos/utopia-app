@@ -11,9 +11,212 @@ class ChatService {
   factory ChatService() => _instance;
   ChatService._internal();
 
-  final FirebaseFirestore _firestore = FirebaseFirestore.instance;
+  FirebaseFirestore get _firestore => FirebaseFirestore.instance;
   DateTime? _lastPresenceUpdateAt;
   String? _lastPresenceUid;
+
+  final Map<String, Map<String, dynamic>> _localChatOverrides = {};
+  final StreamController<void> _localMutationController =
+      StreamController<void>.broadcast();
+  int _localOverrideSeq = 0;
+
+  static int? extractLastMessageTimeMillis(Map<String, dynamic>? meta) {
+    if (meta == null) return null;
+    final raw =
+        meta['lastMessageTime'] ??
+        meta['lastMessageTimestamp'] ??
+        meta['timestamp'] ??
+        meta['updatedAt'] ??
+        meta['lastUpdated'];
+    if (raw == null) return null;
+    if (raw is Timestamp) return raw.toDate().millisecondsSinceEpoch;
+    if (raw is DateTime) return raw.millisecondsSinceEpoch;
+    if (raw is int) return raw;
+    if (raw is num) return raw.toInt();
+    if (raw is String) return DateTime.tryParse(raw)?.millisecondsSinceEpoch;
+    return null;
+  }
+
+  /// Merges Firestore chat docs with newer optimistic/local chat mutations so
+  /// friends listings update immediately when a message is sent, read, or cleared.
+  static Map<String, Map<String, dynamic>> mergeChatsWithLocalOverrides(
+    Map<String, Map<String, dynamic>> firestoreChats,
+    Map<String, Map<String, dynamic>> overrides,
+  ) {
+    final merged = <String, Map<String, dynamic>>{
+      for (final entry in firestoreChats.entries)
+        entry.key: Map<String, dynamic>.from(entry.value),
+    };
+
+    for (final entry in overrides.entries) {
+      final chatId = entry.key;
+      final override = entry.value;
+      final existing = merged[chatId];
+      final existingTime = extractLastMessageTimeMillis(existing);
+      final clearedAtMillis = (override['_clearedAtMillis'] as num?)?.toInt();
+
+      if (clearedAtMillis != null) {
+        if (existing == null) continue;
+        final existingMsg = (existing['lastMessage'] ?? '').toString().trim();
+        if (existingTime == null && existingMsg.isEmpty) continue;
+        if (existingTime != null && existingTime > clearedAtMillis) continue;
+        merged[chatId] = {
+          ...existing,
+          'lastMessage': '',
+          'lastMessageRaw': '',
+          'lastMessageTime': null,
+          'lastMessageSenderId': '',
+          'lastMessageRead': false,
+        };
+        continue;
+      }
+
+      if (override['_readOnlyUpdate'] == true) {
+        if (existing == null) continue;
+        final syncMillis = (override['_readSyncTimeMillis'] as num?)?.toInt();
+        if (existingTime != null &&
+            syncMillis != null &&
+            existingTime > syncMillis) {
+          continue;
+        }
+        final cleanPatch = <String, dynamic>{
+          for (final kv in override.entries)
+            if (!kv.key.startsWith('_')) kv.key: kv.value,
+        };
+        merged[chatId] = {...existing, ...cleanPatch};
+        continue;
+      }
+
+      final overrideTime = extractLastMessageTimeMillis(override);
+      final existingMsg = (existing?['lastMessage'] ?? '').toString().trim();
+      final overrideMsg = (override['lastMessage'] ?? '').toString().trim();
+      final shouldApply =
+          existing == null ||
+          (overrideTime != null &&
+              (existingTime == null || overrideTime >= existingTime)) ||
+          (overrideMsg.isNotEmpty && existingMsg.isEmpty);
+
+      if (shouldApply) {
+        final cleanPatch = <String, dynamic>{
+          for (final kv in override.entries)
+            if (!kv.key.startsWith('_')) kv.key: kv.value,
+        };
+        merged[chatId] = {...?existing, ...cleanPatch};
+      }
+    }
+
+    return merged;
+  }
+
+  /// Ranks peer UIDs by latest message timestamp descending (0 = most recent).
+  static Map<String, int> rankChatsByLatestMessage(
+    Map<String, Map<String, dynamic>> chats,
+    String currentUid,
+  ) {
+    final entries = chats.entries.toList()
+      ..sort((a, b) {
+        final timeA = extractLastMessageTimeMillis(a.value);
+        final timeB = extractLastMessageTimeMillis(b.value);
+        if (timeA != null && timeB != null) {
+          final cmp = timeB.compareTo(timeA);
+          if (cmp != 0) return cmp;
+        } else if (timeA != null) {
+          return -1;
+        } else if (timeB != null) {
+          return 1;
+        }
+        return a.key.compareTo(b.key);
+      });
+
+    final ranks = <String, int>{};
+    for (final entry in entries) {
+      final participants =
+          (entry.value['participants'] as List<dynamic>? ?? const [])
+              .map((value) => value.toString())
+              .toList();
+      var otherUid = participants.firstWhere(
+        (participant) => participant != currentUid && participant.isNotEmpty,
+        orElse: () => '',
+      );
+      if (otherUid.isEmpty && entry.key.contains('_')) {
+        final parts = entry.key.split('_');
+        if (parts.length == 2) {
+          if (parts[0] == currentUid) {
+            otherUid = parts[1];
+          } else if (parts[1] == currentUid) {
+            otherUid = parts[0];
+          }
+        }
+      }
+      if (otherUid.isNotEmpty && !ranks.containsKey(otherUid)) {
+        ranks[otherUid] = ranks.length;
+      }
+    }
+    return ranks;
+  }
+
+  int _setLocalChatOverride(String chatId, Map<String, dynamic> patch) {
+    final seq = ++_localOverrideSeq;
+    _localChatOverrides[chatId] = {...patch, '_seq': seq};
+    if (!_localMutationController.isClosed) {
+      _localMutationController.add(null);
+    }
+    return seq;
+  }
+
+  void _rollbackLocalChatOverride(String chatId, int seq) {
+    final current = _localChatOverrides[chatId];
+    if (current != null && current['_seq'] == seq) {
+      _localChatOverrides.remove(chatId);
+      if (!_localMutationController.isClosed) {
+        _localMutationController.add(null);
+      }
+    }
+  }
+
+  void _pruneSettledOverrides(Map<String, Map<String, dynamic>> firestoreChats) {
+    final toRemove = <String>[];
+    for (final entry in _localChatOverrides.entries) {
+      final chatId = entry.key;
+      final override = entry.value;
+      final remote = firestoreChats[chatId];
+      if (remote == null) continue;
+
+      final remoteTime = extractLastMessageTimeMillis(remote);
+      final remoteMsg = (remote['lastMessage'] ?? '').toString().trim();
+
+      if (override['_clearedAtMillis'] != null) {
+        final clearedAt = (override['_clearedAtMillis'] as num).toInt();
+        if ((remoteTime == null && remoteMsg.isEmpty) ||
+            (remoteTime != null && remoteTime > clearedAt)) {
+          toRemove.add(chatId);
+        }
+        continue;
+      }
+
+      if (override['_readOnlyUpdate'] == true) {
+        final readUid = (override['_readUid'] ?? '').toString();
+        final remoteUnread =
+            (remote['unreadCount_$readUid'] as num?)?.toInt() ?? 0;
+        if (remoteUnread == 0) {
+          toRemove.add(chatId);
+        }
+        continue;
+      }
+
+      final overrideTime = extractLastMessageTimeMillis(override);
+      final overrideMsg = (override['lastMessage'] ?? '').toString().trim();
+      if (remoteTime != null &&
+          overrideTime != null &&
+          remoteTime >= overrideTime &&
+          (remoteTime > overrideTime || remoteMsg == overrideMsg)) {
+        toRemove.add(chatId);
+      }
+    }
+    for (final chatId in toRemove) {
+      _localChatOverrides.remove(chatId);
+    }
+  }
 
   String chatIdFor(String uidA, String uidB) {
     final ids = [uidA.trim(), uidB.trim()]..sort();
@@ -30,7 +233,18 @@ class ChatService {
         .doc(chatId)
         .collection('messages')
         .orderBy('timestamp', descending: true)
-        .snapshots();
+        .snapshots(includeMetadataChanges: true);
+  }
+
+  String newMessageId(String otherUserId) {
+    final uid = FirebaseAuth.instance.currentUser?.uid ?? '';
+    final chatId = chatIdFor(uid, otherUserId);
+    return _firestore
+        .collection('chats')
+        .doc(chatId)
+        .collection('messages')
+        .doc()
+        .id;
   }
 
   Stream<Map<String, Map<String, dynamic>>> recentChatsStream() {
@@ -39,17 +253,56 @@ class ChatService {
       return Stream<Map<String, Map<String, dynamic>>>.value(const {});
     }
 
-    return _firestore
-        .collection('chats')
-        .where('participants', arrayContains: uid)
-        .snapshots()
-        .map((snapshot) {
-          final data = <String, Map<String, dynamic>>{};
-          for (final doc in snapshot.docs) {
-            data[doc.id] = doc.data();
-          }
-          return data;
+    late final StreamController<Map<String, Map<String, dynamic>>> controller;
+    StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? firestoreSub;
+    StreamSubscription<void>? localSub;
+    Map<String, Map<String, dynamic>>? latestFirestoreChats;
+
+    void emitMerged() {
+      if (controller.isClosed || latestFirestoreChats == null) return;
+      controller.add(
+        mergeChatsWithLocalOverrides(
+          latestFirestoreChats!,
+          _localChatOverrides,
+        ),
+      );
+    }
+
+    controller = StreamController<Map<String, Map<String, dynamic>>>(
+      onListen: () {
+        firestoreSub = _firestore
+            .collection('chats')
+            .where('participants', arrayContains: uid)
+            .snapshots(includeMetadataChanges: true)
+            .listen(
+              (snapshot) {
+                final data = <String, Map<String, dynamic>>{};
+                for (final doc in snapshot.docs) {
+                  data[doc.id] = doc.data();
+                }
+                latestFirestoreChats = data;
+                _pruneSettledOverrides(data);
+                emitMerged();
+              },
+              onError: (Object error, StackTrace stack) {
+                if (!controller.isClosed) {
+                  controller.addError(error, stack);
+                }
+              },
+            );
+
+        localSub = _localMutationController.stream.listen((_) {
+          latestFirestoreChats ??= {};
+          emitMerged();
         });
+      },
+      onCancel: () async {
+        await firestoreSub?.cancel();
+        await localSub?.cancel();
+      },
+    );
+
+    return controller.stream;
   }
 
   Stream<Map<String, int>> recentChatRanksStream() {
@@ -58,44 +311,9 @@ class ChatService {
       return Stream<Map<String, int>>.value(const {});
     }
 
-    return _firestore
-        .collection('chats')
-        .where('participants', arrayContains: uid)
-        .snapshots()
-        .map((snapshot) {
-          final docs = [...snapshot.docs];
-          docs.sort((a, b) {
-            final timeA = a.data()['lastMessageTime'] as Timestamp?;
-            final timeB = b.data()['lastMessageTime'] as Timestamp?;
-            if (timeA != null && timeB != null) {
-              return timeB.compareTo(timeA);
-            }
-            if (timeA != null) {
-              return -1;
-            }
-            if (timeB != null) {
-              return 1;
-            }
-            return a.id.compareTo(b.id);
-          });
-
-          final ranks = <String, int>{};
-          for (var index = 0; index < docs.length; index++) {
-            final participants =
-                (docs[index].data()['participants'] as List<dynamic>? ??
-                        const [])
-                    .map((value) => value.toString())
-                    .toList();
-            final otherUid = participants.firstWhere(
-              (participant) => participant != uid,
-              orElse: () => '',
-            );
-            if (otherUid.isNotEmpty) {
-              ranks[otherUid] = index;
-            }
-          }
-          return ranks;
-        });
+    return recentChatsStream().map(
+      (chats) => rankChatsByLatestMessage(chats, uid),
+    );
   }
 
   Stream<DocumentSnapshot<Map<String, dynamic>>> chatStream(String chatId) {
@@ -203,6 +421,8 @@ class ChatService {
   Future<void> sendMessage({
     required String otherUserId,
     required String text,
+    String? messageId,
+    Timestamp? sentAt,
     Map<String, dynamic>? replyTo,
     String? mediaUrl,
     String? mediaType,
@@ -219,8 +439,10 @@ class ChatService {
 
     final chatId = chatIdFor(user.uid, otherUserId);
     final chatRef = _firestore.collection('chats').doc(chatId);
-    final messageRef = chatRef.collection('messages').doc();
-    final sentAt = Timestamp.now();
+    final messageRef = (messageId != null && messageId.trim().isNotEmpty)
+        ? chatRef.collection('messages').doc(messageId.trim())
+        : chatRef.collection('messages').doc();
+    final effectiveSentAt = sentAt ?? Timestamp.now();
     final previewText = _buildPreviewText(
       text: trimmed,
       mediaUrl: mediaUrl,
@@ -228,12 +450,22 @@ class ChatService {
       fileName: fileName,
     );
 
+    final localSeq = _setLocalChatOverride(chatId, {
+      'participants': [user.uid, otherUserId]..sort(),
+      'lastMessageRaw': previewText,
+      'lastMessage': previewText,
+      'lastMessageSenderId': user.uid,
+      'lastMessageRead': false,
+      'lastMessageTime': effectiveSentAt,
+      'unreadCount_${user.uid}': 0,
+    });
+
     try {
       final batch = _firestore.batch();
       final messageData = <String, dynamic>{
         'senderId': user.uid,
         'text': isMedia && trimmed.isEmpty ? previewText : trimmed,
-        'timestamp': sentAt,
+        'timestamp': effectiveSentAt,
         'read': false,
       };
       if (isMedia) {
@@ -265,7 +497,7 @@ class ChatService {
         'lastMessage': previewText,
         'lastMessageSenderId': user.uid,
         'lastMessageRead': false,
-        'lastMessageTime': sentAt,
+        'lastMessageTime': effectiveSentAt,
         'unreadCount_${user.uid}': 0,
         'unreadCount_$otherUserId': FieldValue.increment(1),
       }, SetOptions(merge: true));
@@ -274,6 +506,7 @@ class ChatService {
         '[CHAT] Message committed to Firestore: chatId=$chatId, sender=${user.uid}, recipient=$otherUserId, text="$previewText"',
       );
     } catch (e) {
+      _rollbackLocalChatOverride(chatId, localSeq);
       debugPrint('[CHAT] Error in sendMessage: $e');
       rethrow;
     }
@@ -283,6 +516,8 @@ class ChatService {
     required String otherUserId,
     required String mediaUrl,
     required String mediaType,
+    String? messageId,
+    Timestamp? sentAt,
     String? caption,
     String? fileName,
     int? fileSizeBytes,
@@ -292,6 +527,8 @@ class ChatService {
     return sendMessage(
       otherUserId: otherUserId,
       text: caption ?? '',
+      messageId: messageId,
+      sentAt: sentAt,
       replyTo: replyTo,
       mediaUrl: mediaUrl,
       mediaType: mediaType,
@@ -366,6 +603,16 @@ class ChatService {
     final sentAt = Timestamp.now();
     final previewText = '📚 $title';
 
+    final localSeq = _setLocalChatOverride(chatId, {
+      'participants': [user.uid, otherUserId]..sort(),
+      'lastMessageRaw': previewText,
+      'lastMessage': previewText,
+      'lastMessageSenderId': user.uid,
+      'lastMessageRead': false,
+      'lastMessageTime': sentAt,
+      'unreadCount_${user.uid}': 0,
+    });
+
     try {
       final batch = _firestore.batch();
       batch.set(messageRef, {
@@ -398,6 +645,7 @@ class ChatService {
       }, SetOptions(merge: true));
       await batch.commit();
     } catch (e) {
+      _rollbackLocalChatOverride(chatId, localSeq);
       rethrow;
     }
   }
@@ -421,6 +669,16 @@ class ChatService {
     final messageRef = chatRef.collection('messages').doc();
     final sentAt = Timestamp.now();
     final previewText = 'Shared $noteTitle';
+
+    final localSeq = _setLocalChatOverride(chatId, {
+      'participants': [user.uid, otherUserId]..sort(),
+      'lastMessageRaw': previewText,
+      'lastMessage': previewText,
+      'lastMessageSenderId': user.uid,
+      'lastMessageRead': false,
+      'lastMessageTime': sentAt,
+      'unreadCount_${user.uid}': 0,
+    });
 
     try {
       final batch = _firestore.batch();
@@ -453,6 +711,7 @@ class ChatService {
 
       await batch.commit();
     } catch (e) {
+      _rollbackLocalChatOverride(chatId, localSeq);
       rethrow;
     }
   }
@@ -504,6 +763,12 @@ class ChatService {
       batch.set(chatRef, chatUpdate, SetOptions(merge: true));
 
       await batch.commit();
+      _setLocalChatOverride(chatId, {
+        '_readOnlyUpdate': true,
+        '_readUid': user.uid,
+        '_readSyncTimeMillis': DateTime.now().millisecondsSinceEpoch,
+        ...chatUpdate,
+      });
     } catch (e) {
       rethrow;
     }
@@ -576,6 +841,11 @@ class ChatService {
         'unreadCount_${user.uid}': 0,
         'unreadCount_$trimmedOtherId': 0,
       }, SetOptions(merge: true));
+      _setLocalChatOverride(chatId, {
+        '_clearedAtMillis': DateTime.now().millisecondsSinceEpoch,
+        'unreadCount_${user.uid}': 0,
+        'unreadCount_$trimmedOtherId': 0,
+      });
     }
   }
 
@@ -723,6 +993,9 @@ class ChatService {
         'lastMessageSenderId': FieldValue.delete(),
         'lastMessageRead': FieldValue.delete(),
       }, SetOptions(merge: true));
+      _setLocalChatOverride(chatId, {
+        '_clearedAtMillis': DateTime.now().millisecondsSinceEpoch,
+      });
       return;
     }
 
@@ -738,13 +1011,15 @@ class ChatService {
       fileName: fileName,
     );
 
-    await chatRef.set({
+    final refreshedMeta = <String, dynamic>{
       'lastMessageRaw': previewText,
       'lastMessage': previewText,
       'lastMessageSenderId': (latest['senderId'] ?? '').toString(),
       'lastMessageRead': latest['read'] == true,
       'lastMessageTime': latestTimestamp,
-    }, SetOptions(merge: true));
+    };
+    await chatRef.set(refreshedMeta, SetOptions(merge: true));
+    _setLocalChatOverride(chatId, refreshedMeta);
   }
 
   Future<Map<String, dynamic>?> _findLatestVisibleMessage(

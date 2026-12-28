@@ -10,6 +10,7 @@ import 'package:google_fonts/google_fonts.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../main.dart';
+import '../services/appearance_prefs.dart';
 import '../services/chat_service.dart';
 import '../services/follow_service.dart';
 import '../theme/m3_expressive_theme.dart';
@@ -62,7 +63,49 @@ class _CachedChatSummary {
 
 /// Modern WhatsApp-inspired, Interceptor-styled Friends & Direct Chats screen.
 class FriendsScreen extends StatefulWidget {
-  const FriendsScreen({super.key});
+  const FriendsScreen({
+    super.key,
+    this.showBackButton = true,
+    this.onBrowsePeople,
+  });
+
+  final bool showBackButton;
+  final VoidCallback? onBrowsePeople;
+
+  /// Sorts friend rows with the latest timed message first, followed by
+  /// friends without chat timestamps sorted alphabetically by display name.
+  static List<Map<String, dynamic>> sortFriendUsers(
+    List<Map<String, dynamic>> users,
+    int? Function(String uid) timeMillisForUid,
+  ) {
+    final sorted = List<Map<String, dynamic>>.from(users);
+    sorted.sort((a, b) {
+      final uidA = (a['uid'] ?? '').toString();
+      final uidB = (b['uid'] ?? '').toString();
+      final timeA = timeMillisForUid(uidA);
+      final timeB = timeMillisForUid(uidB);
+
+      if (timeA != null && timeB != null) {
+        final cmp = timeB.compareTo(timeA);
+        if (cmp != 0) return cmp;
+      } else if (timeA != null) {
+        return -1;
+      } else if (timeB != null) {
+        return 1;
+      }
+
+      final nameA = UtopiaApp.sanitizeDisplayName(
+        (a['displayName'] ?? '').toString(),
+      ).toLowerCase();
+      final nameB = UtopiaApp.sanitizeDisplayName(
+        (b['displayName'] ?? '').toString(),
+      ).toLowerCase();
+      final nameCmp = nameA.compareTo(nameB);
+      if (nameCmp != 0) return nameCmp;
+      return uidA.compareTo(uidB);
+    });
+    return sorted;
+  }
 
   @override
   State<FriendsScreen> createState() => _FriendsScreenState();
@@ -79,11 +122,14 @@ class _FriendsScreenState extends State<FriendsScreen> {
   Map<String, dynamic>? _selectedChatUser;
 
   // Live stream state
+  StreamSubscription<User?>? _authSub;
   StreamSubscription<Map<String, Map<String, dynamic>>>? _recentChatsSub;
   StreamSubscription<List<String>>? _linkedUidsSub;
   StreamSubscription<int>? _pendingReqSub;
   final List<StreamSubscription<QuerySnapshot<Map<String, dynamic>>>>
       _userBatchSubs = [];
+  Timer? _streamsRetryTimer;
+  String _activeStreamUid = '';
 
   bool _hasRecentChatsSnapshot = false;
   bool _hasLinkedSnapshot = false;
@@ -120,6 +166,15 @@ class _FriendsScreenState extends State<FriendsScreen> {
     _searchController.addListener(_onSearchTextChange);
     _loadLocalCache();
     _startStreams();
+    try {
+      _authSub = FirebaseAuth.instance.authStateChanges().listen((user) {
+        final nextUid = user?.uid ?? '';
+        if (nextUid != _activeStreamUid) {
+          _loadLocalCache();
+          _startStreams();
+        }
+      });
+    } catch (_) {}
   }
 
   void _onSearchFocusChange() {
@@ -135,6 +190,8 @@ class _FriendsScreenState extends State<FriendsScreen> {
   @override
   void dispose() {
     _cachePersistTimer?.cancel();
+    _streamsRetryTimer?.cancel();
+    _authSub?.cancel();
     _recentChatsSub?.cancel();
     _linkedUidsSub?.cancel();
     _pendingReqSub?.cancel();
@@ -158,7 +215,7 @@ class _FriendsScreenState extends State<FriendsScreen> {
     try {
       final prefs = await SharedPreferences.getInstance();
       final summaryJson = prefs.getString('$_summaryCacheKeyPrefix$uid');
-      if (summaryJson != null) {
+      if (summaryJson != null && !_hasRecentChatsSnapshot) {
         final decoded = json.decode(summaryJson) as Map<String, dynamic>;
         _chatSummaryCache = decoded.map(
           (k, v) => MapEntry(
@@ -169,7 +226,7 @@ class _FriendsScreenState extends State<FriendsScreen> {
       }
 
       final userJson = prefs.getString('$_userCacheKeyPrefix$uid');
-      if (userJson != null) {
+      if (userJson != null && !_hasUsersSnapshot) {
         final decoded = json.decode(userJson) as Map<String, dynamic>;
         _userDataCache = decoded.map(
           (k, v) => MapEntry(k, Map<String, dynamic>.from(v as Map)),
@@ -227,8 +284,21 @@ class _FriendsScreenState extends State<FriendsScreen> {
     });
   }
 
+  void _scheduleStreamsRetry() {
+    if (!mounted) return;
+    _streamsRetryTimer?.cancel();
+    _streamsRetryTimer = Timer(const Duration(seconds: 3), () {
+      if (mounted) {
+        _startStreams();
+      }
+    });
+  }
+
   void _startStreams() {
     final uid = _currentUid;
+    _activeStreamUid = uid;
+    _streamsRetryTimer?.cancel();
+
     if (uid.isEmpty) {
       _hasRecentChatsSnapshot = true;
       _hasLinkedSnapshot = true;
@@ -243,9 +313,7 @@ class _FriendsScreenState extends State<FriendsScreen> {
     _recentChatsSub = _chatService.recentChatsStream().listen(
       (recentChats) {
         final bestByUid = _computeBestChatMetaByUid(recentChats, uid);
-        final updatedSummaries = Map<String, _CachedChatSummary>.from(
-          _chatSummaryCache,
-        );
+        final updatedSummaries = <String, _CachedChatSummary>{};
 
         for (final entry in bestByUid.entries) {
           final otherUid = entry.key;
@@ -255,19 +323,39 @@ class _FriendsScreenState extends State<FriendsScreen> {
           final senderId = (meta['lastMessageSenderId'] ?? '').toString();
           final isRead = meta['lastMessageRead'] == true;
           final unread = (meta['unreadCount_$uid'] as num?)?.toInt() ?? 0;
+          final chatId = (meta['_docId'] ?? '').toString();
 
           if (msg.isNotEmpty || timeMillis != null || unread > 0) {
+            final fallback = _fallbackSummaries[otherUid];
+            final prevCached = _chatSummaryCache[otherUid];
+            final effectiveTime =
+                timeMillis ??
+                fallback?.lastMessageTimeMillis ??
+                prevCached?.lastMessageTimeMillis;
+            final effectiveMsg = msg.isNotEmpty
+                ? msg
+                : (fallback?.lastMessage ?? prevCached?.lastMessage ?? '');
+            final effectiveSender = senderId.isNotEmpty
+                ? senderId
+                : (fallback?.lastMessageSenderId ??
+                      prevCached?.lastMessageSenderId ??
+                      '');
+
             updatedSummaries[otherUid] = _CachedChatSummary(
-              lastMessage: msg,
-              lastMessageTimeMillis: timeMillis,
-              lastMessageSenderId: senderId,
+              lastMessage: effectiveMsg,
+              lastMessageTimeMillis: effectiveTime,
+              lastMessageSenderId: effectiveSender,
               lastMessageRead: isRead,
               unreadCount: unread,
             );
+
+            if (timeMillis == null &&
+                chatId.isNotEmpty &&
+                !_backfilledChatIds.contains(chatId)) {
+              _backfillChatPreviewIfNeeded(chatId, otherUid);
+            }
           } else {
-            updatedSummaries.remove(otherUid);
             _fallbackSummaries.remove(otherUid);
-            final chatId = (meta['_docId'] ?? '').toString();
             if (chatId.isNotEmpty && !_backfilledChatIds.contains(chatId)) {
               _backfillChatPreviewIfNeeded(chatId, otherUid);
             }
@@ -285,11 +373,13 @@ class _FriendsScreenState extends State<FriendsScreen> {
         _syncUserSubscriptions();
       },
       onError: (e) {
+        debugPrint('[FRIENDS] recentChatsStream error: $e');
         if (!mounted) return;
         setState(() {
           _hasRecentChatsSnapshot = true;
           _loadError = 'Could not sync recent chats.';
         });
+        _scheduleStreamsRetry();
       },
     );
 
@@ -304,11 +394,13 @@ class _FriendsScreenState extends State<FriendsScreen> {
         _syncUserSubscriptions();
       },
       onError: (e) {
+        debugPrint('[FRIENDS] linkedUidsStream error: $e');
         if (!mounted) return;
         setState(() {
           _hasLinkedSnapshot = true;
-          _loadError = 'Could not load linked friends.';
+          _loadError = 'Could not load friends.';
         });
+        _scheduleStreamsRetry();
       },
     );
 
@@ -409,15 +501,24 @@ class _FriendsScreenState extends State<FriendsScreen> {
         final isRead = data['read'] == true;
 
         if (!mounted) return;
+        final nextFallback = _CachedChatSummary(
+          lastMessage: preview,
+          lastMessageTimeMillis: ts,
+          lastMessageSenderId: senderId,
+          lastMessageRead: isRead,
+          unreadCount:
+              (_bestChatMetaByUid[otherUid]?['unreadCount_$_currentUid']
+                      as num?)
+                  ?.toInt() ??
+              0,
+        );
         setState(() {
-          _fallbackSummaries[otherUid] = _CachedChatSummary(
-            lastMessage: preview,
-            lastMessageTimeMillis: ts,
-            lastMessageSenderId: senderId,
-            lastMessageRead: isRead,
-            unreadCount: 0,
-          );
+          _fallbackSummaries[otherUid] = nextFallback;
+          if (_extractChatTimeMillis(_bestChatMetaByUid[otherUid]) == null) {
+            _chatSummaryCache[otherUid] = nextFallback;
+          }
         });
+        _scheduleCachePersist();
         break;
       }
     } catch (_) {}
@@ -478,7 +579,11 @@ class _FriendsScreenState extends State<FriendsScreen> {
               .map((doc) => {'uid': doc.id, ...doc.data()})
               .toList();
 
-          final merged = <String, Map<String, dynamic>>{};
+          final merged = <String, Map<String, dynamic>>{
+            for (final entry in _liveUsersByUid.entries)
+              if (_subscribedUserUids.contains(entry.key))
+                entry.key: entry.value,
+          };
           for (final list in _usersByBatch.values) {
             for (final user in list) {
               merged[user['uid'].toString()] = user;
@@ -509,15 +614,13 @@ class _FriendsScreenState extends State<FriendsScreen> {
     if (raw is Timestamp) return raw.toDate().millisecondsSinceEpoch;
     if (raw is DateTime) return raw.millisecondsSinceEpoch;
     if (raw is int) return raw;
+    if (raw is num) return raw.toInt();
     if (raw is String) return DateTime.tryParse(raw)?.millisecondsSinceEpoch;
     return null;
   }
 
   static int? _extractChatTimeMillis(Map<String, dynamic>? meta) {
-    if (meta == null) return null;
-    return _parseMillis(
-      meta['lastMessageTime'] ?? meta['timestamp'] ?? meta['updatedAt'],
-    );
+    return ChatService.extractLastMessageTimeMillis(meta);
   }
 
   static String _extractMessagePreview(Map<String, dynamic>? meta) {
@@ -551,6 +654,9 @@ class _FriendsScreenState extends State<FriendsScreen> {
 
   _CachedChatSummary _effectiveSummaryFor(String uid) {
     final liveMeta = _bestChatMetaByUid[uid];
+    final fallback = _fallbackSummaries[uid];
+    final cached = _chatSummaryCache[uid];
+
     if (liveMeta != null) {
       final liveMsg = _extractMessagePreview(liveMeta);
       final liveTime = _extractChatTimeMillis(liveMeta);
@@ -561,15 +667,23 @@ class _FriendsScreenState extends State<FriendsScreen> {
 
       if (liveMsg.isNotEmpty || liveTime != null) {
         return _CachedChatSummary(
-          lastMessage: liveMsg,
-          lastMessageTimeMillis: liveTime,
-          lastMessageSenderId: liveSender,
+          lastMessage: liveMsg.isNotEmpty
+              ? liveMsg
+              : (fallback?.lastMessage ?? cached?.lastMessage ?? ''),
+          lastMessageTimeMillis:
+              liveTime ??
+              fallback?.lastMessageTimeMillis ??
+              cached?.lastMessageTimeMillis,
+          lastMessageSenderId: liveSender.isNotEmpty
+              ? liveSender
+              : (fallback?.lastMessageSenderId ??
+                    cached?.lastMessageSenderId ??
+                    ''),
           lastMessageRead: liveRead,
           unreadCount: liveUnread,
         );
       }
 
-      final fallback = _fallbackSummaries[uid];
       if (fallback != null) {
         return _CachedChatSummary(
           lastMessage: fallback.lastMessage,
@@ -579,12 +693,19 @@ class _FriendsScreenState extends State<FriendsScreen> {
           unreadCount: liveUnread,
         );
       }
+
+      if (liveUnread > 0 && cached != null) {
+        return _CachedChatSummary(
+          lastMessage: cached.lastMessage,
+          lastMessageTimeMillis: cached.lastMessageTimeMillis,
+          lastMessageSenderId: cached.lastMessageSenderId,
+          lastMessageRead: cached.lastMessageRead,
+          unreadCount: liveUnread,
+        );
+      }
     }
 
-    final fallback = _fallbackSummaries[uid];
     if (fallback != null) return fallback;
-
-    final cached = _chatSummaryCache[uid];
     if (cached != null) return cached;
 
     return const _CachedChatSummary(
@@ -614,7 +735,7 @@ class _FriendsScreenState extends State<FriendsScreen> {
     return const [];
   }
 
-  void _openChat(Map<String, dynamic> user) {
+  Future<void> _openChat(Map<String, dynamic> user) async {
     _searchFocusNode.unfocus();
     if (MediaQuery.sizeOf(context).width >= 960) {
       HapticFeedback.selectionClick();
@@ -625,7 +746,7 @@ class _FriendsScreenState extends State<FriendsScreen> {
     final displayName = UtopiaApp.sanitizeDisplayName(
       (user['displayName'] ?? 'Friend').toString(),
     );
-    Navigator.of(context).push(
+    await Navigator.of(context).push(
       buildForwardRoute(
         ChatScreen(
           otherUserId: uid,
@@ -635,6 +756,12 @@ class _FriendsScreenState extends State<FriendsScreen> {
         ),
       ),
     );
+    if (!mounted) return;
+    if (_loadError != null) {
+      _startStreams();
+    } else {
+      setState(() {});
+    }
   }
 
   void _openProfile(Map<String, dynamic> user) {
@@ -766,9 +893,9 @@ class _FriendsScreenState extends State<FriendsScreen> {
                     shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(16),
                     ),
-                    leading: Icon(Icons.link_off_rounded, color: cs.error),
+                    leading: Icon(Icons.person_remove_outlined, color: cs.error),
                     title: Text(
-                      'Unlink friend',
+                      'Unfriend',
                       style: GoogleFonts.inter(
                         color: cs.error,
                         fontWeight: FontWeight.w600,
@@ -857,14 +984,14 @@ class _FriendsScreenState extends State<FriendsScreen> {
         backgroundColor: cs.surfaceContainer,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
         title: Text(
-          'Unlink $name?',
+          'Unfriend $name?',
           style: GoogleFonts.inter(
             color: cs.onSurface,
             fontWeight: FontWeight.w700,
           ),
         ),
         content: Text(
-          'You will no longer be linked with $name.',
+          'You will no longer be friends with $name.',
           style: GoogleFonts.inter(color: cs.onSurfaceVariant, fontSize: 13.5),
         ),
         actions: [
@@ -878,7 +1005,7 @@ class _FriendsScreenState extends State<FriendsScreen> {
               foregroundColor: cs.onError,
             ),
             onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Unlink'),
+            child: const Text('Unfriend'),
           ),
         ],
       ),
@@ -890,7 +1017,7 @@ class _FriendsScreenState extends State<FriendsScreen> {
       if (mounted) {
         showUtopiaSnackBar(
           context,
-          message: 'Unlinked $name',
+          message: 'Removed $name from friends',
           tone: UtopiaSnackBarTone.info,
         );
       }
@@ -899,7 +1026,7 @@ class _FriendsScreenState extends State<FriendsScreen> {
       if (mounted) {
         showUtopiaSnackBar(
           context,
-          message: 'Could not unlink friend',
+          message: 'Could not unfriend',
           tone: UtopiaSnackBarTone.error,
         );
       }
@@ -932,46 +1059,30 @@ class _FriendsScreenState extends State<FriendsScreen> {
     final query = _searchController.text.trim().toLowerCase();
 
     // Filter by active chip + search query
-    final filtered = allUsers.where((u) {
-      final uid = u['uid'].toString();
-      final summary = _effectiveSummaryFor(uid);
+    final filtered = FriendsScreen.sortFriendUsers(
+      allUsers.where((u) {
+        final uid = u['uid'].toString();
+        final summary = _effectiveSummaryFor(uid);
 
-      if (_activeFilter == _FriendsFilter.unread && summary.unreadCount <= 0) {
-        return false;
-      }
-      if (_activeFilter == _FriendsFilter.online && !_isUserOnline(u)) {
-        return false;
-      }
+        if (_activeFilter == _FriendsFilter.unread && summary.unreadCount <= 0) {
+          return false;
+        }
+        if (_activeFilter == _FriendsFilter.online && !_isUserOnline(u)) {
+          return false;
+        }
 
-      if (query.isEmpty) return true;
-      final name = (u['displayName'] ?? '').toString().toLowerCase();
-      final email = (u['email'] ?? '').toString().toLowerCase();
-      final branch = (u['branch'] ?? '').toString().toLowerCase();
-      final lastMsg = summary.lastMessage.toLowerCase();
-      return name.contains(query) ||
-          email.contains(query) ||
-          branch.contains(query) ||
-          lastMsg.contains(query);
-    }).toList();
-
-    // Sort: most recent chat message first (WhatsApp order), then alphabetical
-    filtered.sort((a, b) {
-      final uidA = a['uid'].toString();
-      final uidB = b['uid'].toString();
-      final timeA = _effectiveSummaryFor(uidA).lastMessageTimeMillis;
-      final timeB = _effectiveSummaryFor(uidB).lastMessageTimeMillis;
-
-      if (timeA != null && timeB != null) {
-        final cmp = timeB.compareTo(timeA);
-        if (cmp != 0) return cmp;
-      }
-      if (timeA != null) return -1;
-      if (timeB != null) return 1;
-
-      final nameA = (a['displayName'] ?? '').toString().toLowerCase();
-      final nameB = (b['displayName'] ?? '').toString().toLowerCase();
-      return nameA.compareTo(nameB);
-    });
+        if (query.isEmpty) return true;
+        final name = (u['displayName'] ?? '').toString().toLowerCase();
+        final email = (u['email'] ?? '').toString().toLowerCase();
+        final branch = (u['branch'] ?? '').toString().toLowerCase();
+        final lastMsg = summary.lastMessage.toLowerCase();
+        return name.contains(query) ||
+            email.contains(query) ||
+            branch.contains(query) ||
+            lastMsg.contains(query);
+      }).toList(),
+      (uid) => _effectiveSummaryFor(uid).lastMessageTimeMillis,
+    );
 
     final subtitleText = unreadChatCount > 0
         ? '$unreadChatCount unread • ${allUsers.length} chats'
@@ -1000,7 +1111,7 @@ class _FriendsScreenState extends State<FriendsScreen> {
                   child: Row(
                     crossAxisAlignment: CrossAxisAlignment.center,
                     children: [
-                      if (Navigator.canPop(context)) ...[
+                      if (widget.showBackButton && Navigator.canPop(context)) ...[
                         IconButton(
                           icon: const Icon(Icons.arrow_back_rounded),
                           color: cs.onSurface,
@@ -1017,7 +1128,7 @@ class _FriendsScreenState extends State<FriendsScreen> {
                             Text.rich(
                               TextSpan(
                                 text: 'friends',
-                                style: GoogleFonts.inter(
+                                style: AppearancePrefs.displayStyle(
                                   color: cs.onSurface,
                                   fontSize: 32,
                                   fontWeight: FontWeight.w700,
@@ -1065,7 +1176,7 @@ class _FriendsScreenState extends State<FriendsScreen> {
                                 ? cs.primary
                                 : cs.onSurfaceVariant,
                             iconSize: 22,
-                            tooltip: 'Link Requests',
+                            tooltip: 'Friend Requests',
                           ),
                           if (_pendingRequestsCount > 0)
                             Positioned(
@@ -1286,7 +1397,7 @@ class _FriendsScreenState extends State<FriendsScreen> {
                       }),
                     ),
                     DoYouKnowTip(
-                      title: 'Check pending link requests',
+                      title: 'Check pending friend requests',
                       description:
                           'Tap the top-right icon to accept incoming requests.',
                       actionLabel: 'Requests',
@@ -1300,9 +1411,9 @@ class _FriendsScreenState extends State<FriendsScreen> {
                       },
                     ),
                     const DoYouKnowTip(
-                      title: 'Wave from People',
+                      title: 'Howdy from People',
                       description:
-                          'Long-press anyone in People to quick-peek and wave.',
+                          'Long-press anyone in People to quick-peek and send a howdy.',
                     ),
                   ],
                 ),
@@ -1353,8 +1464,8 @@ class _FriendsScreenState extends State<FriendsScreen> {
                                   children: [
                                     Text(
                                       _pendingRequestsCount == 1
-                                          ? '1 new link request'
-                                          : '$_pendingRequestsCount new link requests',
+                                          ? '1 new friend request'
+                                          : '$_pendingRequestsCount new friend requests',
                                       style: GoogleFonts.inter(
                                         color: cs.onSurface,
                                         fontSize: 13.5,
@@ -1412,10 +1523,12 @@ class _FriendsScreenState extends State<FriendsScreen> {
                     icon: Icons.forum_outlined,
                     title: 'No friends or chats yet',
                     subtitle:
-                        'Link up with classmates in People to start messaging.',
+                        'Add friends in People to start messaging.',
                     actionLabel: 'Browse People',
                     onAction: () {
-                      if (desktopScope != null) {
+                      if (widget.onBrowsePeople != null) {
+                        widget.onBrowsePeople!();
+                      } else if (desktopScope != null) {
                         desktopScope.onSelectTab(DesktopTab.people);
                       } else {
                         Navigator.of(context).push(

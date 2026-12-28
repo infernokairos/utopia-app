@@ -504,7 +504,7 @@ class _EventNotificationsScreenState extends State<EventNotificationsScreen>
 
     return _buildNotificationList([
       if (_pendingFollowRequests.isNotEmpty) ...[
-        _SectionHeader('Link requests (${_pendingFollowRequests.length})'),
+        _SectionHeader('Friend requests (${_pendingFollowRequests.length})'),
         _NotificationGroup(
           children: _pendingFollowRequests
               .map((r) => _buildFollowRequestRow(r))
@@ -513,7 +513,7 @@ class _EventNotificationsScreenState extends State<EventNotificationsScreen>
         const SizedBox(height: 22),
       ],
       if (_waves.isNotEmpty) ...[
-        _SectionHeader('Waves (${_waves.length})'),
+        _SectionHeader('Howdies (${_waves.length})'),
         _NotificationGroup(
           children: _waves.map((w) => _buildWaveRow(w)).toList(),
         ),
@@ -558,7 +558,7 @@ class _EventNotificationsScreenState extends State<EventNotificationsScreen>
     if (_socialCount == 0) {
       return _buildRefreshableEmptyState(
         'No social alerts',
-        'Link requests, waves, and messages appear here',
+        'Friend requests, howdies, and messages appear here',
       );
     }
 
@@ -566,7 +566,7 @@ class _EventNotificationsScreenState extends State<EventNotificationsScreen>
 
     return _buildNotificationList([
       if (_pendingFollowRequests.isNotEmpty) ...[
-        _SectionHeader('Link requests (${_pendingFollowRequests.length})'),
+        _SectionHeader('Friend requests (${_pendingFollowRequests.length})'),
         _NotificationGroup(
           children: _pendingFollowRequests
               .map((r) => _buildFollowRequestRow(r))
@@ -575,7 +575,7 @@ class _EventNotificationsScreenState extends State<EventNotificationsScreen>
         const SizedBox(height: 22),
       ],
       if (_waves.isNotEmpty) ...[
-        _SectionHeader('Waves (${_waves.length})'),
+        _SectionHeader('Howdies (${_waves.length})'),
         _NotificationGroup(
           children: _waves.map((w) => _buildWaveRow(w)).toList(),
         ),
@@ -836,8 +836,8 @@ class _EventNotificationsScreenState extends State<EventNotificationsScreen>
                       const SizedBox(height: 2),
                       Text(
                         branch.isNotEmpty && branch.toLowerCase() != 'student'
-                            ? 'Link request · $branch'
-                            : 'Sent a link request',
+                            ? 'Friend request · $branch'
+                            : 'Sent a friend request',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: GoogleFonts.inter(
@@ -857,7 +857,7 @@ class _EventNotificationsScreenState extends State<EventNotificationsScreen>
                     if (mounted) {
                       showUtopiaSnackBar(
                         context,
-                        message: 'Linked up with $displayName',
+                        message: 'You and $displayName are now friends',
                         tone: UtopiaSnackBarTone.success,
                       );
                     }
@@ -874,7 +874,7 @@ class _EventNotificationsScreenState extends State<EventNotificationsScreen>
                     ),
                   ),
                   child: Text(
-                    'Link up',
+                    'Friend',
                     style: GoogleFonts.inter(
                       fontSize: 12.5,
                       fontWeight: FontWeight.w600,
@@ -968,10 +968,10 @@ class _EventNotificationsScreenState extends State<EventNotificationsScreen>
                       const SizedBox(height: 2),
                       Text(
                         isReply
-                            ? 'Waved back at you'
+                            ? "Howdy'd back at you"
                             : (replied
-                                ? 'You waved back'
-                                : 'Waved at you'),
+                                ? "You howdy'd back"
+                                : 'Sent you a Howdy'),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: GoogleFonts.inter(
@@ -987,8 +987,8 @@ class _EventNotificationsScreenState extends State<EventNotificationsScreen>
                   UtopiaWaveButton(
                     variant: WaveButtonVariant.pill,
                     isReply: true,
-                    label: 'Wave back',
-                    wavedLabel: 'Waved',
+                    label: 'Howdy back',
+                    wavedLabel: "Howdy'd",
                     hasWaved: false,
                     onWave: () async {
                       await _interactionService.sendWave(
@@ -1000,7 +1000,7 @@ class _EventNotificationsScreenState extends State<EventNotificationsScreen>
                       if (mounted) {
                         showUtopiaSnackBar(
                           context,
-                          message: 'Waved back at $senderName',
+                          message: "Howdy'd back at $senderName",
                           tone: UtopiaSnackBarTone.success,
                         );
                       }
@@ -1017,7 +1017,7 @@ class _EventNotificationsScreenState extends State<EventNotificationsScreen>
                       borderRadius: M3Shapes.fullRadius,
                     ),
                     child: Text(
-                      'Waved',
+                      "Howdy'd",
                       style: GoogleFonts.inter(
                         fontSize: 12,
                         fontWeight: FontWeight.w600,
@@ -1058,7 +1058,7 @@ class _EventNotificationsScreenState extends State<EventNotificationsScreen>
 
     if (type == 'follow_accept' || type == 'link_accept' || type == 'chat') {
       icon = (type == 'follow_accept' || type == 'link_accept')
-          ? Icons.link_rounded
+          ? Icons.people_outline_rounded
           : Icons.chat_bubble_outline_rounded;
       iconColor = cs.primary;
       onTap = () async {

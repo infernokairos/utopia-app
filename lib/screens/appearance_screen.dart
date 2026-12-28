@@ -831,7 +831,11 @@ class _AppearanceScreenState extends State<AppearanceScreen> {
                                       .instance
                                       .isPermanentlyDisabled
                                   ? 'Hidden'
-                                  : 'Shown across app',
+                                  : (DoYouKnowService
+                                          .instance
+                                          .hasPermanentlyDisabledSections
+                                      ? '${DoYouKnowService.instance.permanentlyDisabledSections.length} hidden'
+                                      : 'Shown across app'),
                               value: !DoYouKnowService
                                   .instance
                                   .isPermanentlyDisabled,

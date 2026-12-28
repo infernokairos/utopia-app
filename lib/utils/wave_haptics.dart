@@ -1,3 +1,5 @@
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, defaultTargetPlatform, kIsWeb;
 import 'package:flutter/services.dart';
 
 /// Micro-haptic configurations optimized for high-end Linear Resonant Actuators (LRAs)
@@ -10,6 +12,23 @@ import 'package:flutter/services.dart';
 /// - Emits sharp, crisp tactile clicks only on definitive structural events.
 class WaveHaptics {
   WaveHaptics._();
+
+  static const MethodChannel _hapticsChannel = MethodChannel('utopia_app/haptics');
+
+  /// Smooth, fluid vibration haptic played after successful data fetching.
+  /// Uses native Android LRA primitive composition or an amplitude-ramped
+  /// waveform, falling back to a gentle tactile impact on other platforms.
+  static Future<void> smoothSuccess() async {
+    try {
+      if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+        final handled = await _hapticsChannel.invokeMethod<bool>('smoothSuccess');
+        if (handled == true) return;
+      }
+    } catch (_) {}
+    try {
+      await HapticFeedback.lightImpact();
+    } catch (_) {}
+  }
 
   /// 🔘 Mechanical Switch Actuation (~10–12ms).
   /// Emulates pressing a tactile mechanical switch or precision mouse button.

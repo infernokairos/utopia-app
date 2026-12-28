@@ -14,13 +14,16 @@ import '../models/university_model.dart';
 import '../providers/delve_controller.dart';
 import '../services/appearance_prefs.dart';
 import '../services/attendance_cache_service.dart';
+import '../services/attendance_card_tip_service.dart';
 import '../services/attendance_history_service.dart';
 import '../services/cache_service.dart';
 import '../services/focus_supabase_service.dart';
 import '../services/notification_service.dart';
 import '../services/secure_storage_service.dart';
 import '../services/uni_chat_service.dart';
+import '../theme/m3_expressive_theme.dart';
 import '../widgets/app_motion.dart';
+import '../widgets/attendance_card_tip_indicator.dart';
 import '../widgets/desktop_shell_scope.dart';
 import '../widgets/do_you_know_box.dart';
 import '../widgets/dynamic_home_greeting.dart';
@@ -117,6 +120,7 @@ class _FocusScreenState extends State<FocusScreen>
     AppearancePrefs.revisionNotifier.addListener(_onAttendancePrefsChanged);
     _greetingName = _readAuthDisplayName();
     _greetingData = _composeGreeting();
+    unawaited(AttendanceCardTipService.instance.recordAppOpen());
     unawaited(_loadStats());
     _loadData();
     unawaited(_initDynamicGreeting());
@@ -694,15 +698,46 @@ class _FocusScreenState extends State<FocusScreen>
     }
   }
 
+  Future<void> _openAttendanceCardStylePicker() async {
+    HapticFeedback.mediumImpact();
+    AttendanceCardTipService.instance.dismissForSession();
+    await showAttendanceCardStyleSheet(
+      context,
+      previewSnapshot:
+          _attendanceSnapshot.hasPercentage ? _attendanceSnapshot : null,
+    );
+  }
+
   Widget _buildHomeAttendanceSection({
     required ColorScheme colorScheme,
     required VoidCallback onTapCard,
+    bool isDesktop = false,
   }) {
-    return HomeAttendanceCardHost(
-      variant: HomeAttendancePrefs.variantNotifier.value,
-      colorByPercentage: HomeAttendancePrefs.colorByPercentageNotifier.value,
-      snapshot: _attendanceSnapshot,
-      onTap: onTapCard,
+    final tipIndicator = const AttendanceCardTipIndicator(
+      margin: EdgeInsets.only(top: 6),
+    );
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        HomeAttendanceCardHost(
+          variant: HomeAttendancePrefs.variantNotifier.value,
+          colorByPercentage:
+              HomeAttendancePrefs.colorByPercentageNotifier.value,
+          snapshot: _attendanceSnapshot,
+          onTap: onTapCard,
+          onLongPress: _openAttendanceCardStylePicker,
+        ),
+        if (isDesktop)
+          Align(
+            alignment: Alignment.centerLeft,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 440),
+              child: tipIndicator,
+            ),
+          )
+        else
+          tipIndicator,
+      ],
     );
   }
 
@@ -1075,6 +1110,7 @@ class _FocusScreenState extends State<FocusScreen>
                     if (showAttendanceCard) ...[
                       _buildHomeAttendanceSection(
                         colorScheme: colorScheme,
+                        isDesktop: true,
                         onTapCard: () {
                           if (_hasSelectedUniversity && desktopScope != null) {
                             desktopScope.onSelectTab(DesktopTab.attendance);
@@ -1209,11 +1245,13 @@ class _FocusScreenState extends State<FocusScreen>
           HomeShortcutId.delve => ListenableBuilder(
             listenable: DelveController.instance,
             builder: (context, _) {
-              final delveState = DelveController.instance.state;
+              final delveCtrl = DelveController.instance;
+              final delveState = delveCtrl.state;
               final now = DateTime.now();
               final dueDeck = delveState.todayDueDeck(now);
               final archiveRem = delveState.remainingArchiveDrawSlips.length;
               final hasDue = dueDeck != null || archiveRem > 0;
+              final isNew = delveCtrl.isNewBadgeVisible;
               final subtitle = dueDeck != null
                   ? '${dueDeck.displayTitle} due today'
                   : archiveRem > 0
@@ -1227,6 +1265,7 @@ class _FocusScreenState extends State<FocusScreen>
                 style: cardStyle,
                 isDesktop: isDesktop,
                 showBadge: hasDue,
+                badgeText: isNew ? 'NEW' : null,
                 onTap: () => navigateOrPush(
                   DesktopTab.delve,
                   (_) => const DelveShell(),
@@ -1302,6 +1341,7 @@ class _CampusChatExploreCard extends StatelessWidget {
               style: style,
               isDesktop: isDesktop,
               showBadge: hasUnread,
+              badgeColor: kUnreadMessageDotColor,
               onTap: () => onOpen(uniId),
             );
           },

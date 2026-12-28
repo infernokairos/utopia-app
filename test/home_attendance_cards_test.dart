@@ -325,6 +325,41 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('Serif handles enlarged OS text scaling on narrow width without clipping or overflow', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(320, 760);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+
+    await tester.pumpWidget(
+      MediaQuery(
+        data: const MediaQueryData(textScaler: TextScaler.linear(1.4)),
+        child: MaterialApp(
+          theme: ThemeData.dark(useMaterial3: true),
+          home: Scaffold(
+            body: Padding(
+              padding: const EdgeInsets.all(24),
+              child: HomeAttendanceCardHost(
+                variant: HomeAttendanceVariant.serifGlow,
+                snapshot: sampleSnapshot,
+                onTap: () {},
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(find.text('Attendance'), findsOneWidget);
+    expect(find.text('84.2%'), findsOneWidget);
+    expect(find.textContaining('Can skip 22'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('renders unlinked Native state cleanly', (tester) async {
     const unlinked = HomeAttendanceSnapshot(
       hasSelectedUniversity: true,

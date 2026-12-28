@@ -18,21 +18,33 @@ class UniversityService {
 
       for (final colName in collectionsToTry) {
         try {
-          final snap = await _firestore.collection(colName).get(const GetOptions(source: Source.server));
+          final snap = await _firestore
+              .collection(colName)
+              .get(const GetOptions(source: Source.serverAndCache))
+              .timeout(const Duration(seconds: 4));
           snapshots.add(snap);
         } catch (_) {
           try {
-            final snap = await _firestore.collection(colName).get();
+            final snap = await _firestore
+                .collection(colName)
+                .get(const GetOptions(source: Source.cache))
+                .timeout(const Duration(seconds: 2));
             snapshots.add(snap);
           } catch (_) {}
         }
 
         try {
-          final groupSnap = await _firestore.collectionGroup(colName).get(const GetOptions(source: Source.server));
+          final groupSnap = await _firestore
+              .collectionGroup(colName)
+              .get(const GetOptions(source: Source.serverAndCache))
+              .timeout(const Duration(seconds: 4));
           snapshots.add(groupSnap);
         } catch (_) {
           try {
-            final groupSnap = await _firestore.collectionGroup(colName).get();
+            final groupSnap = await _firestore
+                .collectionGroup(colName)
+                .get(const GetOptions(source: Source.cache))
+                .timeout(const Duration(seconds: 2));
             snapshots.add(groupSnap);
           } catch (_) {}
         }

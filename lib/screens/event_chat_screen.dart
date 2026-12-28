@@ -21,7 +21,7 @@ class _EventChatScreenState extends State<EventChatScreen> {
   final TextEditingController _messageController = TextEditingController();
   final ScrollController _scrollController = ScrollController();
   final FocusNode _focusNode = FocusNode();
-  bool _isSending = false;
+  final List<EventChatMessage> _pendingMessages = [];
   bool _showScrollDown = false;
   Map<String, dynamic>? _replyingTo;
 
@@ -84,9 +84,8 @@ class _EventChatScreenState extends State<EventChatScreen> {
 
   Future<void> _sendMessage({String? overrideText}) async {
     final text = (overrideText ?? _messageController.text).trim();
-    if (text.isEmpty || widget.event.id == null || _isSending) return;
+    if (text.isEmpty || widget.event.id == null) return;
 
-    setState(() => _isSending = true);
     if (overrideText == null) {
       _messageController.clear();
     }
@@ -98,17 +97,41 @@ class _EventChatScreenState extends State<EventChatScreen> {
       fullMessage = '💬 Replying to @$replySender: "$replyText"\n$text';
     }
 
-    final success = await EventService.instance.sendChatMessage(widget.event.id!, fullMessage);
+    final user = FirebaseAuth.instance.currentUser;
+    final pending = EventChatMessage(
+      id: 'local_${DateTime.now().microsecondsSinceEpoch}',
+      eventId: widget.event.id!,
+      userId: _currentUid,
+      userName: user?.displayName ?? 'User',
+      message: fullMessage,
+      isOrganizer: widget.event.organizerUid == _currentUid,
+      createdAt: DateTime.now(),
+    );
+
+    setState(() {
+      _replyingTo = null;
+      _pendingMessages.add(pending);
+    });
+    Future.delayed(const Duration(milliseconds: 60), () => _scrollToBottom());
+
+    final success = await EventService.instance.sendChatMessage(
+      widget.event.id!,
+      fullMessage,
+    );
 
     if (mounted) {
       setState(() {
-        _isSending = false;
-        if (success) {
-          _replyingTo = null;
-        }
+        _pendingMessages.removeWhere((m) => m.id == pending.id);
       });
-      if (success) {
-        Future.delayed(const Duration(milliseconds: 120), () => _scrollToBottom());
+      if (!success) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              'Failed to send message',
+              style: GoogleFonts.outfit(color: U.bg),
+            ),
+          ),
+        );
       }
     }
   }
@@ -349,7 +372,20 @@ class _EventChatScreenState extends State<EventChatScreen> {
                             return const Center(child: M3ExpressiveShapeLoader(size: 64));
                           }
 
-                          final messages = snapshot.data ?? [];
+                          final serverMessages = snapshot.data ?? [];
+                          final activePending = _pendingMessages.where((p) {
+                            return !serverMessages.any(
+                              (s) =>
+                                  s.userId == p.userId &&
+                                  s.message == p.message &&
+                                  (s.createdAt == null ||
+                                      p.createdAt == null ||
+                                      s.createdAt!.difference(p.createdAt!).abs() <=
+                                          const Duration(seconds: 15)),
+                            );
+                          }).toList();
+                          final pendingIds = activePending.map((p) => p.id).toSet();
+                          final messages = [...serverMessages, ...activePending];
 
                           if (messages.isEmpty) {
                             return Center(
@@ -399,6 +435,7 @@ class _EventChatScreenState extends State<EventChatScreen> {
                             itemBuilder: (context, index) {
                               final msg = messages[index];
                               final isMe = msg.userId == _currentUid;
+                              final isPending = pendingIds.contains(msg.id);
                               final showDate = _shouldShowDateSeparator(messages, index);
 
                               return Column(
@@ -449,7 +486,12 @@ class _EventChatScreenState extends State<EventChatScreen> {
                                         behavior: HitTestBehavior.opaque,
                                         onLongPress: () => _showMessageOptions(msg, isMe),
                                         onDoubleTap: () => _startReply(msg),
-                                        child: _buildBubble(msg, isMe, isDarkTheme),
+                                        child: _buildBubble(
+                                          msg,
+                                          isMe,
+                                          isDarkTheme,
+                                          isPending: isPending,
+                                        ),
                                       ),
                                     ),
                                   ),
@@ -675,17 +717,11 @@ class _EventChatScreenState extends State<EventChatScreen> {
                       ],
                     ),
                     child: Center(
-                      child: _isSending
-                          ? M3ExpressiveShapeLoader(
-                              size: 18,
-                              showContainer: false,
-                              color: U.getContrastColor(U.primary),
-                            )
-                          : Icon(
-                              Icons.send_rounded,
-                              color: U.getContrastColor(U.primary),
-                              size: 19,
-                            ),
+                      child: Icon(
+                        Icons.send_rounded,
+                        color: U.getContrastColor(U.primary),
+                        size: 19,
+                      ),
                     ),
                   ),
                 ),
@@ -697,7 +733,12 @@ class _EventChatScreenState extends State<EventChatScreen> {
     );
   }
 
-  Widget _buildBubble(EventChatMessage msg, bool isMe, bool isDarkTheme) {
+  Widget _buildBubble(
+    EventChatMessage msg,
+    bool isMe,
+    bool isDarkTheme, {
+    bool isPending = false,
+  }) {
     final rawText = msg.message;
     final isEmoji = _isOnlyEmoji(rawText);
 
@@ -715,9 +756,18 @@ class _EventChatScreenState extends State<EventChatScreen> {
             ),
             Padding(
               padding: const EdgeInsets.only(right: 4, top: 1),
-              child: Text(
-                _formatTime(msg.createdAt),
-                style: GoogleFonts.outfit(color: U.dim, fontSize: 10),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    _formatTime(msg.createdAt),
+                    style: GoogleFonts.outfit(color: U.dim, fontSize: 10),
+                  ),
+                  if (isMe && isPending) ...[
+                    const SizedBox(width: 4),
+                    Icon(Icons.schedule_rounded, size: 11.5, color: U.dim),
+                  ],
+                ],
               ),
             ),
           ],
@@ -783,13 +833,26 @@ class _EventChatScreenState extends State<EventChatScreen> {
             ),
           ),
           const SizedBox(height: 4),
-          Text(
-            _formatTime(msg.createdAt),
-            style: GoogleFonts.outfit(
-              color: isMe ? U.getContrastColor(U.primary).withValues(alpha: 0.72) : U.dim,
-              fontSize: 10.5,
-              fontWeight: FontWeight.w500,
-            ),
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                _formatTime(msg.createdAt),
+                style: GoogleFonts.outfit(
+                  color: isMe ? U.getContrastColor(U.primary).withValues(alpha: 0.72) : U.dim,
+                  fontSize: 10.5,
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
+              if (isMe && isPending) ...[
+                const SizedBox(width: 4),
+                Icon(
+                  Icons.schedule_rounded,
+                  size: 12,
+                  color: U.getContrastColor(U.primary).withValues(alpha: 0.78),
+                ),
+              ],
+            ],
           ),
         ],
       ),

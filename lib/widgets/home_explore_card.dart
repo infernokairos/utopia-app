@@ -15,6 +15,8 @@ class HomeExploreCard extends StatelessWidget {
     required this.style,
     required this.onTap,
     this.showBadge = false,
+    this.badgeText,
+    this.badgeColor,
     this.isDesktop = false,
   });
 
@@ -25,6 +27,8 @@ class HomeExploreCard extends StatelessWidget {
   final HomeExploreCardStyle style;
   final VoidCallback onTap;
   final bool showBadge;
+  final String? badgeText;
+  final Color? badgeColor;
   final bool isDesktop;
 
   @override
@@ -48,16 +52,42 @@ class HomeExploreCard extends StatelessWidget {
     );
   }
 
-  Widget _badgeOrArrow(ColorScheme cs, {bool showArrow = true}) {
-    if (showBadge) {
-      return Container(
-        width: 8,
-        height: 8,
-        decoration: BoxDecoration(
-          color: cs.primary,
-          shape: BoxShape.circle,
+  Widget _buildPillBadge(ColorScheme cs) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2.5),
+      decoration: BoxDecoration(
+        color: cs.primary,
+        borderRadius: BorderRadius.circular(999),
+      ),
+      child: Text(
+        badgeText!,
+        style: GoogleFonts.inter(
+          fontSize: 9.5,
+          fontWeight: FontWeight.w700,
+          letterSpacing: 0.4,
+          color: cs.onPrimary,
         ),
-      );
+      ),
+    );
+  }
+
+  Widget _buildDotBadge(ColorScheme cs, {double size = 7}) {
+    return Container(
+      width: size,
+      height: size,
+      decoration: BoxDecoration(
+        color: badgeColor ?? cs.primary,
+        shape: BoxShape.circle,
+      ),
+    );
+  }
+
+  Widget _badgeOrArrow(ColorScheme cs, {bool showArrow = true}) {
+    if (badgeText != null && badgeText!.isNotEmpty) {
+      return _buildPillBadge(cs);
+    }
+    if (showBadge) {
+      return _buildDotBadge(cs, size: 8);
     }
     if (!showArrow) return const SizedBox.shrink();
     return Icon(
@@ -94,15 +124,10 @@ class HomeExploreCard extends StatelessWidget {
                   overflow: TextOverflow.ellipsis,
                 ),
               ),
-              if (showBadge)
-                Container(
-                  width: 7,
-                  height: 7,
-                  decoration: BoxDecoration(
-                    color: cs.primary,
-                    shape: BoxShape.circle,
-                  ),
-                ),
+              if (badgeText != null && badgeText!.isNotEmpty)
+                _buildPillBadge(cs)
+              else if (showBadge)
+                _buildDotBadge(cs, size: 7),
             ],
           ),
           Expanded(
@@ -320,15 +345,10 @@ class HomeExploreCard extends StatelessWidget {
                 ),
               ),
               const Spacer(),
-              if (showBadge)
-                Container(
-                  width: 7,
-                  height: 7,
-                  decoration: BoxDecoration(
-                    color: cs.primary,
-                    shape: BoxShape.circle,
-                  ),
-                )
+              if (badgeText != null && badgeText!.isNotEmpty)
+                _buildPillBadge(cs)
+              else if (showBadge)
+                _buildDotBadge(cs, size: 7)
               else
                 Icon(
                   icon,

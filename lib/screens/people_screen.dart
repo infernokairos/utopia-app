@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:math' as math;
 
 import 'package:cached_network_image/cached_network_image.dart';
@@ -9,11 +8,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_animate/flutter_animate.dart';
 import 'package:google_fonts/google_fonts.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 
 import '../main.dart';
 import '../services/appearance_prefs.dart';
-import '../services/chat_service.dart';
 import '../services/follow_service.dart';
 import '../services/people_interaction_service.dart';
 import '../services/role_service.dart';
@@ -29,7 +26,6 @@ import '../widgets/utopia_snackbar.dart';
 import '../widgets/utopia_wave_button.dart';
 import '../widgets/wave_count_badge.dart';
 import 'chat_screen.dart';
-import 'follow_requests_screen.dart';
 import 'user_profile_screen.dart';
 
 const List<String> kBTechBranches = [
@@ -50,44 +46,6 @@ const List<String> kBTechBranches = [
   'Petroleum Tech',
 ];
 
-enum _PeopleMode { all, friends, explore }
-
-enum _FriendsSubFilter { all, unread, online }
-
-class _FriendChatSummary {
-  final String lastMessage;
-  final int? lastMessageTimeMillis;
-  final String lastMessageSenderId;
-  final bool lastMessageRead;
-  final int unreadCount;
-
-  const _FriendChatSummary({
-    required this.lastMessage,
-    required this.lastMessageTimeMillis,
-    required this.lastMessageSenderId,
-    required this.lastMessageRead,
-    required this.unreadCount,
-  });
-
-  Map<String, dynamic> toJson() => {
-        'lastMessage': lastMessage,
-        'lastMessageTimeMillis': lastMessageTimeMillis,
-        'lastMessageSenderId': lastMessageSenderId,
-        'lastMessageRead': lastMessageRead,
-        'unreadCount': unreadCount,
-      };
-
-  factory _FriendChatSummary.fromJson(Map<String, dynamic> json) {
-    return _FriendChatSummary(
-      lastMessage: (json['lastMessage'] ?? '').toString(),
-      lastMessageTimeMillis: (json['lastMessageTimeMillis'] as num?)?.toInt(),
-      lastMessageSenderId: (json['lastMessageSenderId'] ?? '').toString(),
-      lastMessageRead: json['lastMessageRead'] == true,
-      unreadCount: (json['unreadCount'] as num?)?.toInt() ?? 0,
-    );
-  }
-}
-
 class PeopleScreen extends StatefulWidget {
   const PeopleScreen({super.key});
 
@@ -102,10 +60,7 @@ class _PeopleScreenState extends State<PeopleScreen> {
   final PeopleInteractionService _interactionService =
       PeopleInteractionService();
   final FollowService _followService = FollowService();
-  final ChatService _chatService = ChatService();
 
-  _PeopleMode _activeMode = _PeopleMode.all;
-  _FriendsSubFilter _friendsSubFilter = _FriendsSubFilter.all;
   String _selectedFilter = 'All'; // 'All', 'Verified', 'My Branch', or Branch
   String _selectedBranch = 'All';
 
@@ -117,33 +72,20 @@ class _PeopleScreenState extends State<PeopleScreen> {
   bool _isSearchFocused = false;
   bool _showScrollToTop = false;
 
-  // Wide desktop split-pane selection when in Friends mode
-  Map<String, dynamic>? _selectedChatUser;
+  // Per-session seed so inactive/tie-broken users aren't sorted alphabetically
+  late final int _exploreShuffleSeed = math.Random().nextInt(1 << 30);
 
   // Streams
   late final Stream<QuerySnapshot<Map<String, dynamic>>> _usersStream;
-  StreamSubscription<Map<String, Map<String, dynamic>>>? _recentChatsSub;
   StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? _outgoingFollowsSub;
   StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? _incomingFollowsSub;
 
   // Link state indexed by peer UID (zero per-card Firestore listeners)
   Map<String, String> _outgoingStatusByUid = {};
   Map<String, String> _incomingStatusByUid = {};
-  List<String> _incomingRequestUids = [];
-
-  // Chat state & local cache
-  Map<String, Map<String, dynamic>> _bestChatMetaByUid = {};
-  final Set<String> _backfilledChatIds = {};
-  final Map<String, _FriendChatSummary> _fallbackSummaries = {};
-  Map<String, _FriendChatSummary> _chatSummaryCache = {};
-  Map<String, Map<String, dynamic>> _userDataCache = {};
-  Timer? _cachePersistTimer;
 
   // Per-card inline loading tracking
   final Set<String> _loadingFollowUids = {};
-
-  static const String _summaryCacheKeyPrefix = 'friends_chat_summary_v2_';
-  static const String _userCacheKeyPrefix = 'friends_user_data_v2_';
 
   String get _currentUid => FirebaseAuth.instance.currentUser?.uid ?? '';
 
@@ -155,8 +97,7 @@ class _PeopleScreenState extends State<PeopleScreen> {
         .orderBy('displayName')
         .snapshots();
 
-    _loadLocalCache();
-    _startSocialStreams();
+    _startFollowStreams();
 
     _scrollController.addListener(() {
       final shouldShow =
@@ -179,8 +120,6 @@ class _PeopleScreenState extends State<PeopleScreen> {
 
   @override
   void dispose() {
-    _cachePersistTimer?.cancel();
-    _recentChatsSub?.cancel();
     _outgoingFollowsSub?.cancel();
     _incomingFollowsSub?.cancel();
     _scrollController.dispose();
@@ -189,131 +128,12 @@ class _PeopleScreenState extends State<PeopleScreen> {
     super.dispose();
   }
 
-  // ── Cache & Streams ──────────────────────────────────────────────────────
-
-  Future<void> _loadLocalCache() async {
+  void _startFollowStreams() {
     final uid = _currentUid;
     if (uid.isEmpty) return;
 
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      final summaryJson = prefs.getString('$_summaryCacheKeyPrefix$uid');
-      if (summaryJson != null) {
-        final decoded = json.decode(summaryJson) as Map<String, dynamic>;
-        _chatSummaryCache = decoded.map(
-          (k, v) => MapEntry(
-            k,
-            _FriendChatSummary.fromJson(Map<String, dynamic>.from(v as Map)),
-          ),
-        );
-      }
-      final userJson = prefs.getString('$_userCacheKeyPrefix$uid');
-      if (userJson != null) {
-        final decoded = json.decode(userJson) as Map<String, dynamic>;
-        _userDataCache = decoded.map(
-          (k, v) => MapEntry(k, Map<String, dynamic>.from(v as Map)),
-        );
-      }
-      if (mounted) setState(() {});
-    } catch (_) {}
-  }
-
-  void _scheduleCachePersist() {
-    final uid = _currentUid;
-    if (uid.isEmpty) return;
-
-    _cachePersistTimer?.cancel();
-    _cachePersistTimer = Timer(const Duration(milliseconds: 500), () async {
-      try {
-        final prefs = await SharedPreferences.getInstance();
-        if (_chatSummaryCache.isNotEmpty) {
-          final encoded = _chatSummaryCache.map(
-            (k, v) => MapEntry(k, v.toJson()),
-          );
-          await prefs.setString(
-            '$_summaryCacheKeyPrefix$uid',
-            json.encode(encoded),
-          );
-        } else {
-          await prefs.remove('$_summaryCacheKeyPrefix$uid');
-        }
-        if (_userDataCache.isNotEmpty) {
-          final safeUsers = _userDataCache.map(
-            (k, v) => MapEntry(k, {
-              'uid': v['uid'],
-              'displayName': v['displayName'],
-              'email': v['email'],
-              'photoUrl': v['photoUrl'],
-              'bio': v['bio'],
-              'role': v['role'],
-              'moderatorVerified': v['moderatorVerified'],
-              'moderatorExpiresAt': v['moderatorExpiresAt'] is Timestamp
-                  ? (v['moderatorExpiresAt'] as Timestamp)
-                      .millisecondsSinceEpoch
-                  : v['moderatorExpiresAt'],
-              'branch': v['branch'],
-            }),
-          );
-          await prefs.setString(
-            '$_userCacheKeyPrefix$uid',
-            json.encode(safeUsers),
-          );
-        }
-      } catch (_) {}
-    });
-  }
-
-  void _startSocialStreams() {
-    final uid = _currentUid;
-    if (uid.isEmpty) return;
-
-    _recentChatsSub?.cancel();
     _outgoingFollowsSub?.cancel();
     _incomingFollowsSub?.cancel();
-
-    _recentChatsSub = _chatService.recentChatsStream().listen(
-      (recentChats) {
-        final bestByUid = _computeBestChatMetaByUid(recentChats, uid);
-        final updatedSummaries = Map<String, _FriendChatSummary>.from(
-          _chatSummaryCache,
-        );
-
-        for (final entry in bestByUid.entries) {
-          final otherUid = entry.key;
-          final meta = entry.value;
-          final msg = _extractMessagePreview(meta);
-          final timeMillis = _extractChatTimeMillis(meta);
-          final senderId = (meta['lastMessageSenderId'] ?? '').toString();
-          final isRead = meta['lastMessageRead'] == true;
-          final unread = (meta['unreadCount_$uid'] as num?)?.toInt() ?? 0;
-
-          if (msg.isNotEmpty || timeMillis != null || unread > 0) {
-            updatedSummaries[otherUid] = _FriendChatSummary(
-              lastMessage: msg,
-              lastMessageTimeMillis: timeMillis,
-              lastMessageSenderId: senderId,
-              lastMessageRead: isRead,
-              unreadCount: unread,
-            );
-          } else {
-            updatedSummaries.remove(otherUid);
-            _fallbackSummaries.remove(otherUid);
-            final chatId = (meta['_docId'] ?? '').toString();
-            if (chatId.isNotEmpty && !_backfilledChatIds.contains(chatId)) {
-              _backfillChatPreviewIfNeeded(chatId, otherUid);
-            }
-          }
-        }
-
-        if (!mounted) return;
-        setState(() {
-          _bestChatMetaByUid = bestByUid;
-          _chatSummaryCache = updatedSummaries;
-        });
-        _scheduleCachePersist();
-      },
-      onError: (_) {},
-    );
 
     _outgoingFollowsSub = FirebaseFirestore.instance
         .collection('follows')
@@ -343,7 +163,6 @@ class _PeopleScreenState extends State<PeopleScreen> {
         .listen(
       (snap) {
         final next = <String, String>{};
-        final pending = <String>[];
         for (final doc in snap.docs) {
           final data = doc.data();
           final followerId = (data['followerId'] ?? '').toString();
@@ -352,118 +171,13 @@ class _PeopleScreenState extends State<PeopleScreen> {
           if (status == 'accepted' || next[followerId] != 'accepted') {
             next[followerId] = status;
           }
-          if (status == 'pending' && !pending.contains(followerId)) {
-            pending.add(followerId);
-          }
         }
         if (mounted) {
-          setState(() {
-            _incomingStatusByUid = next;
-            _incomingRequestUids = pending;
-          });
+          setState(() => _incomingStatusByUid = next);
         }
       },
       onError: (_) {},
     );
-  }
-
-  Map<String, Map<String, dynamic>> _computeBestChatMetaByUid(
-    Map<String, Map<String, dynamic>> recentChats,
-    String currentUid,
-  ) {
-    final result = <String, Map<String, dynamic>>{};
-
-    for (final entry in recentChats.entries) {
-      final chat = entry.value;
-      final participants = (chat['participants'] as List<dynamic>? ?? const [])
-          .map((p) => p.toString())
-          .toList();
-
-      var otherUid = participants.firstWhere(
-        (p) => p != currentUid && p.isNotEmpty,
-        orElse: () => '',
-      );
-
-      if (otherUid.isEmpty && entry.key.contains('_')) {
-        final parts = entry.key.split('_');
-        if (parts.length == 2) {
-          if (parts[0] == currentUid) {
-            otherUid = parts[1];
-          } else if (parts[1] == currentUid) {
-            otherUid = parts[0];
-          }
-        }
-      }
-
-      if (otherUid.isEmpty || otherUid == currentUid) continue;
-
-      final enriched = Map<String, dynamic>.from(chat)..['_docId'] = entry.key;
-      final candidateMillis = _extractChatTimeMillis(enriched) ?? -1;
-      final existing = result[otherUid];
-      if (existing == null) {
-        result[otherUid] = enriched;
-      } else {
-        final existingMillis = _extractChatTimeMillis(existing) ?? -1;
-        final existingMsg = _extractMessagePreview(existing);
-        final candidateMsg = _extractMessagePreview(enriched);
-        if (candidateMillis > existingMillis ||
-            (candidateMillis == existingMillis &&
-                candidateMsg.isNotEmpty &&
-                existingMsg.isEmpty)) {
-          result[otherUid] = enriched;
-        }
-      }
-    }
-
-    return result;
-  }
-
-  Future<void> _backfillChatPreviewIfNeeded(
-    String chatId,
-    String otherUid,
-  ) async {
-    _backfilledChatIds.add(chatId);
-    try {
-      final snap = await FirebaseFirestore.instance
-          .collection('chats')
-          .doc(chatId)
-          .collection('messages')
-          .orderBy('timestamp', descending: true)
-          .limit(5)
-          .get();
-
-      for (final doc in snap.docs) {
-        final data = doc.data();
-        if (data['deleted'] == true) continue;
-
-        final mediaType = (data['mediaType'] ?? '').toString();
-        final fileName = (data['fileName'] ?? '').toString();
-        final rawText =
-            (data['caption'] ?? data['text'] ?? '').toString().trim();
-        final preview = switch (mediaType) {
-          'gif' => '👾 GIF',
-          'sticker' => '🎨 Sticker',
-          'image' => rawText.isNotEmpty ? '📷 $rawText' : '📷 Photo',
-          'file' => fileName.isNotEmpty ? '📎 $fileName' : '📎 File',
-          _ => rawText,
-        };
-        final ts = _parseMillis(data['timestamp']);
-        final senderId = (data['senderId'] ?? '').toString();
-        final isRead = data['read'] == true;
-
-        if (!mounted) return;
-        setState(() {
-          _fallbackSummaries[otherUid] = _FriendChatSummary(
-            lastMessage: preview,
-            lastMessageTimeMillis: ts,
-            lastMessageSenderId: senderId,
-            lastMessageRead: isRead,
-            unreadCount: 0,
-          );
-        });
-        break;
-      }
-    } catch (_) {}
   }
 
   // ── Pure Helpers ──────────────────────────────────────────────────────────
@@ -485,46 +199,6 @@ class _PeopleScreenState extends State<PeopleScreen> {
     return LinkStatus.notLinked;
   }
 
-  Set<String> get _linkedUids {
-    final ids = <String>{};
-    _outgoingStatusByUid.forEach((uid, status) {
-      if (status == 'accepted') ids.add(uid);
-    });
-    _incomingStatusByUid.forEach((uid, status) {
-      if (status == 'accepted') ids.add(uid);
-    });
-    ids.remove(_currentUid);
-    return ids;
-  }
-
-  static int? _parseMillis(dynamic raw) {
-    if (raw == null) return null;
-    if (raw is Timestamp) return raw.toDate().millisecondsSinceEpoch;
-    if (raw is DateTime) return raw.millisecondsSinceEpoch;
-    if (raw is int) return raw;
-    if (raw is String) return DateTime.tryParse(raw)?.millisecondsSinceEpoch;
-    return null;
-  }
-
-  static int? _extractChatTimeMillis(Map<String, dynamic>? meta) {
-    if (meta == null) return null;
-    return _parseMillis(
-      meta['lastMessageTime'] ?? meta['timestamp'] ?? meta['updatedAt'],
-    );
-  }
-
-  static String _extractMessagePreview(Map<String, dynamic>? meta) {
-    if (meta == null) return '';
-    final raw = (meta['lastMessageRaw'] ?? '').toString().trim();
-    if (raw.isNotEmpty) return raw;
-    final preview = (meta['lastMessage'] ?? '').toString().trim();
-    if (preview.isNotEmpty) return preview;
-    final alt = (meta['last_message'] ?? meta['message'] ?? meta['text'] ?? '')
-        .toString()
-        .trim();
-    return alt;
-  }
-
   static bool _isUserOnline(Map<String, dynamic> user) {
     final lastSeen = user['lastSeen'];
     return lastSeen is Timestamp &&
@@ -532,61 +206,23 @@ class _PeopleScreenState extends State<PeopleScreen> {
             const Duration(minutes: 5);
   }
 
-  static bool _isPeerTyping(Map<String, dynamic>? meta, String otherUid) {
-    if (meta == null) return false;
-    if (meta['typing_$otherUid'] != true) return false;
-    final updatedAt = meta['typingUpdatedAt_$otherUid'];
-    if (updatedAt is Timestamp) {
-      return DateTime.now().difference(updatedAt.toDate()).inSeconds <= 15;
+  static int _lastSeenMillis(Map<String, dynamic> user) {
+    final raw = user['lastSeen'];
+    if (raw is Timestamp) return raw.millisecondsSinceEpoch;
+    if (raw is int) return raw;
+    if (raw is num) return raw.toInt();
+    if (raw is String) {
+      return DateTime.tryParse(raw)?.millisecondsSinceEpoch ?? 0;
     }
-    return true;
+    return 0;
   }
 
-  _FriendChatSummary _effectiveSummaryFor(String uid) {
-    final liveMeta = _bestChatMetaByUid[uid];
-    if (liveMeta != null) {
-      final liveMsg = _extractMessagePreview(liveMeta);
-      final liveTime = _extractChatTimeMillis(liveMeta);
-      final liveSender = (liveMeta['lastMessageSenderId'] ?? '').toString();
-      final liveRead = liveMeta['lastMessageRead'] == true;
-      final liveUnread =
-          (liveMeta['unreadCount_$_currentUid'] as num?)?.toInt() ?? 0;
-
-      if (liveMsg.isNotEmpty || liveTime != null) {
-        return _FriendChatSummary(
-          lastMessage: liveMsg,
-          lastMessageTimeMillis: liveTime,
-          lastMessageSenderId: liveSender,
-          lastMessageRead: liveRead,
-          unreadCount: liveUnread,
-        );
-      }
-
-      final fallback = _fallbackSummaries[uid];
-      if (fallback != null) {
-        return _FriendChatSummary(
-          lastMessage: fallback.lastMessage,
-          lastMessageTimeMillis: fallback.lastMessageTimeMillis,
-          lastMessageSenderId: fallback.lastMessageSenderId,
-          lastMessageRead: fallback.lastMessageRead,
-          unreadCount: liveUnread,
-        );
-      }
+  int _sessionOrderScore(String uid) {
+    var hash = _exploreShuffleSeed;
+    for (var i = 0; i < uid.length; i++) {
+      hash = 0x1fffffff & (hash * 31 + uid.codeUnitAt(i));
     }
-
-    final fallback = _fallbackSummaries[uid];
-    if (fallback != null) return fallback;
-
-    final cached = _chatSummaryCache[uid];
-    if (cached != null) return cached;
-
-    return const _FriendChatSummary(
-      lastMessage: '',
-      lastMessageTimeMillis: null,
-      lastMessageSenderId: '',
-      lastMessageRead: false,
-      unreadCount: 0,
-    );
+    return hash;
   }
 
   // ── Navigation & Actions ──────────────────────────────────────────────────
@@ -620,13 +256,9 @@ class _PeopleScreenState extends State<PeopleScreen> {
     );
   }
 
-  void _openChat(Map<String, dynamic> user, {bool allowSplitPane = false}) {
+  void _openChat(Map<String, dynamic> user) {
     _searchFocusNode.unfocus();
     HapticFeedback.selectionClick();
-    if (allowSplitPane && MediaQuery.sizeOf(context).width >= 960) {
-      setState(() => _selectedChatUser = user);
-      return;
-    }
     final uid = user['uid'].toString();
     final displayName = UtopiaApp.sanitizeDisplayName(
       (user['displayName'] ?? 'Friend').toString(),
@@ -640,13 +272,6 @@ class _PeopleScreenState extends State<PeopleScreen> {
           photoUrl: user['photoUrl']?.toString(),
         ),
       ),
-    );
-  }
-
-  void _openFollowRequests() {
-    _searchFocusNode.unfocus();
-    Navigator.of(context).push(
-      buildForwardRoute(FollowRequestsScreen(currentUid: _currentUid)),
     );
   }
 
@@ -676,7 +301,7 @@ class _PeopleScreenState extends State<PeopleScreen> {
         if (mounted) {
           showUtopiaSnackBar(
             context,
-            message: 'Linked up with $name! 🔗',
+            message: 'You and $name are now friends!',
             tone: UtopiaSnackBarTone.success,
           );
         }
@@ -685,7 +310,7 @@ class _PeopleScreenState extends State<PeopleScreen> {
         if (mounted) {
           showUtopiaSnackBar(
             context,
-            message: 'Link request sent to $name',
+            message: 'Friend request sent to $name',
             tone: UtopiaSnackBarTone.info,
           );
         }
@@ -721,7 +346,7 @@ class _PeopleScreenState extends State<PeopleScreen> {
               ),
               const SizedBox(height: 18),
               Text(
-                'Unlink with $name?',
+                'Unfriend $name?',
                 style: GoogleFonts.inter(
                   color: cs.onSurface,
                   fontSize: 18,
@@ -730,7 +355,7 @@ class _PeopleScreenState extends State<PeopleScreen> {
               ),
               const SizedBox(height: 8),
               Text(
-                'Both of you will be unlinked and won\'t be able to direct message each other until linked again.',
+                'You will no longer be friends and won\'t be able to direct message each other until you become friends again.',
                 textAlign: TextAlign.center,
                 style: GoogleFonts.inter(
                   color: cs.onSurfaceVariant,
@@ -773,7 +398,7 @@ class _PeopleScreenState extends State<PeopleScreen> {
                       ),
                       onPressed: () => Navigator.pop(ctx, true),
                       child: Text(
-                        'Unlink',
+                        'Unfriend',
                         style: GoogleFonts.inter(fontWeight: FontWeight.w700),
                       ),
                     ),
@@ -785,229 +410,6 @@ class _PeopleScreenState extends State<PeopleScreen> {
         ),
       ),
     );
-  }
-
-  void _showFriendActions(
-    Map<String, dynamic> user,
-    _FriendChatSummary summary,
-  ) {
-    HapticFeedback.mediumImpact();
-    final cs = Theme.of(context).colorScheme;
-    final uid = user['uid'].toString();
-    final name = UtopiaApp.sanitizeDisplayName(
-      (user['displayName'] ?? 'Friend').toString(),
-    );
-    final isLinked = _linkedUids.contains(uid);
-
-    showModalBottomSheet(
-      context: context,
-      backgroundColor: cs.surfaceContainer,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
-      ),
-      builder: (sheetCtx) {
-        return SafeArea(
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(16, 12, 16, 18),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Container(
-                  width: 38,
-                  height: 4,
-                  decoration: BoxDecoration(
-                    color: cs.outlineVariant.withValues(alpha: 0.7),
-                    borderRadius: BorderRadius.circular(99),
-                  ),
-                ),
-                const SizedBox(height: 14),
-                Text(
-                  name,
-                  style: GoogleFonts.inter(
-                    color: cs.onSurface,
-                    fontSize: 16,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-                const SizedBox(height: 12),
-                if (summary.unreadCount > 0)
-                  ListTile(
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(16),
-                    ),
-                    leading: Icon(
-                      Icons.mark_chat_read_outlined,
-                      color: cs.primary,
-                    ),
-                    title: Text(
-                      'Mark as read',
-                      style: GoogleFonts.inter(
-                        color: cs.onSurface,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                    onTap: () async {
-                      Navigator.pop(sheetCtx);
-                      await _chatService.markChatRead(uid);
-                    },
-                  ),
-                ListTile(
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(16),
-                  ),
-                  leading: Icon(
-                    Icons.person_outline_rounded,
-                    color: cs.onSurfaceVariant,
-                  ),
-                  title: Text(
-                    'View profile',
-                    style: GoogleFonts.inter(
-                      color: cs.onSurface,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                  onTap: () {
-                    Navigator.pop(sheetCtx);
-                    _openProfile(user);
-                  },
-                ),
-                ListTile(
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(16),
-                  ),
-                  leading: Icon(
-                    Icons.flash_on_rounded,
-                    color: cs.onSurfaceVariant,
-                  ),
-                  title: Text(
-                    'Quick peek & wave',
-                    style: GoogleFonts.inter(
-                      color: cs.onSurface,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                  onTap: () {
-                    Navigator.pop(sheetCtx);
-                    _openQuickPeekSheet(user);
-                  },
-                ),
-                if (summary.lastMessageTimeMillis != null ||
-                    summary.lastMessage.isNotEmpty)
-                  ListTile(
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(16),
-                    ),
-                    leading: Icon(
-                      Icons.cleaning_services_outlined,
-                      color: cs.onSurfaceVariant,
-                    ),
-                    title: Text(
-                      'Clear chat',
-                      style: GoogleFonts.inter(
-                        color: cs.onSurface,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                    onTap: () {
-                      Navigator.pop(sheetCtx);
-                      _confirmClearChat(uid, name);
-                    },
-                  ),
-                if (isLinked)
-                  ListTile(
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(16),
-                    ),
-                    leading: Icon(Icons.link_off_rounded, color: cs.error),
-                    title: Text(
-                      'Unlink friend',
-                      style: GoogleFonts.inter(
-                        color: cs.error,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                    onTap: () async {
-                      Navigator.pop(sheetCtx);
-                      final confirm = await _showUnlinkSheet(name);
-                      if (confirm == true) {
-                        await _followService.unlink(uid);
-                        if (mounted) {
-                          showUtopiaSnackBar(
-                            context,
-                            message: 'Unlinked $name',
-                            tone: UtopiaSnackBarTone.info,
-                          );
-                        }
-                      }
-                    },
-                  ),
-              ],
-            ),
-          ),
-        );
-      },
-    );
-  }
-
-  Future<void> _confirmClearChat(String otherUid, String name) async {
-    final cs = Theme.of(context).colorScheme;
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: cs.surfaceContainer,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
-        title: Text(
-          'Clear chat with $name?',
-          style: GoogleFonts.inter(
-            color: cs.onSurface,
-            fontWeight: FontWeight.w700,
-          ),
-        ),
-        content: Text(
-          'This removes all messages in this conversation for both sides.',
-          style: GoogleFonts.inter(color: cs.onSurfaceVariant, fontSize: 13.5),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            style: FilledButton.styleFrom(
-              backgroundColor: cs.error,
-              foregroundColor: cs.onError,
-            ),
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Clear'),
-          ),
-        ],
-      ),
-    );
-    if (confirmed != true || !mounted) return;
-
-    try {
-      await _chatService.clearChatHistory(otherUid);
-      setState(() {
-        _chatSummaryCache.remove(otherUid);
-        _fallbackSummaries.remove(otherUid);
-      });
-      _scheduleCachePersist();
-      if (mounted) {
-        showUtopiaSnackBar(
-          context,
-          message: 'Chat cleared',
-          tone: UtopiaSnackBarTone.info,
-        );
-      }
-    } catch (_) {
-      if (mounted) {
-        showUtopiaSnackBar(
-          context,
-          message: 'Could not clear chat',
-          tone: UtopiaSnackBarTone.error,
-        );
-      }
-    }
   }
 
   void _openSetMyBranchModal([Map<String, int> branchCounts = const {}]) {
@@ -1078,8 +480,6 @@ class _PeopleScreenState extends State<PeopleScreen> {
     final cs = Theme.of(context).colorScheme;
     final screenWidth = MediaQuery.sizeOf(context).width;
     final isDesktop = screenWidth >= kDesktopBreakpoint;
-    final isSplitFriendsPane =
-        _activeMode == _PeopleMode.friends && screenWidth >= 960;
 
     return Scaffold(
       backgroundColor: cs.surfaceContainerLowest,
@@ -1094,19 +494,10 @@ class _PeopleScreenState extends State<PeopleScreen> {
 
             final allUsers =
                 rawDocs.map((d) => {...d.data(), 'uid': d.id}).toList();
-            final usersByUid = <String, Map<String, dynamic>>{
-              for (final u in allUsers) u['uid'].toString(): u,
-            };
-
-            // Keep local user cache warm for instant cold paint
-            if (usersByUid.isNotEmpty) {
-              for (final uid in {..._linkedUids, ..._bestChatMetaByUid.keys}) {
-                final u = usersByUid[uid];
-                if (u != null) _userDataCache[uid] = u;
-              }
-            }
-
-            final currentUserDoc = usersByUid[_currentUid] ?? const {};
+            final currentUserDoc = allUsers.firstWhere(
+              (u) => u['uid'] == _currentUid,
+              orElse: () => const {},
+            );
             final myBranch =
                 (currentUserDoc['branch'] ?? '').toString().trim();
             final hasSelectedBranch = myBranch.isNotEmpty;
@@ -1133,87 +524,7 @@ class _PeopleScreenState extends State<PeopleScreen> {
               });
             }
 
-            // Build Friends list (linked friends + active DM peers)
-            final friendUidSet = <String>{
-              ..._linkedUids,
-              ..._bestChatMetaByUid.keys,
-            }..remove(_currentUid);
-
-            final allFriends = <Map<String, dynamic>>[];
-            for (final fUid in friendUidSet) {
-              final resolved = usersByUid[fUid] ?? _userDataCache[fUid];
-              if (resolved != null) {
-                allFriends.add(resolved);
-              }
-            }
-
-            var unreadChatCount = 0;
-            var onlineFriendCount = 0;
-            for (final f in allFriends) {
-              final uid = f['uid'].toString();
-              if (_effectiveSummaryFor(uid).unreadCount > 0) unreadChatCount++;
-              if (_isUserOnline(f)) onlineFriendCount++;
-            }
-
-            final filteredFriends = allFriends.where((u) {
-              final uid = u['uid'].toString();
-              final summary = _effectiveSummaryFor(uid);
-
-              if (_activeMode == _PeopleMode.friends) {
-                if (_friendsSubFilter == _FriendsSubFilter.unread &&
-                    summary.unreadCount <= 0) {
-                  return false;
-                }
-                if (_friendsSubFilter == _FriendsSubFilter.online &&
-                    !_isUserOnline(u)) {
-                  return false;
-                }
-              }
-
-              if (query.isEmpty) return true;
-              final name = (u['displayName'] ?? '').toString().toLowerCase();
-              final email = (u['email'] ?? '').toString().toLowerCase();
-              final branch = (u['branch'] ?? '').toString().toLowerCase();
-              final lastMsg = summary.lastMessage.toLowerCase();
-              return name.contains(query) ||
-                  email.contains(query) ||
-                  branch.contains(query) ||
-                  lastMsg.contains(query);
-            }).toList()
-              ..sort((a, b) {
-                final uidA = a['uid'].toString();
-                final uidB = b['uid'].toString();
-                final sumA = _effectiveSummaryFor(uidA);
-                final sumB = _effectiveSummaryFor(uidB);
-
-                // Unread first when in All overview deck
-                if (_activeMode == _PeopleMode.all) {
-                  final unreadCmp =
-                      (sumB.unreadCount > 0 ? 1 : 0) -
-                      (sumA.unreadCount > 0 ? 1 : 0);
-                  if (unreadCmp != 0) return unreadCmp;
-                }
-
-                final timeA = sumA.lastMessageTimeMillis;
-                final timeB = sumB.lastMessageTimeMillis;
-                if (timeA != null && timeB != null) {
-                  final cmp = timeB.compareTo(timeA);
-                  if (cmp != 0) return cmp;
-                }
-                if (timeA != null) return -1;
-                if (timeB != null) return 1;
-
-                final onlineCmp =
-                    (_isUserOnline(b) ? 1 : 0) - (_isUserOnline(a) ? 1 : 0);
-                if (onlineCmp != 0) return onlineCmp;
-
-                final nameA = (a['displayName'] ?? '').toString().toLowerCase();
-                final nameB = (b['displayName'] ?? '').toString().toLowerCase();
-                return nameA.compareTo(nameB);
-              });
-
-            // Filter Explore campus directory
-            final filteredExplore = allUsers.where((u) {
+            final filteredPeople = allUsers.where((u) {
               final branch = (u['branch'] ?? '').toString().trim();
               final bio = (u['bio'] ?? '').toString().toLowerCase();
 
@@ -1269,27 +580,21 @@ class _PeopleScreenState extends State<PeopleScreen> {
                   final levelCmp = levelA.compareTo(levelB);
                   if (levelCmp != 0) return levelCmp;
                 }
-                final nameA = (a['displayName'] ?? '').toString().toLowerCase();
-                final nameB = (b['displayName'] ?? '').toString().toLowerCase();
-                return nameA.compareTo(nameB);
+                final seenA = _lastSeenMillis(a);
+                final seenB = _lastSeenMillis(b);
+                final seenCmp = seenB.compareTo(seenA);
+                if (seenCmp != 0) return seenCmp;
+
+                return _sessionOrderScore(a['uid'].toString())
+                    .compareTo(_sessionOrderScore(b['uid'].toString()));
               });
 
-            final pendingCount = _incomingRequestUids.length;
-            final requesterUsers = _incomingRequestUids
-                .map((uid) => usersByUid[uid])
-                .whereType<Map<String, dynamic>>()
-                .toList();
-
-            final subtitleText = unreadChatCount > 0
-                ? '$unreadChatCount unread · ${allFriends.length} friends · $totalCount on campus'
-                : (allFriends.isNotEmpty
-                    ? '${allFriends.length} ${allFriends.length == 1 ? 'friend' : 'friends'} · $totalCount on campus'
-                    : (totalCount > 0
-                        ? '$totalCount members'
-                        : 'Campus directory'));
+            final subtitleText = totalCount > 0
+                ? '$totalCount members'
+                : 'Campus directory';
 
             Widget desktopWrap(Widget sliver) {
-              if (!isDesktop || isSplitFriendsPane) return sliver;
+              if (!isDesktop) return sliver;
               return SliverLayoutBuilder(
                 builder: (context, constraints) {
                   final side = math.max(
@@ -1304,7 +609,7 @@ class _PeopleScreenState extends State<PeopleScreen> {
               );
             }
 
-            final scrollContent = GestureDetector(
+            return GestureDetector(
               behavior: HitTestBehavior.translucent,
               onTap: () => _searchFocusNode.unfocus(),
               child: CustomScrollView(
@@ -1320,95 +625,41 @@ class _PeopleScreenState extends State<PeopleScreen> {
                     SliverToBoxAdapter(
                       child: Padding(
                         padding: EdgeInsets.fromLTRB(
-                          (isDesktop && !isSplitFriendsPane) ? 0 : 22,
+                          isDesktop ? 0 : 22,
                           22,
-                          (isDesktop && !isSplitFriendsPane) ? 0 : 16,
+                          isDesktop ? 0 : 22,
                           10,
                         ),
-                        child: Row(
-                          crossAxisAlignment: CrossAxisAlignment.center,
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
+                            Text.rich(
+                              TextSpan(
+                                text: 'people',
+                                style: AppearancePrefs.displayStyle(
+                                  color: cs.onSurface,
+                                  fontSize: 32,
+                                  fontWeight: FontWeight.w700,
+                                  letterSpacing: -1.2,
+                                ),
                                 children: [
-                                  Text.rich(
-                                    TextSpan(
-                                      text: 'people',
-                                      style: AppearancePrefs.displayStyle(
-                                        color: cs.onSurface,
-                                        fontSize: 32,
-                                        fontWeight: FontWeight.w700,
-                                        letterSpacing: -1.2,
-                                      ),
-                                      children: [
-                                        TextSpan(
-                                          text: '.',
-                                          style: TextStyle(color: cs.primary),
-                                        ),
-                                      ],
-                                    ),
-                                    maxLines: 1,
-                                  ),
-                                  const SizedBox(height: 2),
-                                  Text(
-                                    subtitleText,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: GoogleFonts.inter(
-                                      color: cs.onSurfaceVariant,
-                                      fontSize: 12.5,
-                                      fontWeight: FontWeight.w400,
-                                    ),
+                                  TextSpan(
+                                    text: '.',
+                                    style: TextStyle(color: cs.primary),
                                   ),
                                 ],
                               ),
+                              maxLines: 1,
                             ),
-                            const SizedBox(width: 8),
-                            // Link Requests Button / Pill
-                            Material(
-                              color: Colors.transparent,
-                              child: InkWell(
-                                onTap: _openFollowRequests,
-                                borderRadius: M3Shapes.fullRadius,
-                                child: AnimatedContainer(
-                                  duration: const Duration(milliseconds: 200),
-                                  padding: EdgeInsets.symmetric(
-                                    horizontal: pendingCount > 0 ? 12 : 10,
-                                    vertical: 8,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: pendingCount > 0
-                                        ? cs.primaryContainer
-                                        : cs.surfaceContainer,
-                                    borderRadius: M3Shapes.fullRadius,
-                                  ),
-                                  child: Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      Icon(
-                                        pendingCount > 0
-                                            ? Icons.person_add_alt_1_rounded
-                                            : Icons.person_add_outlined,
-                                        size: 19,
-                                        color: pendingCount > 0
-                                            ? cs.onPrimaryContainer
-                                            : cs.onSurfaceVariant,
-                                      ),
-                                      if (pendingCount > 0) ...[
-                                        const SizedBox(width: 6),
-                                        Text(
-                                          '$pendingCount',
-                                          style: GoogleFonts.inter(
-                                            color: cs.onPrimaryContainer,
-                                            fontSize: 12.5,
-                                            fontWeight: FontWeight.w700,
-                                          ),
-                                        ),
-                                      ],
-                                    ],
-                                  ),
-                                ),
+                            const SizedBox(height: 2),
+                            Text(
+                              subtitleText,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: GoogleFonts.inter(
+                                color: cs.onSurfaceVariant,
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w400,
                               ),
                             ),
                           ],
@@ -1422,10 +673,10 @@ class _PeopleScreenState extends State<PeopleScreen> {
                     SliverToBoxAdapter(
                       child: Padding(
                         padding: EdgeInsets.fromLTRB(
-                          (isDesktop && !isSplitFriendsPane) ? 0 : 20,
+                          isDesktop ? 0 : 20,
                           4,
-                          (isDesktop && !isSplitFriendsPane) ? 0 : 20,
-                          10,
+                          isDesktop ? 0 : 20,
+                          12,
                         ),
                         child: Row(
                           children: [
@@ -1472,14 +723,8 @@ class _PeopleScreenState extends State<PeopleScreen> {
                                           fontWeight: FontWeight.w500,
                                         ),
                                         decoration: InputDecoration(
-                                          hintText: switch (_activeMode) {
-                                            _PeopleMode.all =>
-                                              'Search friends, chats, people...',
-                                            _PeopleMode.friends =>
-                                              'Search friends or messages...',
-                                            _PeopleMode.explore =>
+                                          hintText:
                                               'Search people, branch, bio...',
-                                          },
                                           hintStyle: GoogleFonts.inter(
                                             color: cs.onSurfaceVariant
                                                 .withValues(alpha: 0.7),
@@ -1554,739 +799,230 @@ class _PeopleScreenState extends State<PeopleScreen> {
                     ),
                   ),
 
-                  // ── 3. Segmented Mode Bar (All · Friends · Explore) ─────────
+                  // ── 3. Filter Chips ────────────────────────────────────────
                   desktopWrap(
                     SliverToBoxAdapter(
                       child: Padding(
-                        padding: EdgeInsets.fromLTRB(
-                          (isDesktop && !isSplitFriendsPane) ? 0 : 20,
-                          0,
-                          (isDesktop && !isSplitFriendsPane) ? 0 : 20,
-                          12,
-                        ),
-                        child: _ModeSegmentedBar(
-                          activeMode: _activeMode,
-                          unreadCount: unreadChatCount,
-                          onSelectMode: (mode) {
-                            HapticFeedback.selectionClick();
-                            _searchFocusNode.unfocus();
-                            setState(() => _activeMode = mode);
-                          },
+                        padding: const EdgeInsets.fromLTRB(0, 0, 0, 12),
+                        child: SizedBox(
+                          height: 36,
+                          child: ListView(
+                            scrollDirection: Axis.horizontal,
+                            physics: const BouncingScrollPhysics(),
+                            padding: EdgeInsets.symmetric(
+                              horizontal: isDesktop ? 0 : 20,
+                            ),
+                            children: [
+                              _buildExploreFilterPill(
+                                id: 'All',
+                                label: 'All',
+                                count: totalCount,
+                              ),
+                              const SizedBox(width: 8),
+                              if (hasSelectedBranch) ...[
+                                _buildExploreFilterPill(
+                                  id: 'My Branch',
+                                  label: myBranch,
+                                  icon: Icons.school_rounded,
+                                  count: branchCounts[myBranch],
+                                ),
+                                const SizedBox(width: 8),
+                              ],
+                              Material(
+                                color: Colors.transparent,
+                                child: InkWell(
+                                  onTap: () => _openBranchPickerModal(
+                                    branchCounts,
+                                    totalCount,
+                                  ),
+                                  borderRadius: M3Shapes.fullRadius,
+                                  child: AnimatedContainer(
+                                    duration: const Duration(milliseconds: 180),
+                                    curve: Curves.easeOutCubic,
+                                    alignment: Alignment.center,
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 14,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: _isSpecificBranchSelected
+                                          ? cs.primaryContainer
+                                          : cs.surfaceContainer,
+                                      borderRadius: M3Shapes.fullRadius,
+                                    ),
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Icon(
+                                          Icons.tune_rounded,
+                                          size: 14,
+                                          color: _isSpecificBranchSelected
+                                              ? cs.onPrimaryContainer
+                                              : cs.onSurfaceVariant,
+                                        ),
+                                        const SizedBox(width: 6),
+                                        Text(
+                                          !_isSpecificBranchSelected ||
+                                                  _selectedBranch == 'All'
+                                              ? 'Branches'
+                                              : _selectedBranch,
+                                          style: GoogleFonts.inter(
+                                            color: _isSpecificBranchSelected
+                                                ? cs.onPrimaryContainer
+                                                : cs.onSurfaceVariant,
+                                            fontSize: 12.5,
+                                            fontWeight:
+                                                _isSpecificBranchSelected
+                                                    ? FontWeight.w600
+                                                    : FontWeight.w500,
+                                          ),
+                                        ),
+                                        const SizedBox(width: 4),
+                                        Icon(
+                                          Icons.keyboard_arrow_down_rounded,
+                                          size: 16,
+                                          color: _isSpecificBranchSelected
+                                              ? cs.onPrimaryContainer
+                                              : cs.onSurfaceVariant,
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              _buildExploreFilterPill(
+                                id: 'Verified',
+                                label: 'Verified',
+                                icon: Icons.verified_rounded,
+                                count: verifiedCount,
+                              ),
+                            ],
+                          ),
                         ),
                       ),
                     ),
                   ),
 
-                  // ── 4. Pending Link Requests Card (All & Friends modes) ────
-                  if (_activeMode != _PeopleMode.explore &&
-                      pendingCount > 0 &&
-                      query.isEmpty)
-                    desktopWrap(
-                      SliverToBoxAdapter(
-                        child: Padding(
-                          padding: EdgeInsets.fromLTRB(
-                            (isDesktop && !isSplitFriendsPane) ? 0 : 20,
-                            0,
-                            (isDesktop && !isSplitFriendsPane) ? 0 : 20,
-                            14,
-                          ),
-                          child: _RequestsBannerCard(
-                            pendingCount: pendingCount,
-                            requesters: requesterUsers,
-                            onTap: _openFollowRequests,
-                            onQuickAccept: requesterUsers.length == 1
-                                ? () => _handleFollowAction(
-                                      requesterUsers.first,
-                                      LinkStatus.hasIncomingRequest,
-                                    )
-                                : null,
-                          ),
+                  // ── 4. Discovery Tips ──────────────────────────────────────
+                  desktopWrap(
+                    SliverToBoxAdapter(
+                      child: DoYouKnowBox(
+                        sectionId: 'people',
+                        margin: EdgeInsets.fromLTRB(
+                          isDesktop ? 0 : 20,
+                          0,
+                          isDesktop ? 0 : 20,
+                          12,
                         ),
-                      ),
-                    ),
-
-                  // ── 5. Mode-specific Content ───────────────────────────────
-                  if (_activeMode == _PeopleMode.friends) ...[
-                    // Friends Sub-Filters (All / Unread / Online)
-                    desktopWrap(
-                      SliverToBoxAdapter(
-                        child: Padding(
-                          padding: const EdgeInsets.only(bottom: 12),
-                          child: SizedBox(
-                            height: 36,
-                            child: ListView(
-                              scrollDirection: Axis.horizontal,
-                              physics: const BouncingScrollPhysics(),
-                              padding: EdgeInsets.symmetric(
-                                horizontal: (isDesktop && !isSplitFriendsPane)
-                                    ? 0
-                                    : 20,
-                              ),
-                              children: [
-                                _FilterChipPill(
-                                  label: 'All',
-                                  count: allFriends.length,
-                                  selected: _friendsSubFilter ==
-                                      _FriendsSubFilter.all,
-                                  onTap: () => setState(
-                                    () => _friendsSubFilter =
-                                        _FriendsSubFilter.all,
-                                  ),
-                                ),
-                                const SizedBox(width: 8),
-                                _FilterChipPill(
-                                  label: 'Unread',
-                                  count: unreadChatCount,
-                                  selected: _friendsSubFilter ==
-                                      _FriendsSubFilter.unread,
-                                  onTap: () => setState(
-                                    () => _friendsSubFilter =
-                                        _FriendsSubFilter.unread,
-                                  ),
-                                ),
-                                const SizedBox(width: 8),
-                                _FilterChipPill(
-                                  label: 'Online',
-                                  count: onlineFriendCount,
-                                  selected: _friendsSubFilter ==
-                                      _FriendsSubFilter.online,
-                                  onTap: () => setState(
-                                    () => _friendsSubFilter =
-                                        _FriendsSubFilter.online,
-                                  ),
-                                ),
-                              ],
+                        tips: [
+                          const DoYouKnowTip(
+                            title: 'Long-press to Quick Peek',
+                            description:
+                                'Hold any person to view socials, bio, and send a howdy.',
+                          ),
+                          DoYouKnowTip(
+                            title: 'Filter by your branch',
+                            description:
+                                'Find classmates from your department in one tap.',
+                            actionLabel: 'Branches',
+                            onAction: () => _openBranchPickerModal(
+                              branchCounts,
+                              totalCount,
                             ),
                           ),
-                        ),
+                          const DoYouKnowTip(
+                            title: 'Tap a person to view profile',
+                            description:
+                                'See their full campus profile, socials, and classes.',
+                          ),
+                        ],
                       ),
                     ),
+                  ),
 
-                    if (userSnap.connectionState == ConnectionState.waiting &&
-                        allFriends.isEmpty)
-                      desktopWrap(
-                        const SliverToBoxAdapter(child: _PeopleSkeleton()),
+                  // ── 5. Campus Directory List ───────────────────────────────
+                  if (userSnap.connectionState == ConnectionState.waiting &&
+                      allUsers.isEmpty)
+                    desktopWrap(
+                      const SliverToBoxAdapter(child: _PeopleSkeleton()),
+                    )
+                  else if (userSnap.hasError)
+                    const SliverFillRemaining(
+                      hasScrollBody: false,
+                      child: _EmptyState(
+                        icon: Icons.error_outline_rounded,
+                        title: 'Could not load directory',
+                        subtitle:
+                            'Please check your connection and try again.',
+                      ),
+                    )
+                  else if (filteredPeople.isEmpty)
+                    SliverFillRemaining(
+                      hasScrollBody: false,
+                      child: _EmptyState(
+                        icon: Icons.person_search_rounded,
+                        title: 'No members found',
+                        subtitle: query.isNotEmpty
+                            ? 'Try searching with another name, branch, or skill.'
+                            : (_selectedFilter == 'Verified'
+                                ? 'No verified members found.'
+                                : 'Try changing your branch filter.'),
                       )
-                    else if (allFriends.isEmpty)
-                      SliverFillRemaining(
-                        hasScrollBody: false,
-                        child: _EmptyState(
-                          icon: Icons.forum_outlined,
-                          title: 'No friends or chats yet',
-                          subtitle:
-                              'Explore campus cards and link up with classmates to start chatting.',
-                          actionLabel: 'Explore People',
-                          onAction: () =>
-                              setState(() => _activeMode = _PeopleMode.explore),
+                          .animate()
+                          .fadeIn(duration: 250.ms)
+                          .scaleXY(
+                            begin: 0.94,
+                            end: 1.0,
+                            curve: Curves.easeOutBack,
+                          ),
+                    )
+                  else
+                    desktopWrap(
+                      SliverPadding(
+                        padding: EdgeInsets.fromLTRB(
+                          0,
+                          2,
+                          0,
+                          MediaQuery.paddingOf(context).bottom + 32,
                         ),
-                      )
-                    else if (filteredFriends.isEmpty)
-                      SliverFillRemaining(
-                        hasScrollBody: false,
-                        child: _EmptyState(
-                          icon: _friendsSubFilter == _FriendsSubFilter.unread
-                              ? Icons.mark_chat_read_outlined
-                              : Icons.search_off_rounded,
-                          title: _friendsSubFilter ==
-                                      _FriendsSubFilter.unread &&
-                                  query.isEmpty
-                              ? 'All caught up'
-                              : (_friendsSubFilter ==
-                                          _FriendsSubFilter.online &&
-                                      query.isEmpty
-                                  ? 'No friends online right now'
-                                  : 'No matching friends'),
-                          subtitle: query.isNotEmpty
-                              ? 'Try a different name, branch, or message.'
-                              : 'Switch back to All to see all friends.',
-                          actionLabel: 'Show all friends',
-                          onAction: () {
-                            _searchController.clear();
-                            setState(
-                              () => _friendsSubFilter = _FriendsSubFilter.all,
+                        sliver: SliverList.separated(
+                          key: ValueKey(
+                            'explore-list-$_selectedFilter-${query.isNotEmpty}',
+                          ),
+                          itemCount: filteredPeople.length,
+                          separatorBuilder: (_, _) => Divider(
+                            color: cs.outlineVariant.withValues(alpha: 0.16),
+                            height: 1,
+                            thickness: 0.5,
+                            indent: (isDesktop ? 8 : 20) + 64,
+                            endIndent: isDesktop ? 8 : 20,
+                          ),
+                          itemBuilder: (context, index) {
+                            final user = filteredPeople[index];
+                            final uid = user['uid'].toString();
+                            final status = _linkStatusFor(uid);
+                            final isLinked = status == LinkStatus.linked;
+
+                            return _ExplorePersonRow(
+                              key: ValueKey('explore-row-$uid'),
+                              user: user,
+                              currentUid: _currentUid,
+                              linkStatus: status,
+                              isOnline: _isUserOnline(user),
+                              actionLoading: _loadingFollowUids.contains(uid),
+                              horizontalPadding: isDesktop ? 8 : 20,
+                              onTap: () => _openProfile(user),
+                              onLongPress: () => _openQuickPeekSheet(user),
+                              onPrimaryAction: isLinked
+                                  ? () => _openChat(user)
+                                  : () => _handleFollowAction(user, status),
                             );
                           },
                         ),
-                      )
-                    else
-                      desktopWrap(
-                        SliverPadding(
-                          padding: EdgeInsets.fromLTRB(
-                            (isDesktop && !isSplitFriendsPane) ? 0 : 20,
-                            2,
-                            (isDesktop && !isSplitFriendsPane) ? 0 : 20,
-                            MediaQuery.paddingOf(context).bottom + 28,
-                          ),
-                          sliver: SliverList.separated(
-                            itemCount: filteredFriends.length,
-                            separatorBuilder: (_, _) =>
-                                const SizedBox(height: 10),
-                            itemBuilder: (context, index) {
-                              final friend = filteredFriends[index];
-                              final uid = friend['uid'].toString();
-                              final summary = _effectiveSummaryFor(uid);
-                              final isTyping =
-                                  _isPeerTyping(_bestChatMetaByUid[uid], uid);
-
-                              return _FriendVerticalCard(
-                                key: ValueKey('friend-card-$uid'),
-                                user: friend,
-                                summary: summary,
-                                currentUid: _currentUid,
-                                isTyping: isTyping,
-                                isOnline: _isUserOnline(friend),
-                                selected: isSplitFriendsPane &&
-                                    _selectedChatUser?['uid']?.toString() ==
-                                        uid,
-                                onTap: () => _openChat(
-                                  friend,
-                                  allowSplitPane: isSplitFriendsPane,
-                                ),
-                                onAvatarTap: () => _openProfile(friend),
-                                onLongPress: () =>
-                                    _showFriendActions(friend, summary),
-                              );
-                            },
-                          ),
-                        ),
-                      ),
-                  ] else ...[
-                    // ── ALL MODE: Your Friends Card Deck ─────────────────────
-                    if (_activeMode == _PeopleMode.all &&
-                        (query.isEmpty || filteredFriends.isNotEmpty)) ...[
-                      desktopWrap(
-                        SliverToBoxAdapter(
-                          child: Padding(
-                            padding: EdgeInsets.fromLTRB(
-                              isDesktop ? 0 : 20,
-                              2,
-                              isDesktop ? 0 : 12,
-                              10,
-                            ),
-                            child: Row(
-                              children: [
-                                Text(
-                                  'Your Friends',
-                                  style: AppearancePrefs.displayStyle(
-                                    color: cs.onSurface,
-                                    fontSize: 17,
-                                    fontWeight: FontWeight.w700,
-                                    letterSpacing: -0.35,
-                                  ),
-                                ),
-                                const SizedBox(width: 8),
-                                if (allFriends.isNotEmpty)
-                                  Container(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 8,
-                                      vertical: 2,
-                                    ),
-                                    decoration: BoxDecoration(
-                                      color: unreadChatCount > 0
-                                          ? cs.primaryContainer
-                                          : cs.surfaceContainerHigh,
-                                      borderRadius: M3Shapes.fullRadius,
-                                    ),
-                                    child: Text(
-                                      unreadChatCount > 0
-                                          ? '$unreadChatCount unread'
-                                          : '${filteredFriends.length}',
-                                      style: GoogleFonts.inter(
-                                        color: unreadChatCount > 0
-                                            ? cs.onPrimaryContainer
-                                            : cs.onSurfaceVariant,
-                                        fontSize: 11,
-                                        fontWeight: FontWeight.w700,
-                                      ),
-                                    ),
-                                  ),
-                                const Spacer(),
-                                if (allFriends.isNotEmpty)
-                                  TextButton(
-                                    onPressed: () {
-                                      HapticFeedback.selectionClick();
-                                      setState(
-                                        () => _activeMode = _PeopleMode.friends,
-                                      );
-                                    },
-                                    style: TextButton.styleFrom(
-                                      foregroundColor: cs.primary,
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 10,
-                                        vertical: 6,
-                                      ),
-                                      minimumSize: Size.zero,
-                                      tapTargetSize:
-                                          MaterialTapTargetSize.shrinkWrap,
-                                    ),
-                                    child: Row(
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: [
-                                        Text(
-                                          'See all',
-                                          style: GoogleFonts.inter(
-                                            fontSize: 12.5,
-                                            fontWeight: FontWeight.w600,
-                                          ),
-                                        ),
-                                        const SizedBox(width: 2),
-                                        const Icon(
-                                          Icons.chevron_right_rounded,
-                                          size: 16,
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                              ],
-                            ),
-                          ),
-                        ),
-                      ),
-                      if (filteredFriends.isNotEmpty)
-                        desktopWrap(
-                          SliverToBoxAdapter(
-                            child: SizedBox(
-                              height: 158,
-                              child: ListView.separated(
-                                scrollDirection: Axis.horizontal,
-                                physics: const BouncingScrollPhysics(),
-                                padding: EdgeInsets.symmetric(
-                                  horizontal: isDesktop ? 0 : 20,
-                                ),
-                                itemCount: filteredFriends.length,
-                                separatorBuilder: (_, _) =>
-                                    const SizedBox(width: 12),
-                                itemBuilder: (context, index) {
-                                  final friend = filteredFriends[index];
-                                  final uid = friend['uid'].toString();
-                                  final summary = _effectiveSummaryFor(uid);
-                                  final isTyping = _isPeerTyping(
-                                    _bestChatMetaByUid[uid],
-                                    uid,
-                                  );
-
-                                  return _FriendDeckCard(
-                                    key: ValueKey('deck-friend-$uid'),
-                                    user: friend,
-                                    summary: summary,
-                                    currentUid: _currentUid,
-                                    isTyping: isTyping,
-                                    isOnline: _isUserOnline(friend),
-                                    width: isDesktop ? 276 : 246,
-                                    onTap: () => _openChat(friend),
-                                    onAvatarTap: () => _openProfile(friend),
-                                    onLongPress: () =>
-                                        _showFriendActions(friend, summary),
-                                  );
-                                },
-                              ),
-                            ),
-                          ),
-                        )
-                      else if (query.isEmpty)
-                        desktopWrap(
-                          SliverToBoxAdapter(
-                            child: Padding(
-                              padding: EdgeInsets.symmetric(
-                                horizontal: isDesktop ? 0 : 20,
-                              ),
-                              child: _FriendsStarterCard(
-                                onExploreTap: () => setState(
-                                  () => _activeMode = _PeopleMode.explore,
-                                ),
-                              ),
-                            ),
-                          ),
-                        ),
-                      const SliverToBoxAdapter(child: SizedBox(height: 22)),
-                    ],
-
-                    // ── EXPLORE SECTION HEADER (All Mode) ───────────────────
-                    if (_activeMode == _PeopleMode.all)
-                      desktopWrap(
-                        SliverToBoxAdapter(
-                          child: Padding(
-                            padding: EdgeInsets.fromLTRB(
-                              isDesktop ? 0 : 20,
-                              0,
-                              isDesktop ? 0 : 20,
-                              10,
-                            ),
-                            child: Row(
-                              children: [
-                                Text(
-                                  'Explore Campus',
-                                  style: AppearancePrefs.displayStyle(
-                                    color: cs.onSurface,
-                                    fontSize: 17,
-                                    fontWeight: FontWeight.w700,
-                                    letterSpacing: -0.35,
-                                  ),
-                                ),
-                                const SizedBox(width: 8),
-                                if (filteredExplore.isNotEmpty)
-                                  Container(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 8,
-                                      vertical: 2,
-                                    ),
-                                    decoration: BoxDecoration(
-                                      color: cs.surfaceContainerHigh,
-                                      borderRadius: M3Shapes.fullRadius,
-                                    ),
-                                    child: Text(
-                                      '${filteredExplore.length}',
-                                      style: GoogleFonts.inter(
-                                        color: cs.onSurfaceVariant,
-                                        fontSize: 11,
-                                        fontWeight: FontWeight.w700,
-                                      ),
-                                    ),
-                                  ),
-                              ],
-                            ),
-                          ),
-                        ),
-                      ),
-
-                    // ── Explore Filter Chips ────────────────────────────────
-                    desktopWrap(
-                      SliverToBoxAdapter(
-                        child: Padding(
-                          padding: const EdgeInsets.fromLTRB(0, 0, 0, 12),
-                          child: SizedBox(
-                            height: 36,
-                            child: ListView(
-                              scrollDirection: Axis.horizontal,
-                              physics: const BouncingScrollPhysics(),
-                              padding: EdgeInsets.symmetric(
-                                horizontal: isDesktop ? 0 : 20,
-                              ),
-                              children: [
-                                _buildExploreFilterPill(
-                                  id: 'All',
-                                  label: 'All',
-                                  count: totalCount,
-                                ),
-                                const SizedBox(width: 8),
-                                if (hasSelectedBranch) ...[
-                                  _buildExploreFilterPill(
-                                    id: 'My Branch',
-                                    label: myBranch,
-                                    icon: Icons.school_rounded,
-                                    count: branchCounts[myBranch],
-                                  ),
-                                  const SizedBox(width: 8),
-                                ],
-                                Material(
-                                  color: Colors.transparent,
-                                  child: InkWell(
-                                    onTap: () => _openBranchPickerModal(
-                                      branchCounts,
-                                      totalCount,
-                                    ),
-                                    borderRadius: M3Shapes.fullRadius,
-                                    child: AnimatedContainer(
-                                      duration:
-                                          const Duration(milliseconds: 180),
-                                      curve: Curves.easeOutCubic,
-                                      alignment: Alignment.center,
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 14,
-                                      ),
-                                      decoration: BoxDecoration(
-                                        color: _isSpecificBranchSelected
-                                            ? cs.primaryContainer
-                                            : cs.surfaceContainer,
-                                        borderRadius: M3Shapes.fullRadius,
-                                      ),
-                                      child: Row(
-                                        mainAxisSize: MainAxisSize.min,
-                                        children: [
-                                          Icon(
-                                            Icons.tune_rounded,
-                                            size: 14,
-                                            color: _isSpecificBranchSelected
-                                                ? cs.onPrimaryContainer
-                                                : cs.onSurfaceVariant,
-                                          ),
-                                          const SizedBox(width: 6),
-                                          Text(
-                                            !_isSpecificBranchSelected ||
-                                                    _selectedBranch == 'All'
-                                                ? 'Branches'
-                                                : _selectedBranch,
-                                            style: GoogleFonts.inter(
-                                              color: _isSpecificBranchSelected
-                                                  ? cs.onPrimaryContainer
-                                                  : cs.onSurfaceVariant,
-                                              fontSize: 12.5,
-                                              fontWeight:
-                                                  _isSpecificBranchSelected
-                                                      ? FontWeight.w600
-                                                      : FontWeight.w500,
-                                            ),
-                                          ),
-                                          const SizedBox(width: 4),
-                                          Icon(
-                                            Icons.keyboard_arrow_down_rounded,
-                                            size: 16,
-                                            color: _isSpecificBranchSelected
-                                                ? cs.onPrimaryContainer
-                                                : cs.onSurfaceVariant,
-                                          ),
-                                        ],
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                                const SizedBox(width: 8),
-                                _buildExploreFilterPill(
-                                  id: 'Verified',
-                                  label: 'Verified',
-                                  icon: Icons.verified_rounded,
-                                  count: verifiedCount,
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
                       ),
                     ),
-
-                    // ── Discovery Tips ──────────────────────────────────────
-                    desktopWrap(
-                      SliverToBoxAdapter(
-                        child: DoYouKnowBox(
-                          sectionId: 'people',
-                          margin: EdgeInsets.fromLTRB(
-                            isDesktop ? 0 : 20,
-                            0,
-                            isDesktop ? 0 : 20,
-                            12,
-                          ),
-                          tips: [
-                            const DoYouKnowTip(
-                              title: 'Tap a friend card to chat',
-                              description:
-                                  'Your linked friends sit right at the top for 1-tap messaging.',
-                            ),
-                            const DoYouKnowTip(
-                              title: 'Long-press to Quick Peek',
-                              description:
-                                  'Hold any card to view socials, bio, and send a wave.',
-                            ),
-                            DoYouKnowTip(
-                              title: 'Filter by your branch',
-                              description:
-                                  'Find classmates from your department in one tap.',
-                              actionLabel: 'Branches',
-                              onAction: () => _openBranchPickerModal(
-                                branchCounts,
-                                totalCount,
-                              ),
-                            ),
-                            DoYouKnowTip(
-                              title: 'Focus on unread chats',
-                              description:
-                                  'Switch to Friends to filter unread and online chats.',
-                              actionLabel: 'Friends',
-                              onAction: () => setState(
-                                () => _activeMode = _PeopleMode.friends,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-
-                    // ── Explore Cards Grid ──────────────────────────────────
-                    if (userSnap.connectionState == ConnectionState.waiting &&
-                        allUsers.isEmpty)
-                      desktopWrap(
-                        const SliverToBoxAdapter(child: _PeopleSkeleton()),
-                      )
-                    else if (userSnap.hasError)
-                      const SliverFillRemaining(
-                        hasScrollBody: false,
-                        child: _EmptyState(
-                          icon: Icons.error_outline_rounded,
-                          title: 'Could not load directory',
-                          subtitle:
-                              'Please check your connection and try again.',
-                        ),
-                      )
-                    else if (filteredExplore.isEmpty)
-                      SliverFillRemaining(
-                        hasScrollBody: false,
-                        child: _EmptyState(
-                          icon: Icons.person_search_rounded,
-                          title: 'No members found',
-                          subtitle: query.isNotEmpty
-                              ? 'Try searching with another name, branch, or skill.'
-                              : (_selectedFilter == 'Verified'
-                                  ? 'No verified members found.'
-                                  : 'Try changing your branch filter.'),
-                        )
-                            .animate()
-                            .fadeIn(duration: 250.ms)
-                            .scaleXY(
-                              begin: 0.94,
-                              end: 1.0,
-                              curve: Curves.easeOutBack,
-                            ),
-                      )
-                    else
-                      desktopWrap(
-                        SliverPadding(
-                          padding: EdgeInsets.fromLTRB(
-                            isDesktop ? 0 : 20,
-                            2,
-                            isDesktop ? 0 : 20,
-                            MediaQuery.paddingOf(context).bottom + 32,
-                          ),
-                          sliver: SliverLayoutBuilder(
-                            builder: (context, constraints) {
-                              final availWidth = constraints.crossAxisExtent;
-                              final crossAxisCount = availWidth >= 1100
-                                  ? 4
-                                  : (availWidth >= 720 ? 3 : 2);
-                              const gridSpacing = 14.0;
-                              final cardWidth =
-                                  (availWidth -
-                                      gridSpacing * (crossAxisCount - 1)) /
-                                  crossAxisCount;
-                              final textScale = MediaQuery.textScalerOf(
-                                context,
-                              ).scale(1.0).clamp(1.0, 1.35);
-
-                              return SliverGrid(
-                                key: ValueKey(
-                                  'explore-grid-$_selectedFilter-${query.isNotEmpty}-$crossAxisCount',
-                                ),
-                                gridDelegate:
-                                    SliverGridDelegateWithFixedCrossAxisCount(
-                                  crossAxisCount: crossAxisCount,
-                                  crossAxisSpacing: gridSpacing,
-                                  mainAxisSpacing: gridSpacing,
-                                  mainAxisExtent:
-                                      (cardWidth * 1.06) + (48 * textScale),
-                                ),
-                                delegate: SliverChildBuilderDelegate(
-                                  (context, index) {
-                                    final user = filteredExplore[index];
-                                    final uid = user['uid'].toString();
-                                    final status = _linkStatusFor(uid);
-                                    final isLinked =
-                                        status == LinkStatus.linked;
-
-                                    return _ExplorePersonCard(
-                                      key: ValueKey('explore-card-$uid'),
-                                      user: user,
-                                      currentUid: _currentUid,
-                                      linkStatus: status,
-                                      isOnline: _isUserOnline(user),
-                                      actionLoading:
-                                          _loadingFollowUids.contains(uid),
-                                      onTap: () => _openProfile(user),
-                                      onLongPress: () =>
-                                          _openQuickPeekSheet(user),
-                                      onPrimaryAction: isLinked
-                                          ? () => _openChat(user)
-                                          : () => _handleFollowAction(
-                                                user,
-                                                status,
-                                              ),
-                                    );
-                                  },
-                                  childCount: filteredExplore.length,
-                                ),
-                              );
-                            },
-                          ),
-                        ),
-                      ),
-                  ],
                 ],
               ),
-            );
-
-            if (!isSplitFriendsPane) {
-              return scrollContent;
-            }
-
-            final selected = _selectedChatUser;
-            final selectedUid = selected?['uid']?.toString() ?? '';
-            final selectedName = selected != null
-                ? UtopiaApp.sanitizeDisplayName(
-                    (selected['displayName'] ?? 'Friend').toString(),
-                  )
-                : '';
-
-            return Row(
-              children: [
-                SizedBox(
-                  width: (screenWidth * 0.30).clamp(320.0, 400.0),
-                  child: scrollContent,
-                ),
-                VerticalDivider(
-                  width: 1,
-                  thickness: 1,
-                  color: cs.outlineVariant.withValues(alpha: 0.22),
-                ),
-                Expanded(
-                  child: selected != null && selectedUid.isNotEmpty
-                      ? ChatScreen(
-                          key: ValueKey('people-split-chat-$selectedUid'),
-                          otherUserId: selectedUid,
-                          displayName: selectedName,
-                          email: (selected['email'] ?? '').toString(),
-                          photoUrl: selected['photoUrl']?.toString(),
-                          embedded: true,
-                        )
-                      : Center(
-                          child: Padding(
-                            padding: const EdgeInsets.all(32),
-                            child: Column(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Container(
-                                  width: 60,
-                                  height: 60,
-                                  decoration: BoxDecoration(
-                                    color: cs.surfaceContainer,
-                                    shape: BoxShape.circle,
-                                  ),
-                                  child: Icon(
-                                    Icons.chat_bubble_outline_rounded,
-                                    size: 26,
-                                    color: cs.onSurfaceVariant,
-                                  ),
-                                ),
-                                const SizedBox(height: 16),
-                                Text(
-                                  'Select a friend to chat',
-                                  style: GoogleFonts.inter(
-                                    fontSize: 16,
-                                    fontWeight: FontWeight.w600,
-                                    letterSpacing: -0.2,
-                                    color: cs.onSurface,
-                                  ),
-                                ),
-                                const SizedBox(height: 4),
-                                Text(
-                                  'Choose any friend card on the left to open messages',
-                                  style: GoogleFonts.inter(
-                                    fontSize: 13,
-                                    color: cs.onSurfaceVariant,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
-                ),
-              ],
             );
           },
         ),
@@ -2399,1026 +1135,17 @@ class _PeopleScreenState extends State<PeopleScreen> {
 }
 
 // ────────────────────────────────────────────────────────────────────────────
-// MODE SEGMENTED BAR (All · Friends · Explore)
+// PERSON ROW (Instagram / Follower-tab Style List)
 // ────────────────────────────────────────────────────────────────────────────
-class _ModeSegmentedBar extends StatelessWidget {
-  const _ModeSegmentedBar({
-    required this.activeMode,
-    required this.unreadCount,
-    required this.onSelectMode,
-  });
-
-  final _PeopleMode activeMode;
-  final int unreadCount;
-  final ValueChanged<_PeopleMode> onSelectMode;
-
-  @override
-  Widget build(BuildContext context) {
-    final cs = Theme.of(context).colorScheme;
-    return Container(
-      padding: const EdgeInsets.all(4),
-      decoration: BoxDecoration(
-        color: cs.surfaceContainer,
-        borderRadius: M3Shapes.fullRadius,
-      ),
-      child: Row(
-        children: [
-          Expanded(
-            flex: 2,
-            child: _SegmentButton(
-              label: 'All',
-              icon: Icons.grid_view_rounded,
-              selected: activeMode == _PeopleMode.all,
-              onTap: () => onSelectMode(_PeopleMode.all),
-            ),
-          ),
-          Expanded(
-            flex: 3,
-            child: _SegmentButton(
-              label: 'Friends',
-              icon: Icons.chat_bubble_outline_rounded,
-              badgeText: unreadCount > 0 ? '$unreadCount' : null,
-              highlightBadge: unreadCount > 0,
-              selected: activeMode == _PeopleMode.friends,
-              onTap: () => onSelectMode(_PeopleMode.friends),
-            ),
-          ),
-          Expanded(
-            flex: 3,
-            child: _SegmentButton(
-              label: 'Explore',
-              icon: Icons.explore_outlined,
-              selected: activeMode == _PeopleMode.explore,
-              onTap: () => onSelectMode(_PeopleMode.explore),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _SegmentButton extends StatelessWidget {
-  const _SegmentButton({
-    required this.label,
-    required this.icon,
-    required this.selected,
-    required this.onTap,
-    this.badgeText,
-    this.highlightBadge = false,
-  });
-
-  final String label;
-  final IconData icon;
-  final bool selected;
-  final VoidCallback onTap;
-  final String? badgeText;
-  final bool highlightBadge;
-
-  @override
-  Widget build(BuildContext context) {
-    final cs = Theme.of(context).colorScheme;
-    final fg = selected ? cs.onPrimaryContainer : cs.onSurfaceVariant;
-    return Material(
-      color: Colors.transparent,
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: M3Shapes.fullRadius,
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 200),
-          curve: Curves.easeOutCubic,
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 9),
-          decoration: BoxDecoration(
-            color: selected ? cs.primaryContainer : Colors.transparent,
-            borderRadius: M3Shapes.fullRadius,
-          ),
-          child: Center(
-            child: FittedBox(
-              fit: BoxFit.scaleDown,
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(icon, size: 15, color: fg),
-                  const SizedBox(width: 5),
-                  Text(
-                    label,
-                    maxLines: 1,
-                    softWrap: false,
-                    style: GoogleFonts.inter(
-                      color: fg,
-                      fontSize: 13,
-                      fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-                      letterSpacing: -0.1,
-                    ),
-                  ),
-                  if (badgeText != null) ...[
-                    const SizedBox(width: 5),
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 5.5,
-                        vertical: 1.5,
-                      ),
-                      decoration: BoxDecoration(
-                        color: highlightBadge
-                            ? cs.primary
-                            : (selected
-                                ? cs.onPrimaryContainer.withValues(alpha: 0.14)
-                                : cs.surfaceContainerHigh),
-                        borderRadius: M3Shapes.fullRadius,
-                      ),
-                      child: Text(
-                        badgeText!,
-                        style: GoogleFonts.inter(
-                          color: highlightBadge ? cs.onPrimary : fg,
-                          fontSize: 10.5,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                    ),
-                  ],
-                ],
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-// ────────────────────────────────────────────────────────────────────────────
-// FILTER CHIP PILL (Friends sub-filter)
-// ────────────────────────────────────────────────────────────────────────────
-class _FilterChipPill extends StatelessWidget {
-  const _FilterChipPill({
-    required this.label,
-    required this.count,
-    required this.selected,
-    required this.onTap,
-  });
-
-  final String label;
-  final int count;
-  final bool selected;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final cs = Theme.of(context).colorScheme;
-    return Material(
-      color: Colors.transparent,
-      child: InkWell(
-        onTap: () {
-          HapticFeedback.selectionClick();
-          onTap();
-        },
-        borderRadius: M3Shapes.fullRadius,
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 180),
-          curve: Curves.easeOutCubic,
-          alignment: Alignment.center,
-          padding: const EdgeInsets.symmetric(horizontal: 14),
-          decoration: BoxDecoration(
-            color: selected ? cs.primaryContainer : cs.surfaceContainer,
-            borderRadius: M3Shapes.fullRadius,
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(
-                label,
-                style: GoogleFonts.inter(
-                  color: selected ? cs.onPrimaryContainer : cs.onSurfaceVariant,
-                  fontSize: 12.5,
-                  fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
-                ),
-              ),
-              if (count > 0) ...[
-                const SizedBox(width: 6),
-                Text(
-                  '$count',
-                  style: GoogleFonts.inter(
-                    color: selected
-                        ? cs.onPrimaryContainer.withValues(alpha: 0.78)
-                        : cs.onSurfaceVariant.withValues(alpha: 0.65),
-                    fontSize: 11.5,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-              ],
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-// ────────────────────────────────────────────────────────────────────────────
-// PENDING LINK REQUESTS CARD
-// ────────────────────────────────────────────────────────────────────────────
-class _RequestsBannerCard extends StatelessWidget {
-  const _RequestsBannerCard({
-    required this.pendingCount,
-    required this.requesters,
-    required this.onTap,
-    this.onQuickAccept,
-  });
-
-  final int pendingCount;
-  final List<Map<String, dynamic>> requesters;
-  final VoidCallback onTap;
-  final VoidCallback? onQuickAccept;
-
-  @override
-  Widget build(BuildContext context) {
-    final cs = Theme.of(context).colorScheme;
-    final firstName = requesters.isNotEmpty
-        ? UtopiaApp.sanitizeDisplayName(
-            (requesters.first['displayName'] ?? 'Student').toString(),
-          )
-        : '';
-
-    final subtitle = switch (pendingCount) {
-      1 when firstName.isNotEmpty => '$firstName wants to link with you',
-      > 1 when firstName.isNotEmpty =>
-        '$firstName and ${pendingCount - 1} ${pendingCount - 1 == 1 ? 'other' : 'others'}',
-      _ => 'Tap to accept or decline',
-    };
-
-    return Material(
-      color: cs.primaryContainer.withValues(alpha: 0.42),
-      borderRadius: BorderRadius.circular(20),
-      clipBehavior: Clip.antiAlias,
-      child: InkWell(
-        onTap: onTap,
-        child: Container(
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(20),
-            border: Border.all(
-              color: cs.primary.withValues(alpha: 0.22),
-              width: 1,
-            ),
-          ),
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-          child: Row(
-            children: [
-              if (requesters.isNotEmpty)
-                SizedBox(
-                  width: 34 + (math.min(requesters.length, 3) - 1) * 14.0,
-                  height: 36,
-                  child: Stack(
-                    children: [
-                      for (var i = 0; i < math.min(requesters.length, 3); i++)
-                        Positioned(
-                          left: i * 14.0,
-                          top: 1,
-                          child: _MiniAvatar(user: requesters[i], radius: 17),
-                        ),
-                    ],
-                  ),
-                )
-              else
-                Container(
-                  width: 36,
-                  height: 36,
-                  decoration: BoxDecoration(
-                    color: cs.primaryContainer,
-                    shape: BoxShape.circle,
-                  ),
-                  child: Icon(
-                    Icons.person_add_alt_1_rounded,
-                    color: cs.onPrimaryContainer,
-                    size: 18,
-                  ),
-                ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      pendingCount == 1
-                          ? '1 new link request'
-                          : '$pendingCount new link requests',
-                      style: GoogleFonts.inter(
-                        color: cs.onSurface,
-                        fontSize: 13.5,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                    Text(
-                      subtitle,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: GoogleFonts.inter(
-                        color: cs.onSurfaceVariant,
-                        fontSize: 12,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(width: 8),
-              if (onQuickAccept != null)
-                FilledButton(
-                  onPressed: onQuickAccept,
-                  style: FilledButton.styleFrom(
-                    backgroundColor: cs.primary,
-                    foregroundColor: cs.onPrimary,
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 14,
-                      vertical: 8,
-                    ),
-                    minimumSize: Size.zero,
-                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: M3Shapes.fullRadius,
-                    ),
-                  ),
-                  child: Text(
-                    'Accept',
-                    style: GoogleFonts.inter(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                )
-              else
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: 7,
-                  ),
-                  decoration: BoxDecoration(
-                    color: cs.surfaceContainerLowest.withValues(alpha: 0.7),
-                    borderRadius: M3Shapes.fullRadius,
-                  ),
-                  child: Text(
-                    'Review',
-                    style: GoogleFonts.inter(
-                      color: cs.onSurface,
-                      fontSize: 12,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _MiniAvatar extends StatelessWidget {
-  const _MiniAvatar({required this.user, this.radius = 17});
-
-  final Map<String, dynamic> user;
-  final double radius;
-
-  @override
-  Widget build(BuildContext context) {
-    final cs = Theme.of(context).colorScheme;
-    final name = UtopiaApp.sanitizeDisplayName(
-      (user['displayName'] ?? 'U').toString(),
-    );
-    final photoUrl = user['photoUrl']?.toString();
-
-    return Container(
-      decoration: BoxDecoration(
-        shape: BoxShape.circle,
-        border: Border.all(color: cs.surfaceContainerLowest, width: 2),
-      ),
-      child: CircleAvatar(
-        radius: radius,
-        backgroundColor: cs.primaryContainer,
-        backgroundImage: photoUrl != null && photoUrl.isNotEmpty
-            ? CachedNetworkImageProvider(photoUrl)
-            : null,
-        child: photoUrl == null || photoUrl.isEmpty
-            ? Text(
-                name.isNotEmpty ? name[0].toUpperCase() : 'U',
-                style: GoogleFonts.inter(
-                  color: cs.onPrimaryContainer,
-                  fontSize: radius * 0.7,
-                  fontWeight: FontWeight.w700,
-                ),
-              )
-            : null,
-      ),
-    );
-  }
-}
-
-// ────────────────────────────────────────────────────────────────────────────
-// HORIZONTAL FRIEND CHAT CARD (All Mode Deck)
-// ────────────────────────────────────────────────────────────────────────────
-class _FriendDeckCard extends StatelessWidget {
-  const _FriendDeckCard({
-    super.key,
-    required this.user,
-    required this.summary,
-    required this.currentUid,
-    required this.isTyping,
-    required this.isOnline,
-    required this.width,
-    required this.onTap,
-    required this.onAvatarTap,
-    required this.onLongPress,
-  });
-
-  final Map<String, dynamic> user;
-  final _FriendChatSummary summary;
-  final String currentUid;
-  final bool isTyping;
-  final bool isOnline;
-  final double width;
-  final VoidCallback onTap;
-  final VoidCallback onAvatarTap;
-  final VoidCallback onLongPress;
-
-  @override
-  Widget build(BuildContext context) {
-    final cs = Theme.of(context).colorScheme;
-    final displayName = UtopiaApp.sanitizeDisplayName(
-      (user['displayName'] ?? 'Friend').toString(),
-    );
-    final photoUrl = user['photoUrl']?.toString();
-    final branch = (user['branch'] ?? '').toString().trim();
-    final unreadCount = summary.unreadCount;
-    final hasUnread = unreadCount > 0;
-    final hasMessage = summary.lastMessage.isNotEmpty;
-    final sentByMe = summary.lastMessageSenderId.isNotEmpty &&
-        summary.lastMessageSenderId == currentUid;
-    final timeLabel = _formatChatTime(summary.lastMessageTimeMillis);
-    final roleBadge = RoleBadge.fromUserData(user, size: 13);
-
-    return SizedBox(
-      width: width,
-      child: Material(
-        color: hasUnread ? cs.surfaceContainerHigh : cs.surfaceContainer,
-        borderRadius: BorderRadius.circular(22),
-        clipBehavior: Clip.antiAlias,
-        child: InkWell(
-          onTap: onTap,
-          onLongPress: onLongPress,
-          splashColor: cs.primary.withValues(alpha: 0.06),
-          child: Container(
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(22),
-              border: Border.all(
-                color: hasUnread
-                    ? cs.primary.withValues(alpha: 0.45)
-                    : cs.outlineVariant.withValues(alpha: 0.22),
-                width: hasUnread ? 1.2 : 0.9,
-              ),
-            ),
-            padding: const EdgeInsets.all(14),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                // Top row: Avatar + Name + Unread/Time
-                Row(
-                  children: [
-                    GestureDetector(
-                      onTap: onAvatarTap,
-                      behavior: HitTestBehavior.opaque,
-                      child: _AvatarWithOnlineDot(
-                        displayName: displayName,
-                        photoUrl: photoUrl,
-                        radius: 20,
-                        isOnline: isOnline,
-                        ringColor: hasUnread
-                            ? cs.surfaceContainerHigh
-                            : cs.surfaceContainer,
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Row(
-                            children: [
-                              Flexible(
-                                child: Text(
-                                  displayName,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: GoogleFonts.inter(
-                                    color: cs.onSurface,
-                                    fontSize: 14,
-                                    fontWeight: hasUnread
-                                        ? FontWeight.w700
-                                        : FontWeight.w600,
-                                    letterSpacing: -0.2,
-                                  ),
-                                ),
-                              ),
-                              if (roleBadge is! SizedBox) ...[
-                                const SizedBox(width: 4),
-                                roleBadge,
-                              ],
-                            ],
-                          ),
-                          const SizedBox(height: 1),
-                          Text(
-                            isOnline
-                                ? 'Online now'
-                                : (timeLabel.isNotEmpty
-                                    ? timeLabel
-                                    : (branch.isNotEmpty
-                                        ? branch
-                                        : 'Linked friend')),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: GoogleFonts.inter(
-                              color: isOnline
-                                  ? const Color(0xFF22C55E)
-                                  : cs.onSurfaceVariant,
-                              fontSize: 11,
-                              fontWeight: isOnline
-                                  ? FontWeight.w600
-                                  : FontWeight.w400,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    if (hasUnread) ...[
-                      const SizedBox(width: 6),
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 7,
-                          vertical: 2.5,
-                        ),
-                        decoration: BoxDecoration(
-                          color: cs.primary,
-                          borderRadius: M3Shapes.fullRadius,
-                        ),
-                        child: Text(
-                          unreadCount > 99 ? '99+' : '$unreadCount',
-                          style: GoogleFonts.inter(
-                            color: cs.onPrimary,
-                            fontSize: 10.5,
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ],
-                ),
-                const SizedBox(height: 10),
-
-                // Message preview
-                Expanded(
-                  child: isTyping
-                      ? Text(
-                          'typing...',
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                          style: GoogleFonts.inter(
-                            color: cs.primary,
-                            fontSize: 13,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        )
-                      : Row(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            if (hasMessage && sentByMe) ...[
-                              Padding(
-                                padding: const EdgeInsets.only(top: 2),
-                                child: Icon(
-                                  summary.lastMessageRead
-                                      ? Icons.done_all_rounded
-                                      : Icons.done_rounded,
-                                  size: 14,
-                                  color: summary.lastMessageRead
-                                      ? cs.primary
-                                      : cs.onSurfaceVariant
-                                          .withValues(alpha: 0.65),
-                                ),
-                              ),
-                              const SizedBox(width: 4),
-                            ],
-                            Expanded(
-                              child: Text(
-                                hasMessage
-                                    ? summary.lastMessage
-                                    : 'No messages yet — say hi!',
-                                maxLines: 2,
-                                overflow: TextOverflow.ellipsis,
-                                style: GoogleFonts.inter(
-                                  color: hasUnread
-                                      ? cs.onSurface
-                                      : cs.onSurfaceVariant.withValues(
-                                          alpha: hasMessage ? 0.88 : 0.65,
-                                        ),
-                                  fontSize: 12.5,
-                                  height: 1.35,
-                                  fontWeight: hasUnread
-                                      ? FontWeight.w600
-                                      : FontWeight.w400,
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                ),
-
-                // Bottom action row
-                Row(
-                  children: [
-                    if (branch.isNotEmpty && hasMessage)
-                      Expanded(
-                        child: Text(
-                          branch,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: GoogleFonts.inter(
-                            color: cs.onSurfaceVariant.withValues(alpha: 0.72),
-                            fontSize: 11,
-                          ),
-                        ),
-                      )
-                    else
-                      const Spacer(),
-                    const SizedBox(width: 8),
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 11,
-                        vertical: 5,
-                      ),
-                      decoration: BoxDecoration(
-                        color: hasUnread
-                            ? cs.primary
-                            : cs.primaryContainer,
-                        borderRadius: M3Shapes.fullRadius,
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(
-                            Icons.chat_bubble_outline_rounded,
-                            size: 12.5,
-                            color: hasUnread
-                                ? cs.onPrimary
-                                : cs.onPrimaryContainer,
-                          ),
-                          const SizedBox(width: 5),
-                          Text(
-                            hasUnread ? 'Reply' : 'Chat',
-                            style: GoogleFonts.inter(
-                              color: hasUnread
-                                  ? cs.onPrimary
-                                  : cs.onPrimaryContainer,
-                              fontSize: 11.5,
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _FriendsStarterCard extends StatelessWidget {
-  const _FriendsStarterCard({required this.onExploreTap});
-
-  final VoidCallback onExploreTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final cs = Theme.of(context).colorScheme;
-    return Container(
-      decoration: BoxDecoration(
-        color: cs.surfaceContainer,
-        borderRadius: BorderRadius.circular(22),
-        border: Border.all(
-          color: cs.outlineVariant.withValues(alpha: 0.22),
-          width: 0.9,
-        ),
-      ),
-      padding: const EdgeInsets.all(16),
-      child: Row(
-        children: [
-          Container(
-            width: 44,
-            height: 44,
-            decoration: BoxDecoration(
-              color: cs.primaryContainer,
-              borderRadius: BorderRadius.circular(14),
-            ),
-            child: Icon(
-              Icons.forum_outlined,
-              color: cs.onPrimaryContainer,
-              size: 21,
-            ),
-          ),
-          const SizedBox(width: 14),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  'Your friends appear here',
-                  style: GoogleFonts.inter(
-                    color: cs.onSurface,
-                    fontSize: 14,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-                const SizedBox(height: 2),
-                Text(
-                  'Link up with classmates below to unlock 1-tap chat.',
-                  style: GoogleFonts.inter(
-                    color: cs.onSurfaceVariant,
-                    fontSize: 12,
-                    height: 1.35,
-                  ),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(width: 10),
-          FilledButton.tonal(
-            onPressed: onExploreTap,
-            style: FilledButton.styleFrom(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-              minimumSize: Size.zero,
-              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-              shape: RoundedRectangleBorder(
-                borderRadius: M3Shapes.fullRadius,
-              ),
-            ),
-            child: Text(
-              'Explore',
-              style: GoogleFonts.inter(
-                fontSize: 12,
-                fontWeight: FontWeight.w600,
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-// ────────────────────────────────────────────────────────────────────────────
-// VERTICAL FRIEND CHAT CARD (Friends Mode)
-// ────────────────────────────────────────────────────────────────────────────
-class _FriendVerticalCard extends StatelessWidget {
-  const _FriendVerticalCard({
-    super.key,
-    required this.user,
-    required this.summary,
-    required this.currentUid,
-    required this.isTyping,
-    required this.isOnline,
-    this.selected = false,
-    required this.onTap,
-    required this.onAvatarTap,
-    required this.onLongPress,
-  });
-
-  final Map<String, dynamic> user;
-  final _FriendChatSummary summary;
-  final String currentUid;
-  final bool isTyping;
-  final bool isOnline;
-  final bool selected;
-  final VoidCallback onTap;
-  final VoidCallback onAvatarTap;
-  final VoidCallback onLongPress;
-
-  @override
-  Widget build(BuildContext context) {
-    final cs = Theme.of(context).colorScheme;
-    final displayName = UtopiaApp.sanitizeDisplayName(
-      (user['displayName'] ?? 'Friend').toString(),
-    );
-    final photoUrl = user['photoUrl']?.toString();
-    final branch = (user['branch'] ?? '').toString().trim();
-    final unreadCount = summary.unreadCount;
-    final hasUnread = unreadCount > 0;
-    final hasMessage = summary.lastMessage.isNotEmpty;
-    final sentByMe = summary.lastMessageSenderId.isNotEmpty &&
-        summary.lastMessageSenderId == currentUid;
-    final timeLabel = _formatChatTime(summary.lastMessageTimeMillis);
-    final roleBadge = RoleBadge.fromUserData(user, size: 14);
-
-    final bg = selected
-        ? cs.surfaceContainerHighest
-        : (hasUnread ? cs.surfaceContainerHigh : cs.surfaceContainer);
-
-    return Material(
-      color: bg,
-      borderRadius: BorderRadius.circular(20),
-      clipBehavior: Clip.antiAlias,
-      child: InkWell(
-        onTap: onTap,
-        onLongPress: onLongPress,
-        splashColor: cs.primary.withValues(alpha: 0.06),
-        highlightColor: cs.primary.withValues(alpha: 0.03),
-        child: Container(
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(20),
-            border: Border.all(
-              color: selected || hasUnread
-                  ? cs.primary.withValues(alpha: 0.4)
-                  : cs.outlineVariant.withValues(alpha: 0.2),
-              width: selected || hasUnread ? 1.15 : 0.85,
-            ),
-          ),
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
-          child: Row(
-            children: [
-              GestureDetector(
-                onTap: onAvatarTap,
-                behavior: HitTestBehavior.opaque,
-                child: _AvatarWithOnlineDot(
-                  displayName: displayName,
-                  photoUrl: photoUrl,
-                  radius: 25,
-                  isOnline: isOnline,
-                  ringColor: bg,
-                ),
-              ),
-              const SizedBox(width: 14),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        Expanded(
-                          child: Row(
-                            children: [
-                              Flexible(
-                                child: Text(
-                                  displayName,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: GoogleFonts.inter(
-                                    color: cs.onSurface,
-                                    fontSize: 15,
-                                    fontWeight: hasUnread
-                                        ? FontWeight.w700
-                                        : FontWeight.w600,
-                                    letterSpacing: -0.2,
-                                  ),
-                                ),
-                              ),
-                              if (roleBadge is! SizedBox) ...[
-                                const SizedBox(width: 5),
-                                roleBadge,
-                              ],
-                            ],
-                          ),
-                        ),
-                        if (timeLabel.isNotEmpty) ...[
-                          const SizedBox(width: 8),
-                          Text(
-                            timeLabel,
-                            style: GoogleFonts.inter(
-                              color: hasUnread
-                                  ? cs.primary
-                                  : cs.onSurfaceVariant.withValues(alpha: 0.75),
-                              fontSize: 11.5,
-                              fontWeight: hasUnread
-                                  ? FontWeight.w700
-                                  : FontWeight.w500,
-                            ),
-                          ),
-                        ] else if (isOnline) ...[
-                          const SizedBox(width: 8),
-                          Text(
-                            'Online',
-                            style: GoogleFonts.inter(
-                              color: const Color(0xFF22C55E),
-                              fontSize: 11,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                        ],
-                      ],
-                    ),
-                    const SizedBox(height: 4),
-                    Row(
-                      children: [
-                        if (isTyping)
-                          Expanded(
-                            child: Text(
-                              'typing...',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: GoogleFonts.inter(
-                                color: cs.primary,
-                                fontSize: 13,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                          )
-                        else ...[
-                          if (hasMessage && sentByMe) ...[
-                            Icon(
-                              summary.lastMessageRead
-                                  ? Icons.done_all_rounded
-                                  : Icons.done_rounded,
-                              size: 15,
-                              color: summary.lastMessageRead
-                                  ? cs.primary
-                                  : cs.onSurfaceVariant
-                                      .withValues(alpha: 0.65),
-                            ),
-                            const SizedBox(width: 4),
-                          ],
-                          Expanded(
-                            child: Text(
-                              hasMessage
-                                  ? summary.lastMessage
-                                  : (branch.isNotEmpty
-                                      ? branch
-                                      : 'Tap to start chatting'),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: GoogleFonts.inter(
-                                color: hasUnread
-                                    ? cs.onSurface
-                                    : cs.onSurfaceVariant.withValues(
-                                        alpha: hasMessage ? 0.85 : 0.65,
-                                      ),
-                                fontSize: 13,
-                                fontWeight: hasUnread
-                                    ? FontWeight.w600
-                                    : FontWeight.w400,
-                              ),
-                            ),
-                          ),
-                        ],
-                        if (hasUnread) ...[
-                          const SizedBox(width: 10),
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 7.5,
-                              vertical: 2,
-                            ),
-                            constraints: const BoxConstraints(
-                              minWidth: 22,
-                              minHeight: 22,
-                            ),
-                            decoration: BoxDecoration(
-                              color: cs.primary,
-                              borderRadius: M3Shapes.fullRadius,
-                            ),
-                            child: Center(
-                              child: Text(
-                                unreadCount > 99 ? '99+' : '$unreadCount',
-                                style: GoogleFonts.inter(
-                                  color: cs.onPrimary,
-                                  fontSize: 10.5,
-                                  fontWeight: FontWeight.w700,
-                                ),
-                              ),
-                            ),
-                          ),
-                        ],
-                      ],
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-// ────────────────────────────────────────────────────────────────────────────
-// EXPLORE PERSON CARD (Responsive 2/3/4-column Card Grid)
-// ────────────────────────────────────────────────────────────────────────────
-class _ExplorePersonCard extends StatelessWidget {
-  const _ExplorePersonCard({
+class _ExplorePersonRow extends StatelessWidget {
+  const _ExplorePersonRow({
     super.key,
     required this.user,
     required this.currentUid,
     required this.linkStatus,
     required this.isOnline,
     required this.actionLoading,
+    required this.horizontalPadding,
     required this.onTap,
     required this.onLongPress,
     required this.onPrimaryAction,
@@ -3429,6 +1156,7 @@ class _ExplorePersonCard extends StatelessWidget {
   final LinkStatus linkStatus;
   final bool isOnline;
   final bool actionLoading;
+  final double horizontalPadding;
   final VoidCallback onTap;
   final VoidCallback onLongPress;
   final VoidCallback onPrimaryAction;
@@ -3442,133 +1170,113 @@ class _ExplorePersonCard extends StatelessWidget {
       (user['displayName'] ?? 'Student').toString(),
     );
     final photoUrl = user['photoUrl']?.toString();
+    final branch = (user['branch'] ?? '').toString().trim();
+    final bio = (user['bio'] ?? '').toString().trim();
+    final subtitle = branch.isNotEmpty ? branch : bio;
     final wavesCount = (user['wavesReceivedCount'] as num?)?.toInt() ?? 0;
-    final roleBadge = RoleBadge.fromUserData(user, size: 13.5);
-    final isLinked = linkStatus == LinkStatus.linked;
+    final roleBadge = RoleBadge.fromUserData(user, size: 14);
 
-    return Material(
-      color: cs.surfaceContainer,
-      borderRadius: BorderRadius.circular(24),
-      clipBehavior: Clip.antiAlias,
-      child: InkWell(
-        onTap: onTap,
-        onLongPress: onLongPress,
-        splashColor: cs.primary.withValues(alpha: 0.05),
-        child: Container(
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(24),
-            border: Border.all(
-              color: isLinked
-                  ? cs.primary.withValues(alpha: 0.28)
-                  : cs.outlineVariant.withValues(alpha: 0.22),
-              width: 0.9,
+    return InkWell(
+      onTap: onTap,
+      onLongPress: onLongPress,
+      splashColor: cs.primary.withValues(alpha: 0.05),
+      highlightColor: cs.primary.withValues(alpha: 0.03),
+      child: Padding(
+        padding: EdgeInsets.symmetric(
+          horizontal: horizontalPadding,
+          vertical: 11,
+        ),
+        child: Row(
+          children: [
+            _AvatarWithOnlineDot(
+              displayName: displayName,
+              photoUrl: photoUrl,
+              radius: 25,
+              isOnline: isOnline,
+              ringColor: cs.surfaceContainerLowest,
             ),
-          ),
-          child: Stack(
-            children: [
-              Padding(
-                padding: const EdgeInsets.fromLTRB(12, 18, 12, 14),
-                child: Column(
-                  children: [
-                    // ~80% Image: large centered circular avatar
-                    Expanded(
-                      child: Center(
-                        child: LayoutBuilder(
-                          builder: (context, constraints) {
-                            final diameter =
-                                (math.min(
-                                          constraints.maxWidth,
-                                          constraints.maxHeight,
-                                        ) *
-                                        0.88)
-                                    .clamp(64.0, 184.0);
-                            return _AvatarWithOnlineDot(
-                              displayName: displayName,
-                              photoUrl: photoUrl,
-                              radius: diameter / 2,
-                              isOnline: isOnline,
-                              ringColor: cs.surfaceContainer,
-                            );
-                          },
+            const SizedBox(width: 14),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Row(
+                    children: [
+                      Flexible(
+                        child: Text(
+                          displayName,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: GoogleFonts.inter(
+                            color: cs.onSurface,
+                            fontSize: 14.5,
+                            fontWeight: FontWeight.w600,
+                            letterSpacing: -0.2,
+                          ),
                         ),
                       ),
-                    ),
-                    const SizedBox(height: 10),
-
-                    // ~20% Name: full name wrapped cleanly without truncation
-                    Text.rich(
-                      TextSpan(
-                        text: displayName,
-                        children: [
-                          if (roleBadge is! SizedBox)
-                            WidgetSpan(
-                              alignment: PlaceholderAlignment.middle,
-                              child: Padding(
-                                padding: const EdgeInsets.only(left: 4),
-                                child: roleBadge,
-                              ),
-                            ),
-                        ],
-                      ),
-                      textAlign: TextAlign.center,
-                      softWrap: true,
+                      if (roleBadge is! SizedBox) ...[
+                        const SizedBox(width: 4),
+                        roleBadge,
+                      ],
+                      if (wavesCount > 0) ...[
+                        const SizedBox(width: 6),
+                        WaveCountBadge(count: wavesCount, compact: true),
+                      ],
+                    ],
+                  ),
+                  if (subtitle.isNotEmpty) ...[
+                    const SizedBox(height: 2),
+                    Text(
+                      subtitle,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                       style: GoogleFonts.inter(
-                        color: cs.onSurface,
-                        fontSize: 13.5,
-                        fontWeight: FontWeight.w600,
-                        letterSpacing: -0.2,
-                        height: 1.22,
+                        color: cs.onSurfaceVariant,
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w400,
                       ),
                     ),
                   ],
-                ),
+                ],
               ),
-
-              if (wavesCount > 0)
-                Positioned(
-                  top: 10,
-                  left: 10,
-                  child: WaveCountBadge(count: wavesCount, compact: true),
+            ),
+            const SizedBox(width: 12),
+            if (isMe)
+              Container(
+                height: 32,
+                padding: const EdgeInsets.symmetric(horizontal: 14),
+                decoration: BoxDecoration(
+                  color: cs.surfaceContainerHigh,
+                  borderRadius: M3Shapes.fullRadius,
                 ),
-
-              Positioned(
-                top: 10,
-                right: 10,
-                child: isMe
-                    ? Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 8,
-                          vertical: 4,
-                        ),
-                        decoration: BoxDecoration(
-                          color: cs.surfaceContainerHigh,
-                          borderRadius: M3Shapes.fullRadius,
-                        ),
-                        child: Text(
-                          'You',
-                          style: GoogleFonts.inter(
-                            color: cs.onSurfaceVariant,
-                            fontSize: 10.5,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      )
-                    : _ExploreCardActionButton(
-                        status: linkStatus,
-                        loading: actionLoading,
-                        onTap: onPrimaryAction,
-                      ),
+                child: Center(
+                  child: Text(
+                    'You',
+                    style: GoogleFonts.inter(
+                      color: cs.onSurfaceVariant,
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              )
+            else
+              _ExploreRowActionButton(
+                status: linkStatus,
+                loading: actionLoading,
+                onTap: onPrimaryAction,
               ),
-            ],
-          ),
+          ],
         ),
       ),
     );
   }
 }
 
-class _ExploreCardActionButton extends StatelessWidget {
-  const _ExploreCardActionButton({
+class _ExploreRowActionButton extends StatelessWidget {
+  const _ExploreRowActionButton({
     required this.status,
     required this.loading,
     required this.onTap,
@@ -3588,7 +1296,7 @@ class _ExploreCardActionButton extends StatelessWidget {
 
     switch (status) {
       case LinkStatus.notLinked:
-        label = 'Link';
+        label = 'Friend';
         icon = Icons.person_add_alt_1_rounded;
         bg = cs.primary;
         fg = cs.onPrimary;
@@ -3613,30 +1321,43 @@ class _ExploreCardActionButton extends StatelessWidget {
         break;
     }
 
-    return Tooltip(
-      message: label,
-      child: M3Pressable(
-        onTap: onTap,
-        scaleFactor: 0.94,
-        borderRadius: M3Shapes.fullRadius,
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 180),
-          curve: Curves.easeOutCubic,
-          width: 32,
-          height: 32,
-          decoration: BoxDecoration(
-            color: bg,
-            shape: BoxShape.circle,
-          ),
-          child: Center(
-            child: loading
-                ? M3ExpressiveShapeLoader(
-                    size: 14,
-                    showContainer: false,
-                    color: fg,
-                  )
-                : Icon(icon, size: 15.5, color: fg),
-          ),
+    return M3Pressable(
+      onTap: onTap,
+      scaleFactor: 0.96,
+      borderRadius: M3Shapes.fullRadius,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 180),
+        curve: Curves.easeOutCubic,
+        height: 32,
+        padding: const EdgeInsets.symmetric(horizontal: 14),
+        decoration: BoxDecoration(
+          color: bg,
+          borderRadius: M3Shapes.fullRadius,
+        ),
+        child: Center(
+          child: loading
+              ? M3ExpressiveShapeLoader(
+                  size: 14,
+                  showContainer: false,
+                  color: fg,
+                )
+              : Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(icon, size: 13.5, color: fg),
+                    const SizedBox(width: 5),
+                    Text(
+                      label,
+                      maxLines: 1,
+                      style: GoogleFonts.inter(
+                        color: fg,
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: -0.1,
+                      ),
+                    ),
+                  ],
+                ),
         ),
       ),
     );
@@ -3664,10 +1385,7 @@ class _AvatarWithOnlineDot extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
-    final dotSize = radius >= 44 ? 16.0 : (radius >= 24 ? 13.0 : 11.0);
-    final dotOffset =
-        radius >= 36 ? (radius * 0.2929 - dotSize / 2) : -1.0;
-    final borderWidth = radius >= 44 ? 2.6 : 2.2;
+    final dotSize = radius >= 24 ? 13.0 : 11.0;
     final url = photoUrl;
 
     return Stack(
@@ -3684,7 +1402,7 @@ class _AvatarWithOnlineDot extends StatelessWidget {
                   displayName.isNotEmpty ? displayName[0].toUpperCase() : 'U',
                   style: GoogleFonts.inter(
                     color: cs.onPrimaryContainer,
-                    fontSize: radius >= 40 ? radius * 0.56 : radius * 0.74,
+                    fontSize: radius * 0.74,
                     fontWeight: FontWeight.w700,
                   ),
                 )
@@ -3692,8 +1410,8 @@ class _AvatarWithOnlineDot extends StatelessWidget {
         ),
         if (isOnline)
           Positioned(
-            right: dotOffset,
-            bottom: dotOffset,
+            right: -1,
+            bottom: -1,
             child: Container(
               width: dotSize,
               height: dotSize,
@@ -3702,7 +1420,7 @@ class _AvatarWithOnlineDot extends StatelessWidget {
                 shape: BoxShape.circle,
                 border: Border.all(
                   color: ringColor,
-                  width: borderWidth,
+                  width: 2.2,
                 ),
               ),
             ),
@@ -3710,28 +1428,6 @@ class _AvatarWithOnlineDot extends StatelessWidget {
       ],
     );
   }
-}
-
-String _formatChatTime(int? millis) {
-  if (millis == null) return '';
-  final dt = DateTime.fromMillisecondsSinceEpoch(millis);
-  final now = DateTime.now();
-  final today = DateTime(now.year, now.month, now.day);
-  final target = DateTime(dt.year, dt.month, dt.day);
-  final dayDiff = today.difference(target).inDays;
-
-  if (dayDiff == 0) {
-    final hour = dt.hour % 12 == 0 ? 12 : dt.hour % 12;
-    final period = dt.hour >= 12 ? 'PM' : 'AM';
-    final minute = dt.minute.toString().padLeft(2, '0');
-    return '$hour:$minute $period';
-  }
-  if (dayDiff == 1) return 'Yesterday';
-  if (dayDiff > 1 && dayDiff < 7) {
-    const days = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
-    return days[dt.weekday - 1];
-  }
-  return '${dt.day}/${dt.month}';
 }
 
 // ────────────────────────────────────────────────────────────────────────────
@@ -3799,7 +1495,7 @@ class _QuickPeekProfileSheetState extends State<_QuickPeekProfileSheet> {
                 ),
                 const SizedBox(height: 18),
                 Text(
-                  'Unlink with $name?',
+                  'Unfriend $name?',
                   style: GoogleFonts.inter(
                     color: cs.onSurface,
                     fontSize: 18,
@@ -3808,7 +1504,7 @@ class _QuickPeekProfileSheetState extends State<_QuickPeekProfileSheet> {
                 ),
                 const SizedBox(height: 8),
                 Text(
-                  'Both of you will be unlinked and won\'t be able to direct message each other until linked again.',
+                  'You will no longer be friends and won\'t be able to direct message each other until you become friends again.',
                   textAlign: TextAlign.center,
                   style: GoogleFonts.inter(
                     color: cs.onSurfaceVariant,
@@ -3850,7 +1546,7 @@ class _QuickPeekProfileSheetState extends State<_QuickPeekProfileSheet> {
                         ),
                         onPressed: () => Navigator.pop(ctx, true),
                         child: Text(
-                          'Unlink',
+                          'Unfriend',
                           style: GoogleFonts.inter(fontWeight: FontWeight.w700),
                         ),
                       ),
@@ -3876,7 +1572,7 @@ class _QuickPeekProfileSheetState extends State<_QuickPeekProfileSheet> {
         if (mounted) {
           showUtopiaSnackBar(
             context,
-            message: 'Linked up with $name! 🔗',
+            message: 'You and $name are now friends!',
             tone: UtopiaSnackBarTone.success,
           );
         }
@@ -3885,7 +1581,7 @@ class _QuickPeekProfileSheetState extends State<_QuickPeekProfileSheet> {
         if (mounted) {
           showUtopiaSnackBar(
             context,
-            message: 'Link request sent to $name',
+            message: 'Friend request sent to $name',
             tone: UtopiaSnackBarTone.info,
           );
         }
@@ -3908,7 +1604,7 @@ class _QuickPeekProfileSheetState extends State<_QuickPeekProfileSheet> {
     if (!canChat) {
       showUtopiaSnackBar(
         context,
-        message: 'You can message students you are linked with.',
+        message: 'You can message students you are friends with.',
         tone: UtopiaSnackBarTone.info,
       );
       return;
@@ -4197,13 +1893,13 @@ class _QuickPeekProfileSheetState extends State<_QuickPeekProfileSheet> {
 
                         final String label;
                         if (status == LinkStatus.notLinked) {
-                          label = 'Link';
+                          label = 'Friend';
                         } else if (isRequested) {
                           label = 'Requested';
                         } else if (hasIncoming) {
                           label = 'Accept';
                         } else {
-                          label = 'Linked';
+                          label = 'Friends';
                         }
 
                         final isMuted = isLinked || isRequested;
@@ -4717,15 +2413,11 @@ class _EmptyState extends StatelessWidget {
     required this.icon,
     required this.title,
     required this.subtitle,
-    this.actionLabel,
-    this.onAction,
   });
 
   final IconData icon;
   final String title;
   final String subtitle;
-  final String? actionLabel;
-  final VoidCallback? onAction;
 
   @override
   Widget build(BuildContext context) {
@@ -4764,21 +2456,6 @@ class _EmptyState extends StatelessWidget {
               ),
               textAlign: TextAlign.center,
             ),
-            if (actionLabel != null && onAction != null) ...[
-              const SizedBox(height: 16),
-              FilledButton.tonal(
-                onPressed: onAction,
-                style: FilledButton.styleFrom(
-                  shape: RoundedRectangleBorder(
-                    borderRadius: M3Shapes.fullRadius,
-                  ),
-                ),
-                child: Text(
-                  actionLabel!,
-                  style: GoogleFonts.inter(fontWeight: FontWeight.w600),
-                ),
-              ),
-            ],
           ],
         ),
       ),

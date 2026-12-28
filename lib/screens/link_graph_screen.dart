@@ -567,7 +567,7 @@ class _LinkGraphScreenState extends State<LinkGraphScreen>
                       const M3ExpressiveShapeLoader(size: 64),
                       const SizedBox(height: 18),
                       Text(
-                        'Generating campus link graph...',
+                        'Generating campus friend graph...',
                         style: GoogleFonts.outfit(
                           color: theme.sub,
                           fontSize: 14,
@@ -662,7 +662,7 @@ class _LinkGraphScreenState extends State<LinkGraphScreen>
                                     Row(
                                       children: [
                                         Text(
-                                          'Link Graph',
+                                          'Friend Graph',
                                           style: GoogleFonts.outfit(
                                             color: theme.text,
                                             fontSize: 17,
@@ -688,7 +688,7 @@ class _LinkGraphScreenState extends State<LinkGraphScreen>
                                     ),
                                     const SizedBox(height: 2),
                                     Text(
-                                      '${_physicsEngine.nodeCount} students · ${_physicsEngine.edgeCount} mutual links',
+                                      '${_physicsEngine.nodeCount} students · ${_physicsEngine.edgeCount} mutual friends',
                                       style: GoogleFonts.outfit(
                                         color: theme.sub,
                                         fontSize: 12,
@@ -1328,7 +1328,7 @@ class _GraphSearchSheetState extends State<_GraphSearchSheet> {
                           borderRadius: BorderRadius.circular(10),
                         ),
                         child: Text(
-                          '${node.degree} links',
+                          '${node.degree} ${node.degree == 1 ? 'friend' : 'friends'}',
                           style: GoogleFonts.outfit(
                             color: theme.primary,
                             fontSize: 11.5,

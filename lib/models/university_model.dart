@@ -51,8 +51,12 @@ class UniversityModel {
       name.trim().toLowerCase().contains('aditya') ||
       shortName.trim().toLowerCase().contains('aditya') ||
       id.trim().toLowerCase() == 'acet' ||
+      id.trim().toLowerCase() == 'aus' ||
+      id.trim().toLowerCase() == 'aec' ||
       shortName.trim().toLowerCase() == 'acet' ||
-      RegExp(r'\bacet\b').hasMatch(name.trim().toLowerCase());
+      shortName.trim().toLowerCase() == 'aus' ||
+      shortName.trim().toLowerCase() == 'aec' ||
+      RegExp(r'\b(acet|aus|aec)\b').hasMatch(name.trim().toLowerCase());
 
   Map<String, dynamic> toMap() {
     return {

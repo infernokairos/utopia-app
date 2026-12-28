@@ -437,6 +437,21 @@ class UserTimetable {
     return null;
   }
 
+  /// Resolves a user-configured nickname for an attendance subject title, if set.
+  String? nicknameForAttendanceSubject(String portalSubject) {
+    final direct = metaForSubject(portalSubject)?.nickname.trim() ?? '';
+    if (direct.isNotEmpty) return direct;
+
+    for (final entry in subjectMeta.entries) {
+      final nick = entry.value.nickname.trim();
+      if (nick.isEmpty) continue;
+      if (matchesAttendanceSubject(portalSubject, entry.key)) {
+        return nick;
+      }
+    }
+    return null;
+  }
+
   /// Returns all unique non-empty subject names across the week in insertion order.
   List<String> get uniqueSubjects {
     final seen = <String>{};

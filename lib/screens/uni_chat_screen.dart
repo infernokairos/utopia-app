@@ -46,6 +46,70 @@ class _PendingChatAttachment {
   });
 }
 
+class _OptimisticUniMessage {
+  final String id;
+  final Map<String, dynamic> basePayload;
+  final Timestamp sentAt;
+  final String text;
+  final String caption;
+  final _PendingChatAttachment? attachment;
+  final String? mediaType;
+  String? mediaUrl;
+  bool isUploading;
+  double progress = 0.02;
+  String? errorMessage;
+
+  _OptimisticUniMessage({
+    required this.id,
+    required this.basePayload,
+    required this.sentAt,
+    required this.text,
+    this.caption = '',
+    this.attachment,
+    this.mediaType,
+    this.mediaUrl,
+    this.isUploading = false,
+  });
+
+  Map<String, dynamic> toMessageData() {
+    final effectiveType = mediaType ?? attachment?.mediaType;
+    return <String, dynamic>{
+      ...basePayload,
+      'text': text,
+      'timestamp': sentAt,
+      if (caption.isNotEmpty) 'caption': caption,
+      if (mediaUrl != null && mediaUrl!.isNotEmpty) 'mediaUrl': mediaUrl,
+      'mediaType': ?effectiveType,
+      if (attachment != null) ...{
+        'fileName': attachment!.fileName,
+        'fileSizeBytes': attachment!.sizeBytes,
+        'fileSizeLabel': _formatBytes(attachment!.sizeBytes),
+      },
+    };
+  }
+
+  static String _formatBytes(int bytes) {
+    if (bytes <= 0) return '0 B';
+    if (bytes < 1024) return '$bytes B';
+    if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(1)} KB';
+    return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
+  }
+}
+
+class _UniMessageEntry {
+  final String id;
+  final Map<String, dynamic> data;
+  final bool hasPendingWrites;
+  final _OptimisticUniMessage? optimistic;
+
+  const _UniMessageEntry({
+    required this.id,
+    required this.data,
+    required this.hasPendingWrites,
+    this.optimistic,
+  });
+}
+
 class UniChatScreen extends StatefulWidget {
   final String universityId;
   const UniChatScreen({super.key, required this.universityId});
@@ -67,6 +131,8 @@ class _UniChatScreenState extends State<UniChatScreen> {
   String? _editingMessageId;
   Map<String, dynamic>? _replyingToMessage;
   _PendingChatAttachment? _pendingAttachment;
+  final List<_OptimisticUniMessage> _optimisticMessages = [];
+  final Map<String, File> _localMediaFiles = {};
   bool _showScrollDown = false;
   bool _hasNewMessagesWhileScrolled = false;
   String? _lastSeenTopDocId;
@@ -293,7 +359,7 @@ class _UniChatScreenState extends State<UniChatScreen> {
         .doc(uniId)
         .collection('messages')
         .orderBy('timestamp', descending: true)
-        .snapshots();
+        .snapshots(includeMetadataChanges: true);
     UniChatService().markAsSeen(uniId);
   }
 
@@ -473,112 +539,183 @@ class _UniChatScreenState extends State<UniChatScreen> {
       return;
     }
 
-    setState(() => _sending = true);
-    try {
-      final replyPayload = _replyingToMessage != null
-          ? UniChatService.buildReplyPayload(
-              targetMessageId: (_replyingToMessage!['id'] ?? '').toString(),
-              targetData: _replyingToMessage!,
-            )
-          : null;
+    final replyPayload = _replyingToMessage != null
+        ? UniChatService.buildReplyPayload(
+            targetMessageId: (_replyingToMessage!['id'] ?? '').toString(),
+            targetData: _replyingToMessage!,
+          )
+        : null;
 
-      final currentPhotoUrl = FirebaseAuth.instance.currentUser?.photoURL;
-      final basePayload = UniChatService.buildMessageBasePayload(
-        senderId: _currentUid,
-        senderName: _currentName,
-        senderEmail: _currentEmail,
-        senderPhotoUrl: currentPhotoUrl,
-        isAnonymous: _isAnonymous,
-        replyTo: replyPayload,
+    final currentPhotoUrl = FirebaseAuth.instance.currentUser?.photoURL;
+    final sentAt = Timestamp.now();
+    final messageId = FirebaseFirestore.instance
+        .collection('uni_chats')
+        .doc(_effectiveUniversityId)
+        .collection('messages')
+        .doc()
+        .id;
+
+    final basePayload = UniChatService.buildMessageBasePayload(
+      senderId: _currentUid,
+      senderName: _currentName,
+      senderEmail: _currentEmail,
+      senderPhotoUrl: currentPhotoUrl,
+      isAnonymous: _isAnonymous,
+      replyTo: replyPayload,
+      timestamp: sentAt,
+    );
+
+    _lastSent = DateTime.now();
+    _controller.clear();
+
+    if (pendingAttachment != null) {
+      final isImage = pendingAttachment.mediaType == 'image';
+      if (isImage) {
+        _localMediaFiles[messageId] = pendingAttachment.file;
+      }
+      final fallbackLabel =
+          isImage ? '📷 Photo' : '📎 ${pendingAttachment.fileName}';
+      final item = _OptimisticUniMessage(
+        id: messageId,
+        basePayload: basePayload,
+        sentAt: sentAt,
+        text: text.isNotEmpty ? text : fallbackLabel,
+        caption: text,
+        attachment: pendingAttachment,
+        mediaType: pendingAttachment.mediaType,
+        isUploading: true,
       );
 
-      if (pendingAttachment != null) {
-        final uploadedUrl = await FileUploadService().uploadFile(
-          file: pendingAttachment.file,
-          originalFilename: pendingAttachment.fileName,
-          universityId: _effectiveUniversityId,
-        );
-
-        final isImage = pendingAttachment.mediaType == 'image';
-        final fallbackLabel =
-            isImage ? '📷 Photo' : '📎 ${pendingAttachment.fileName}';
-
-        final payload = <String, dynamic>{
-          ...basePayload,
-          'text': text.isNotEmpty ? text : fallbackLabel,
-          if (text.isNotEmpty) 'caption': text,
-          'mediaUrl': uploadedUrl,
-          'mediaType': pendingAttachment.mediaType,
-          'fileName': pendingAttachment.fileName,
-          'fileSizeBytes': pendingAttachment.sizeBytes,
-          'fileSizeLabel': _formatFileSize(pendingAttachment.sizeBytes),
-        };
-
-        await FirebaseFirestore.instance
-            .collection('uni_chats')
-            .doc(_effectiveUniversityId)
-            .collection('messages')
-            .add(payload);
-
-        UniChatService().markAsSeen(_effectiveUniversityId);
-        _controller.clear();
-        _lastSent = DateTime.now();
-        if (mounted) {
-          setState(() {
-            _pendingAttachment = null;
-            _replyingToMessage = null;
-          });
-        }
-      } else {
-        final payload = <String, dynamic>{
-          ...basePayload,
-          'text': text,
-        };
-
-        await FirebaseFirestore.instance
-            .collection('uni_chats')
-            .doc(_effectiveUniversityId)
-            .collection('messages')
-            .add(payload);
-
-        UniChatService().markAsSeen(_effectiveUniversityId);
-
-        _controller.clear();
-        _lastSent = DateTime.now();
-        if (mounted) {
-          setState(() {
-            _replyingToMessage = null;
-          });
-        }
-      }
+      setState(() {
+        _pendingAttachment = null;
+        _replyingToMessage = null;
+        _optimisticMessages.insert(0, item);
+      });
 
       if (_scrollController.hasClients) {
         _scrollController.animateTo(
           0,
-          duration: const Duration(milliseconds: 300),
-          curve: Curves.easeOut,
+          duration: const Duration(milliseconds: 240),
+          curve: Curves.easeOutCubic,
         );
       }
-    } on FileUploadException catch (e) {
+
+      unawaited(_uploadAndCommitUniAttachment(item));
+      return;
+    }
+
+    final item = _OptimisticUniMessage(
+      id: messageId,
+      basePayload: basePayload,
+      sentAt: sentAt,
+      text: text,
+    );
+
+    setState(() {
+      _replyingToMessage = null;
+      _optimisticMessages.insert(0, item);
+    });
+
+    if (_scrollController.hasClients) {
+      _scrollController.animateTo(
+        0,
+        duration: const Duration(milliseconds: 240),
+        curve: Curves.easeOutCubic,
+      );
+    }
+
+    unawaited(_commitUniMessage(item));
+  }
+
+  Future<void> _commitUniMessage(_OptimisticUniMessage item) async {
+    if (mounted && item.errorMessage != null) {
+      setState(() => item.errorMessage = null);
+    }
+    try {
+      await FirebaseFirestore.instance
+          .collection('uni_chats')
+          .doc(_effectiveUniversityId)
+          .collection('messages')
+          .doc(item.id)
+          .set(item.toMessageData());
+      UniChatService().markAsSeen(_effectiveUniversityId);
       if (mounted) {
-        showUtopiaSnackBar(
-          context,
-          message: e.message,
-          tone: UtopiaSnackBarTone.error,
-        );
+        setState(() {
+          _optimisticMessages.removeWhere((m) => m.id == item.id);
+        });
       }
     } catch (e) {
       if (mounted) {
-        showUtopiaSnackBar(
-          context,
-          message: pendingAttachment != null
-              ? 'Failed to upload attachment'
-              : 'Failed to send message',
-          tone: UtopiaSnackBarTone.error,
-        );
+        setState(() {
+          item.errorMessage =
+              e is FirebaseException ? (e.message ?? e.code) : 'Failed to send';
+        });
       }
-    } finally {
-      if (mounted) setState(() => _sending = false);
+    }
+  }
+
+  Future<void> _uploadAndCommitUniAttachment(
+    _OptimisticUniMessage item,
+  ) async {
+    final attachment = item.attachment;
+    if (attachment == null) return;
+
+    if (mounted) {
+      setState(() {
+        item.errorMessage = null;
+        item.isUploading = item.mediaUrl == null;
+        if (item.isUploading) item.progress = 0.02;
+      });
+    }
+
+    try {
+      var uploadedUrl = item.mediaUrl;
+      if (uploadedUrl == null || uploadedUrl.isEmpty) {
+        uploadedUrl = await FileUploadService().uploadFile(
+          file: attachment.file,
+          originalFilename: attachment.fileName,
+          universityId: _effectiveUniversityId,
+          onProgress: (p) {
+            if (!mounted) return;
+            if ((p - item.progress).abs() >= 0.03 || p >= 0.99) {
+              setState(() => item.progress = p);
+            }
+          },
+        );
+        item.mediaUrl = uploadedUrl;
+        if (mounted) {
+          setState(() => item.isUploading = false);
+        }
+      }
+
+      await FirebaseFirestore.instance
+          .collection('uni_chats')
+          .doc(_effectiveUniversityId)
+          .collection('messages')
+          .doc(item.id)
+          .set(item.toMessageData());
+
+      UniChatService().markAsSeen(_effectiveUniversityId);
+      if (mounted) {
+        setState(() {
+          _optimisticMessages.removeWhere((m) => m.id == item.id);
+        });
+      }
+    } on FileUploadException catch (e) {
+      if (mounted) {
+        setState(() {
+          item.isUploading = false;
+          item.errorMessage = e.message;
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          item.isUploading = false;
+          item.errorMessage =
+              e is FirebaseException ? (e.message ?? e.code) : 'Upload failed';
+        });
+      }
     }
   }
 
@@ -597,59 +734,67 @@ class _UniChatScreenState extends State<UniChatScreen> {
     }
     if (_sending) return;
 
-    setState(() => _sending = true);
-    try {
-      final replyPayload = _replyingToMessage != null
-          ? UniChatService.buildReplyPayload(
-              targetMessageId: (_replyingToMessage!['id'] ?? '').toString(),
-              targetData: _replyingToMessage!,
-            )
-          : null;
-      final currentPhotoUrl = FirebaseAuth.instance.currentUser?.photoURL;
-      final basePayload = UniChatService.buildMessageBasePayload(
-        senderId: _currentUid,
-        senderName: _currentName,
-        senderEmail: _currentEmail,
-        senderPhotoUrl: currentPhotoUrl,
-        isAnonymous: _isAnonymous,
-        replyTo: replyPayload,
+    final replyPayload = _replyingToMessage != null
+        ? UniChatService.buildReplyPayload(
+            targetMessageId: (_replyingToMessage!['id'] ?? '').toString(),
+            targetData: _replyingToMessage!,
+          )
+        : null;
+    final currentPhotoUrl = FirebaseAuth.instance.currentUser?.photoURL;
+    final sentAt = Timestamp.now();
+    final messageId = FirebaseFirestore.instance
+        .collection('uni_chats')
+        .doc(_effectiveUniversityId)
+        .collection('messages')
+        .doc()
+        .id;
+    final basePayload = UniChatService.buildMessageBasePayload(
+      senderId: _currentUid,
+      senderName: _currentName,
+      senderEmail: _currentEmail,
+      senderPhotoUrl: currentPhotoUrl,
+      isAnonymous: _isAnonymous,
+      replyTo: replyPayload,
+      timestamp: sentAt,
+    );
+
+    final item = _OptimisticUniMessage(
+      id: messageId,
+      basePayload: basePayload,
+      sentAt: sentAt,
+      text: mediaType == 'gif' ? '👾 GIF' : '🎨 Sticker',
+      mediaUrl: mediaUrl,
+      mediaType: mediaType,
+    );
+
+    setState(() {
+      _replyingToMessage = null;
+      _optimisticMessages.insert(0, item);
+    });
+    if (_scrollController.hasClients) {
+      _scrollController.animateTo(
+        0,
+        duration: const Duration(milliseconds: 240),
+        curve: Curves.easeOutCubic,
       );
-      final payload = <String, dynamic>{
-        ...basePayload,
-        'text': mediaType == 'gif' ? '👾 GIF' : '🎨 Sticker',
-        'mediaUrl': mediaUrl,
-        'mediaType': mediaType,
-      };
-
-      await FirebaseFirestore.instance
-          .collection('uni_chats')
-          .doc(_effectiveUniversityId)
-          .collection('messages')
-          .add(payload);
-
-      UniChatService().markAsSeen(_effectiveUniversityId);
-
-      setState(() {
-        _replyingToMessage = null;
-      });
-      if (_scrollController.hasClients) {
-        _scrollController.animateTo(
-          0,
-          duration: const Duration(milliseconds: 300),
-          curve: Curves.easeOut,
-        );
-      }
-    } catch (e) {
-      if (mounted) {
-        showUtopiaSnackBar(
-          context,
-          message: 'Failed to send $mediaType',
-          tone: UtopiaSnackBarTone.error,
-        );
-      }
-    } finally {
-      if (mounted) setState(() => _sending = false);
     }
+
+    unawaited(_commitUniMessage(item));
+  }
+
+  void _retryOptimistic(_OptimisticUniMessage item) {
+    if (item.attachment != null) {
+      unawaited(_uploadAndCommitUniAttachment(item));
+    } else {
+      unawaited(_commitUniMessage(item));
+    }
+  }
+
+  void _removeOptimistic(String id) {
+    setState(() {
+      _optimisticMessages.removeWhere((m) => m.id == id);
+      _localMediaFiles.remove(id);
+    });
   }
 
   void _openMediaPicker() {
@@ -1016,6 +1161,7 @@ class _UniChatScreenState extends State<UniChatScreen> {
         ChatMediaItem(
           id: doc.id,
           url: url,
+          localFilePath: _localMediaFiles[doc.id]?.path,
           heroTag: 'uni_media_${doc.id}',
           fileName: data['fileName'] as String?,
           caption: (data['caption'] ?? '').toString().trim(),
@@ -1029,6 +1175,7 @@ class _UniChatScreenState extends State<UniChatScreen> {
 
   void _openMediaPreview(
     String url, {
+    String? localFilePath,
     String? fileName,
     String? messageId,
     String? caption,
@@ -1056,6 +1203,7 @@ class _UniChatScreenState extends State<UniChatScreen> {
         ChatMediaItem(
           id: messageId ?? url,
           url: url,
+          localFilePath: localFilePath,
           heroTag: messageId != null ? 'uni_media_$messageId' : 'uni_media_$url',
           fileName: fileName,
           caption: caption,
@@ -1899,14 +2047,14 @@ class _UniChatScreenState extends State<UniChatScreen> {
     return '${months[date.month - 1]} ${date.day}, ${date.year}';
   }
 
-  bool _shouldShowDateSeparator(List<QueryDocumentSnapshot> docs, int index) {
-    final currentData = docs[index].data() as Map<String, dynamic>;
+  bool _shouldShowDateSeparator(List<_UniMessageEntry> entries, int index) {
+    final currentData = entries[index].data;
     final currentTs = currentData['timestamp'] as Timestamp?;
     if (currentTs == null) return false;
 
-    if (index == docs.length - 1) return true;
+    if (index == entries.length - 1) return true;
 
-    final nextData = docs[index + 1].data() as Map<String, dynamic>;
+    final nextData = entries[index + 1].data;
     final nextTs = nextData['timestamp'] as Timestamp?;
     if (nextTs == null) return false;
 
@@ -1918,18 +2066,18 @@ class _UniChatScreenState extends State<UniChatScreen> {
   }
 
   bool _isSameGroup(
-    List<QueryDocumentSnapshot> docs,
+    List<_UniMessageEntry> entries,
     int aIndex,
     int bIndex,
   ) {
     if (aIndex < 0 ||
         bIndex < 0 ||
-        aIndex >= docs.length ||
-        bIndex >= docs.length) {
+        aIndex >= entries.length ||
+        bIndex >= entries.length) {
       return false;
     }
-    final a = docs[aIndex].data() as Map<String, dynamic>? ?? const {};
-    final b = docs[bIndex].data() as Map<String, dynamic>? ?? const {};
+    final a = entries[aIndex].data;
+    final b = entries[bIndex].data;
     if (_isAiMessage(a) != _isAiMessage(b)) return false;
 
     final anonA = UniChatService.isAnonymousMessage(a);
@@ -2195,7 +2343,14 @@ class _UniChatScreenState extends State<UniChatScreen> {
                         }).toList();
                         _latestVisibleDocs = visibleDocs;
 
-                        if (visibleDocs.isEmpty) {
+                        final streamDocIds = allDocs.map((d) => d.id).toSet();
+                        final visibleOptimistic = _searchQuery.isEmpty
+                            ? _optimisticMessages
+                                .where((m) => !streamDocIds.contains(m.id))
+                                .toList()
+                            : const <_OptimisticUniMessage>[];
+
+                        if (visibleDocs.isEmpty && visibleOptimistic.isEmpty) {
                           return Center(
                             child: Padding(
                               padding: const EdgeInsets.symmetric(horizontal: 24),
@@ -2243,30 +2398,32 @@ class _UniChatScreenState extends State<UniChatScreen> {
                         }
 
                         // Real-time unread synchronization, profile hydration & scroll badge trigger
-                        _trackVisibleViews(visibleDocs);
-                        WidgetsBinding.instance.addPostFrameCallback((_) {
-                          if (mounted) {
-                            _ensureSenderProfilesLoaded(visibleDocs);
-                          }
-                        });
-                        final topDoc = visibleDocs.first.data() as Map<String, dynamic>;
-                        final topSenderId = topDoc['senderId'] as String?;
-                        final topTs = topDoc['timestamp'] as Timestamp?;
-
-                        if (_lastSeenTopDocId != visibleDocs.first.id &&
-                            topSenderId != _currentUid &&
-                            topTs != null) {
-                          _lastSeenTopDocId = visibleDocs.first.id;
-                          if (_showScrollDown) {
-                            if (!_hasNewMessagesWhileScrolled) {
-                              WidgetsBinding.instance.addPostFrameCallback((_) {
-                                if (mounted) {
-                                  setState(() => _hasNewMessagesWhileScrolled = true);
-                                }
-                              });
+                        if (visibleDocs.isNotEmpty) {
+                          _trackVisibleViews(visibleDocs);
+                          WidgetsBinding.instance.addPostFrameCallback((_) {
+                            if (mounted) {
+                              _ensureSenderProfilesLoaded(visibleDocs);
                             }
-                          } else {
-                            UniChatService().markAsSeen(_effectiveUniversityId);
+                          });
+                          final topDoc = visibleDocs.first.data() as Map<String, dynamic>;
+                          final topSenderId = topDoc['senderId'] as String?;
+                          final topTs = topDoc['timestamp'] as Timestamp?;
+
+                          if (_lastSeenTopDocId != visibleDocs.first.id &&
+                              topSenderId != _currentUid &&
+                              topTs != null) {
+                            _lastSeenTopDocId = visibleDocs.first.id;
+                            if (_showScrollDown) {
+                              if (!_hasNewMessagesWhileScrolled) {
+                                WidgetsBinding.instance.addPostFrameCallback((_) {
+                                  if (mounted) {
+                                    setState(() => _hasNewMessagesWhileScrolled = true);
+                                  }
+                                });
+                              }
+                            } else {
+                              UniChatService().markAsSeen(_effectiveUniversityId);
+                            }
                           }
                         }
 
@@ -2310,6 +2467,22 @@ class _UniChatScreenState extends State<UniChatScreen> {
                           );
                         }
 
+                        final entries = <_UniMessageEntry>[
+                          for (final opt in visibleOptimistic)
+                            _UniMessageEntry(
+                              id: opt.id,
+                              data: opt.toMessageData(),
+                              hasPendingWrites: true,
+                              optimistic: opt,
+                            ),
+                          for (final doc in docs)
+                            _UniMessageEntry(
+                              id: doc.id,
+                              data: doc.data() as Map<String, dynamic>,
+                              hasPendingWrites: doc.metadata.hasPendingWrites,
+                            ),
+                        ];
+
                         return ListView.builder(
                           reverse: true,
                           controller: _scrollController,
@@ -2317,18 +2490,32 @@ class _UniChatScreenState extends State<UniChatScreen> {
                             horizontal: metrics.horizontalPadding,
                             vertical: 12,
                           ),
-                          itemCount: docs.length,
+                          itemCount: entries.length,
                           itemBuilder: (context, index) {
-                            final data = docs[index].data() as Map<String, dynamic>;
-                            final messageId = docs[index].id;
+                            final entry = entries[index];
+                            final data = entry.data;
+                            final messageId = entry.id;
                             final isMe = UniChatService.isOwnMessage(data, _currentUid);
                             final ts = data['timestamp'] as Timestamp?;
-                            final showDateSep = _shouldShowDateSeparator(docs, index);
+                            final showDateSep = _shouldShowDateSeparator(entries, index);
                             // List is reversed: index+1 is older (above), index-1 is newer (below).
-                            final isGroupedAbove = _isSameGroup(docs, index, index + 1);
-                            final isGroupedBelow = _isSameGroup(docs, index, index - 1);
+                            final isGroupedAbove = _isSameGroup(entries, index, index + 1);
+                            final isGroupedBelow = _isSameGroup(entries, index, index - 1);
+                            final bubble = _buildMessageBubble(
+                              data,
+                              messageId,
+                              isMe,
+                              ts,
+                              isDarkTheme,
+                              metrics: metrics,
+                              isGroupedAbove: isGroupedAbove,
+                              isGroupedBelow: isGroupedBelow,
+                              hasPendingWrites: entry.hasPendingWrites,
+                              optimistic: entry.optimistic,
+                            );
 
                             final msgColumn = Column(
+                              key: ValueKey(messageId),
                               children: [
                                 // Date separator (minimal tonal pill)
                                 if (showDateSep && ts != null)
@@ -2360,34 +2547,27 @@ class _UniChatScreenState extends State<UniChatScreen> {
                                   alignment: isMe
                                       ? Alignment.centerRight
                                       : Alignment.centerLeft,
-                                  child: _SwipeToReplyBubble(
-                                    onReply: () => _startReply(data, messageId),
-                                    child: GestureDetector(
-                                      behavior: HitTestBehavior.opaque,
-                                      onTap: () {
-                                        HapticFeedback.selectionClick();
-                                        setState(() {
-                                          if (_touchedMessageIds.contains(messageId)) {
-                                            _touchedMessageIds.remove(messageId);
-                                          } else {
-                                            _touchedMessageIds.add(messageId);
-                                          }
-                                        });
-                                      },
-                                      onLongPress: () =>
-                                          _showMessageOptions(messageId, data, isMe),
-                                      child: _buildMessageBubble(
-                                        data,
-                                        messageId,
-                                        isMe,
-                                        ts,
-                                        isDarkTheme,
-                                        metrics: metrics,
-                                        isGroupedAbove: isGroupedAbove,
-                                        isGroupedBelow: isGroupedBelow,
-                                      ),
-                                    ),
-                                  ),
+                                  child: entry.optimistic != null
+                                      ? bubble
+                                      : _SwipeToReplyBubble(
+                                          onReply: () => _startReply(data, messageId),
+                                          child: GestureDetector(
+                                            behavior: HitTestBehavior.opaque,
+                                            onTap: () {
+                                              HapticFeedback.selectionClick();
+                                              setState(() {
+                                                if (_touchedMessageIds.contains(messageId)) {
+                                                  _touchedMessageIds.remove(messageId);
+                                                } else {
+                                                  _touchedMessageIds.add(messageId);
+                                                }
+                                              });
+                                            },
+                                            onLongPress: () =>
+                                                _showMessageOptions(messageId, data, isMe),
+                                            child: bubble,
+                                          ),
+                                        ),
                                 ),
                               ],
                             );
@@ -3092,6 +3272,48 @@ class _UniChatScreenState extends State<UniChatScreen> {
     return (replyData['text'] ?? '').toString();
   }
 
+  Widget _buildFailedSendBar(_OptimisticUniMessage optimistic) {
+    final cs = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.only(top: 4, right: 4),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          GestureDetector(
+            onTap: () => _retryOptimistic(optimistic),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(Icons.refresh_rounded, size: 13, color: cs.error),
+                const SizedBox(width: 3),
+                Text(
+                  'Failed • Retry',
+                  style: GoogleFonts.inter(
+                    color: cs.error,
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 10),
+          GestureDetector(
+            onTap: () => _removeOptimistic(optimistic.id),
+            child: Text(
+              'Remove',
+              style: GoogleFonts.inter(
+                color: cs.onSurfaceVariant,
+                fontSize: 11,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   /// Builds the message bubble:
   /// - Frameless jumbo emoji if message is only emojis
   /// - Frameless sticker if mediaType == 'sticker'
@@ -3108,6 +3330,8 @@ class _UniChatScreenState extends State<UniChatScreen> {
     required ChatAdaptiveMetrics metrics,
     bool isGroupedAbove = false,
     bool isGroupedBelow = false,
+    bool hasPendingWrites = false,
+    _OptimisticUniMessage? optimistic,
   }) {
     final rawText = (data['text'] ?? '').toString();
     final caption = (data['caption'] ?? '').toString().trim();
@@ -3173,15 +3397,40 @@ class _UniChatScreenState extends State<UniChatScreen> {
       );
     }
 
+    Widget buildPendingStatusIcon({required Color color, double size = 12.5}) {
+      if (!isMe) return const SizedBox.shrink();
+      if (optimistic?.errorMessage != null) {
+        return Padding(
+          padding: const EdgeInsets.only(left: 4),
+          child: Icon(
+            Icons.error_outline_rounded,
+            size: size,
+            color: color == Colors.white ? const Color(0xFFFCA5A5) : cs.error,
+          ),
+        );
+      }
+      if (hasPendingWrites || optimistic != null) {
+        return Padding(
+          padding: const EdgeInsets.only(left: 4),
+          child: Icon(
+            Icons.schedule_rounded,
+            size: size,
+            color: color,
+          ),
+        );
+      }
+      return const SizedBox.shrink();
+    }
+
     Widget buildTimestampText({bool insideSentBubble = false, bool isEdited = false}) {
       final tsColor = insideSentBubble
           ? sentSubColor
           : cs.onSurfaceVariant.withValues(alpha: 0.72);
       final tsText = '${_formatTime(ts)}${isEdited ? ' • edited' : ''}';
-      if (isMe && isAnonymousMsg) {
-        return Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
+      return Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (isMe && isAnonymousMsg) ...[
             Icon(
               Icons.visibility_off_rounded,
               size: 11,
@@ -3196,16 +3445,17 @@ class _UniChatScreenState extends State<UniChatScreen> {
                 fontWeight: FontWeight.w500,
               ),
             ),
-          ],
-        );
-      }
-      return Text(
-        tsText,
-        style: GoogleFonts.inter(
-          color: tsColor,
-          fontSize: 10.5,
-          fontWeight: FontWeight.w500,
-        ),
+          ] else
+            Text(
+              tsText,
+              style: GoogleFonts.inter(
+                color: tsColor,
+                fontSize: 10.5,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+          buildPendingStatusIcon(color: tsColor, size: 12.5),
+        ],
       );
     }
 
@@ -3228,6 +3478,10 @@ class _UniChatScreenState extends State<UniChatScreen> {
               fontSize: 10.5,
               fontWeight: FontWeight.w600,
             ),
+          ),
+          buildPendingStatusIcon(
+            color: Colors.white.withValues(alpha: 0.9),
+            size: 12,
           ),
         ],
       );
@@ -3403,6 +3657,8 @@ class _UniChatScreenState extends State<UniChatScreen> {
               padding: const EdgeInsets.only(left: 4, right: 4, top: 1),
               child: buildTimestampText(isEdited: data['isEdited'] == true),
             ),
+            if (optimistic?.errorMessage != null)
+              _buildFailedSendBar(optimistic!),
           ],
         ),
       );
@@ -3456,6 +3712,8 @@ class _UniChatScreenState extends State<UniChatScreen> {
               padding: const EdgeInsets.only(left: 4, right: 4, top: 2),
               child: buildTimestampText(),
             ),
+            if (optimistic?.errorMessage != null)
+              _buildFailedSendBar(optimistic!),
           ],
         ),
       );
@@ -3541,13 +3799,19 @@ class _UniChatScreenState extends State<UniChatScreen> {
               ),
             ),
             buildViewCountWidget(compact: true),
+            if (optimistic?.errorMessage != null)
+              _buildFailedSendBar(optimistic!),
           ],
         ),
       );
     }
 
     // ── 4. Borderless Shared Image Attachment ──
-    if (isImage && mediaUrl != null) {
+    final localImageFile =
+        optimistic?.attachment?.mediaType == 'image'
+            ? optimistic?.attachment?.file
+            : _localMediaFiles[messageId];
+    if (isImage && (mediaUrl != null || localImageFile != null)) {
       final fileName = data['fileName'] as String?;
       return _wrapWithIncomingAvatar(
         data: data,
@@ -3565,7 +3829,8 @@ class _UniChatScreenState extends State<UniChatScreen> {
                 child: _buildSenderNameRow(data, isDarkTheme),
               ),
             ChatBorderlessImageBubble(
-              imageUrl: mediaUrl,
+              imageUrl: mediaUrl ?? '',
+              localFile: localImageFile,
               heroTag: 'uni_media_$messageId',
               isMe: isMe,
               bubbleRadius: groupedRadius,
@@ -3573,19 +3838,33 @@ class _UniChatScreenState extends State<UniChatScreen> {
               maxHeight: metrics.maxMediaHeight,
               caption: caption,
               isDarkTheme: isDarkTheme,
+              isUploading: optimistic?.isUploading == true,
+              uploadProgress: optimistic?.progress,
+              uploadError: optimistic?.errorMessage,
+              onRetryUpload:
+                  optimistic != null ? () => _retryOptimistic(optimistic) : null,
+              onRemoveUpload:
+                  optimistic != null ? () => _removeOptimistic(optimistic.id) : null,
               replySnippet: data['replyTo'] != null
                   ? _buildReplyPreviewSnippet(data['replyTo'], isMe, isDarkTheme)
                   : null,
               overlayBadge: buildMediaOverlayBadge(),
               inlineFooter: buildTimestampText(insideSentBubble: isMe),
-              onTap: () => _openMediaPreview(
-                mediaUrl,
-                fileName: fileName,
-                messageId: messageId,
-                caption: caption,
-                senderName: senderLabel,
-                timestampLabel: timeLabel,
-              ),
+              onTap: () {
+                if (optimistic?.errorMessage != null) {
+                  _retryOptimistic(optimistic!);
+                  return;
+                }
+                _openMediaPreview(
+                  mediaUrl ?? '',
+                  localFilePath: localImageFile?.path,
+                  fileName: fileName,
+                  messageId: messageId,
+                  caption: caption,
+                  senderName: senderLabel,
+                  timestampLabel: timeLabel,
+                );
+              },
             ),
             buildViewCountWidget(compact: true),
           ],
@@ -3594,10 +3873,12 @@ class _UniChatScreenState extends State<UniChatScreen> {
     }
 
     // ── 5. Shared File Attachment ──
-    if (isFile && mediaUrl != null) {
+    if (isFile && (mediaUrl != null || optimistic?.attachment != null)) {
       final fileName = (data['fileName'] ?? 'Shared file').toString();
       final sizeLabel = (data['fileSizeLabel'] ?? '').toString();
       final ext = fileName.contains('.') ? fileName.split('.').last.toUpperCase() : 'FILE';
+      final isUploadingFile = optimistic?.isUploading == true;
+      final hasUploadError = optimistic?.errorMessage != null;
       final isDownloading = _downloadingFileIds.contains(messageId);
       final hasLinksInCaption =
           caption.isNotEmpty && LinkMetadataService.extractFirstUrl(caption) != null;
@@ -3609,124 +3890,145 @@ class _UniChatScreenState extends State<UniChatScreen> {
         bottomGap: bottomGap,
         isDarkTheme: isDarkTheme,
         maxWidth: metrics.maxBubbleWidth,
-        child: Container(
-          padding: const EdgeInsets.all(10),
-          decoration: BoxDecoration(
-            color: isMe ? sentBubbleColor : cs.surfaceContainer,
-            borderRadius: groupedRadius,
-          ),
-          child: Column(
-            crossAxisAlignment: isMe ? CrossAxisAlignment.end : CrossAxisAlignment.start,
-            children: [
-              if (showSenderIdentity)
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(4, 0, 4, 6),
-                  child: _buildSenderNameRow(data, isDarkTheme),
-                ),
-              if (data['replyTo'] != null)
-                _buildReplyPreviewSnippet(data['replyTo'], isMe, isDarkTheme),
-              Material(
-                color: isMe
-                    ? (isDarkTheme
-                        ? Colors.black.withValues(alpha: 0.16)
-                        : Colors.white.withValues(alpha: 0.45))
-                    : cs.surfaceContainerHigh,
-                borderRadius: BorderRadius.circular(14),
-                clipBehavior: Clip.antiAlias,
-                child: InkWell(
-                  onTap: () => _openFileAttachment(
-                    messageId: messageId,
-                    url: mediaUrl,
-                    fileName: fileName,
-                  ),
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Container(
-                          width: 40,
-                          height: 40,
-                          decoration: BoxDecoration(
-                            color: (isMe ? sentTextColor : cs.primary).withValues(alpha: 0.14),
-                            borderRadius: BorderRadius.circular(10),
-                          ),
-                          child: Icon(
-                            _fileIconForName(fileName),
-                            color: isMe ? sentTextColor : cs.primary,
-                            size: 22,
-                          ),
-                        ),
-                        const SizedBox(width: 10),
-                        Flexible(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                fileName,
-                                style: GoogleFonts.inter(
-                                  color: isMe ? sentTextColor : cs.onSurface,
-                                  fontSize: 13.5,
-                                  fontWeight: FontWeight.w600,
-                                ),
-                                maxLines: 2,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                              const SizedBox(height: 2),
-                              Text(
-                                sizeLabel.isNotEmpty ? '$ext • $sizeLabel' : ext,
-                                style: GoogleFonts.inter(
-                                  color: isMe ? sentSubColor : cs.onSurfaceVariant,
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.w500,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                        const SizedBox(width: 10),
-                        if (isDownloading)
-                          M3ExpressiveShapeLoader(
-                            size: 18,
-                            showContainer: false,
-                            color: isMe ? sentTextColor : cs.primary,
-                          )
-                        else
-                          Icon(
-                            Icons.download_for_offline_outlined,
-                            color: isMe ? sentSubColor : cs.onSurfaceVariant,
-                            size: 20,
-                          ),
-                      ],
-                    ),
-                  ),
-                ),
+        child: Column(
+          crossAxisAlignment: isMe ? CrossAxisAlignment.end : CrossAxisAlignment.start,
+          children: [
+            Container(
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: isMe ? sentBubbleColor : cs.surfaceContainer,
+                borderRadius: groupedRadius,
               ),
-              if (caption.isNotEmpty) ...[
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(4, 8, 4, 2),
-                  child: ChatLinkedText(
-                    text: caption,
-                    style: GoogleFonts.inter(
-                      color: isMe ? sentTextColor : cs.onSurface,
-                      fontSize: 14.5,
-                      height: 1.4,
+              child: Column(
+                crossAxisAlignment: isMe ? CrossAxisAlignment.end : CrossAxisAlignment.start,
+                children: [
+                  if (showSenderIdentity)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(4, 0, 4, 6),
+                      child: _buildSenderNameRow(data, isDarkTheme),
                     ),
-                    linkColor: isMe ? sentTextColor : cs.primary,
+                  if (data['replyTo'] != null)
+                    _buildReplyPreviewSnippet(data['replyTo'], isMe, isDarkTheme),
+                  Material(
+                    color: isMe
+                        ? (isDarkTheme
+                            ? Colors.black.withValues(alpha: 0.16)
+                            : Colors.white.withValues(alpha: 0.45))
+                        : cs.surfaceContainerHigh,
+                    borderRadius: BorderRadius.circular(14),
+                    clipBehavior: Clip.antiAlias,
+                    child: InkWell(
+                      onTap: () {
+                        if (hasUploadError && optimistic != null) {
+                          _retryOptimistic(optimistic);
+                          return;
+                        }
+                        if (mediaUrl != null && mediaUrl.isNotEmpty) {
+                          _openFileAttachment(
+                            messageId: messageId,
+                            url: mediaUrl,
+                            fileName: fileName,
+                          );
+                        }
+                      },
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Container(
+                              width: 40,
+                              height: 40,
+                              decoration: BoxDecoration(
+                                color: (isMe ? sentTextColor : cs.primary).withValues(alpha: 0.14),
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                              child: Icon(
+                                _fileIconForName(fileName),
+                                color: isMe ? sentTextColor : cs.primary,
+                                size: 22,
+                              ),
+                            ),
+                            const SizedBox(width: 10),
+                            Flexible(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    fileName,
+                                    style: GoogleFonts.inter(
+                                      color: isMe ? sentTextColor : cs.onSurface,
+                                      fontSize: 13.5,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                    maxLines: 2,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    sizeLabel.isNotEmpty ? '$ext • $sizeLabel' : ext,
+                                    style: GoogleFonts.inter(
+                                      color: isMe ? sentSubColor : cs.onSurfaceVariant,
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.w500,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            const SizedBox(width: 10),
+                            if (hasUploadError)
+                              Icon(
+                                Icons.refresh_rounded,
+                                color: cs.error,
+                                size: 20,
+                              )
+                            else if (isUploadingFile || isDownloading)
+                              M3ExpressiveShapeLoader(
+                                size: 18,
+                                showContainer: false,
+                                color: isMe ? sentTextColor : cs.primary,
+                              )
+                            else
+                              Icon(
+                                Icons.download_for_offline_outlined,
+                                color: isMe ? sentSubColor : cs.onSurfaceVariant,
+                                size: 20,
+                              ),
+                          ],
+                        ),
+                      ),
+                    ),
                   ),
-                ),
-                if (hasLinksInCaption)
-                  ChatLinkPreviewCard(
-                    text: caption,
-                    isMe: isMe,
-                    isDarkTheme: isDarkTheme,
-                  ),
-              ],
-              buildViewCountWidget(),
-              const SizedBox(height: 4),
-              buildTimestampText(insideSentBubble: isMe),
-            ],
-          ),
+                  if (caption.isNotEmpty) ...[
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(4, 8, 4, 2),
+                      child: ChatLinkedText(
+                        text: caption,
+                        style: GoogleFonts.inter(
+                          color: isMe ? sentTextColor : cs.onSurface,
+                          fontSize: 14.5,
+                          height: 1.4,
+                        ),
+                        linkColor: isMe ? sentTextColor : cs.primary,
+                      ),
+                    ),
+                    if (hasLinksInCaption)
+                      ChatLinkPreviewCard(
+                        text: caption,
+                        isMe: isMe,
+                        isDarkTheme: isDarkTheme,
+                      ),
+                  ],
+                  buildViewCountWidget(),
+                  const SizedBox(height: 4),
+                  buildTimestampText(insideSentBubble: isMe),
+                ],
+              ),
+            ),
+            if (hasUploadError && optimistic != null)
+              _buildFailedSendBar(optimistic),
+          ],
         ),
       );
     }
@@ -3742,48 +4044,55 @@ class _UniChatScreenState extends State<UniChatScreen> {
       bottomGap: bottomGap,
       isDarkTheme: isDarkTheme,
       maxWidth: metrics.maxBubbleWidth,
-      child: Container(
-        padding: style.padding,
-        decoration: BoxDecoration(
-          color: isMe ? sentBubbleColor : cs.surfaceContainer,
-          borderRadius: style.isStadium && !isGroupedAbove && !isGroupedBelow && !hasLink
-              ? BorderRadius.circular(24)
-              : groupedRadius,
-        ),
-        child: Column(
-          crossAxisAlignment: isMe ? CrossAxisAlignment.end : CrossAxisAlignment.start,
-          children: [
-            if (showSenderIdentity) ...[
-              _buildSenderNameRow(data, isDarkTheme),
-              const SizedBox(height: 3),
-            ],
-            if (data['replyTo'] != null)
-              _buildReplyPreviewSnippet(data['replyTo'], isMe, isDarkTheme),
-            ChatLinkedText(
-              text: rawText,
-              style: GoogleFonts.inter(
-                color: isMe ? sentTextColor : cs.onSurface,
-                fontSize: hasLink ? 14.5 : style.fontSize,
-                fontWeight: hasLink ? FontWeight.w400 : style.fontWeight,
-                letterSpacing: hasLink ? -0.1 : style.letterSpacing,
-                height: hasLink ? 1.45 : style.lineHeight,
-              ),
-              linkColor: isMe ? sentTextColor : cs.primary,
+      child: Column(
+        crossAxisAlignment: isMe ? CrossAxisAlignment.end : CrossAxisAlignment.start,
+        children: [
+          Container(
+            padding: style.padding,
+            decoration: BoxDecoration(
+              color: isMe ? sentBubbleColor : cs.surfaceContainer,
+              borderRadius: style.isStadium && !isGroupedAbove && !isGroupedBelow && !hasLink
+                  ? BorderRadius.circular(24)
+                  : groupedRadius,
             ),
-            if (hasLink)
-              ChatLinkPreviewCard(
-                text: rawText,
-                isMe: isMe,
-                isDarkTheme: isDarkTheme,
-              ),
-            buildViewCountWidget(),
-            const SizedBox(height: 3),
-            buildTimestampText(
-              insideSentBubble: isMe,
-              isEdited: data['isEdited'] == true,
+            child: Column(
+              crossAxisAlignment: isMe ? CrossAxisAlignment.end : CrossAxisAlignment.start,
+              children: [
+                if (showSenderIdentity) ...[
+                  _buildSenderNameRow(data, isDarkTheme),
+                  const SizedBox(height: 3),
+                ],
+                if (data['replyTo'] != null)
+                  _buildReplyPreviewSnippet(data['replyTo'], isMe, isDarkTheme),
+                ChatLinkedText(
+                  text: rawText,
+                  style: GoogleFonts.inter(
+                    color: isMe ? sentTextColor : cs.onSurface,
+                    fontSize: hasLink ? 14.5 : style.fontSize,
+                    fontWeight: hasLink ? FontWeight.w400 : style.fontWeight,
+                    letterSpacing: hasLink ? -0.1 : style.letterSpacing,
+                    height: hasLink ? 1.45 : style.lineHeight,
+                  ),
+                  linkColor: isMe ? sentTextColor : cs.primary,
+                ),
+                if (hasLink)
+                  ChatLinkPreviewCard(
+                    text: rawText,
+                    isMe: isMe,
+                    isDarkTheme: isDarkTheme,
+                  ),
+                buildViewCountWidget(),
+                const SizedBox(height: 3),
+                buildTimestampText(
+                  insideSentBubble: isMe,
+                  isEdited: data['isEdited'] == true,
+                ),
+              ],
             ),
-          ],
-        ),
+          ),
+          if (optimistic?.errorMessage != null)
+            _buildFailedSendBar(optimistic!),
+        ],
       ),
     );
   }

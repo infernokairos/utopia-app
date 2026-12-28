@@ -115,7 +115,7 @@ class _UserProfileScreenState extends State<UserProfileScreen> {
       final success = await _interactionService.sendWave(widget.uid);
       if (mounted && success) {
         setState(() => _hasWavedRecently = true);
-        _showSnack('Waved at ${widget.displayName}');
+        _showSnack('Sent a Howdy to ${widget.displayName}');
       }
     } catch (e) {
       debugPrint('Error waving: $e');
@@ -233,17 +233,17 @@ class _UserProfileScreenState extends State<UserProfileScreen> {
 
     if (status == LinkStatus.linked) {
       final confirm = await _showConfirmSheet(
-        title: 'Unlink with $displayName?',
+        title: 'Unfriend $displayName?',
         message:
-            'Both of you will be unlinked and will not be able to direct message each other until linked again.',
+            'You will no longer be friends and will not be able to direct message each other until you become friends again.',
         cancelLabel: 'Cancel',
-        confirmLabel: 'Unlink',
+        confirmLabel: 'Unfriend',
       );
       if (confirm != true) return;
     } else if (status == LinkStatus.requested) {
       final confirm = await _showConfirmSheet(
-        title: 'Cancel link request?',
-        message: 'Withdraw your link request to $displayName?',
+        title: 'Cancel friend request?',
+        message: 'Withdraw your friend request to $displayName?',
         cancelLabel: 'Keep',
         confirmLabel: 'Cancel request',
       );
@@ -254,16 +254,16 @@ class _UserProfileScreenState extends State<UserProfileScreen> {
     try {
       if (status == LinkStatus.linked) {
         await _followService.unlink(widget.uid);
-        _showSnack('Unlinked from $displayName');
+        _showSnack('Removed $displayName from friends');
       } else if (status == LinkStatus.requested) {
         await _followService.cancelRequest(widget.uid);
-        _showSnack('Link request cancelled');
+        _showSnack('Friend request cancelled');
       } else if (status == LinkStatus.hasIncomingRequest) {
         await _followService.acceptIncomingFrom(widget.uid);
-        _showSnack('Linked up with $displayName');
+        _showSnack('You and $displayName are now friends');
       } else {
         await _followService.sendLinkRequest(widget.uid);
-        _showSnack('Link request sent to $displayName');
+        _showSnack('Friend request sent to $displayName');
       }
     } catch (_) {
       _showSnack('Action failed', isError: true);
@@ -276,7 +276,7 @@ class _UserProfileScreenState extends State<UserProfileScreen> {
     final canChat = await _followService.canChat(_currentUid, widget.uid);
     if (!mounted) return;
     if (!canChat) {
-      _showSnack('You can only message students you are linked with.');
+      _showSnack('You can only message students you are friends with.');
       return;
     }
     Navigator.of(context).push(
@@ -363,6 +363,7 @@ class _UserProfileScreenState extends State<UserProfileScreen> {
     if (instagramClean.isNotEmpty) {
       entries.add(
         _SocialLinkEntry(
+          platform: 'Instagram',
           icon: const RealInstagramIcon(size: 17),
           displayHandle: '@$instagramClean',
           onTap: () => InstagramBadge.launchInstagramProfile(instagramClean),
@@ -376,6 +377,7 @@ class _UserProfileScreenState extends State<UserProfileScreen> {
     if (githubClean.isNotEmpty) {
       entries.add(
         _SocialLinkEntry(
+          platform: 'GitHub',
           icon: const RealGithubIcon(size: 17),
           displayHandle: '@$githubClean',
           onTap: () => GithubBadge.launchGithubProfile(githubClean),
@@ -394,6 +396,7 @@ class _UserProfileScreenState extends State<UserProfileScreen> {
           RegExp(r'^\d{17,20}$').hasMatch(discordClean);
       entries.add(
         _SocialLinkEntry(
+          platform: 'Discord',
           icon: const RealDiscordIcon(size: 17),
           displayHandle:
               discordClean.contains('#') || isUrl ? discordClean : '@$discordClean',
@@ -410,6 +413,7 @@ class _UserProfileScreenState extends State<UserProfileScreen> {
       final isShortUrl = letterboxdClean.toLowerCase().startsWith('boxd.it/');
       entries.add(
         _SocialLinkEntry(
+          platform: 'Letterboxd',
           icon: const RealLetterboxdIcon(size: 17),
           displayHandle: isShortUrl ? letterboxdClean : '@$letterboxdClean',
           onTap: () => LetterboxdBadge.launchLetterboxdProfile(letterboxdClean),
@@ -883,7 +887,7 @@ class _ProfileMetaLines extends StatelessWidget {
                 padding: const EdgeInsets.symmetric(vertical: 2),
                 child: _InlineStatText(
                   count: _formatCount(linksCount),
-                  label: linksCount == 1 ? 'link' : 'links',
+                  label: linksCount == 1 ? 'friend' : 'friends',
                 ),
               ),
             ),
@@ -899,7 +903,7 @@ class _ProfileMetaLines extends StatelessWidget {
               padding: const EdgeInsets.symmetric(vertical: 2),
               child: _InlineStatText(
                 count: _formatCount(wavesCount),
-                label: wavesCount == 1 ? 'wave' : 'waves',
+                label: wavesCount == 1 ? 'howdy' : 'howdies',
               ),
             ),
           ],
@@ -960,14 +964,23 @@ class _InlineStatText extends StatelessWidget {
 
 class _SocialLinkEntry {
   const _SocialLinkEntry({
+    required this.platform,
     required this.icon,
     required this.displayHandle,
     required this.onTap,
   });
 
+  final String platform;
   final Widget icon;
   final String displayHandle;
   final VoidCallback onTap;
+}
+
+class _SocialHandleGroup {
+  _SocialHandleGroup({required this.displayHandle, required this.entries});
+
+  final String displayHandle;
+  final List<_SocialLinkEntry> entries;
 }
 
 class _ProfileSocialLinks extends StatelessWidget {
@@ -975,48 +988,139 @@ class _ProfileSocialLinks extends StatelessWidget {
 
   final List<_SocialLinkEntry> entries;
 
+  List<_SocialHandleGroup> _groupEntries() {
+    final groups = <String, _SocialHandleGroup>{};
+    for (final entry in entries) {
+      final key = entry.displayHandle.trim().toLowerCase();
+      final existing = groups[key];
+      if (existing != null) {
+        existing.entries.add(entry);
+      } else {
+        groups[key] = _SocialHandleGroup(
+          displayHandle: entry.displayHandle,
+          entries: [entry],
+        );
+      }
+    }
+    return groups.values.toList();
+  }
+
+  void _copyHandle(BuildContext context, String handle) {
+    Clipboard.setData(ClipboardData(text: handle));
+    HapticFeedback.lightImpact();
+    final cs = Theme.of(context).colorScheme;
+    ScaffoldMessenger.of(context).hideCurrentSnackBar();
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        behavior: SnackBarBehavior.floating,
+        backgroundColor: cs.surfaceContainerHighest,
+        elevation: 0,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+        content: Text(
+          'Copied $handle',
+          style: GoogleFonts.inter(
+            color: cs.onSurface,
+            fontSize: 13.5,
+            fontWeight: FontWeight.w500,
+          ),
+        ),
+        duration: const Duration(seconds: 2),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
+    final groups = _groupEntries();
 
     return Wrap(
       spacing: 16,
       runSpacing: 10,
       children: [
-        for (final entry in entries)
-          Material(
-            color: Colors.transparent,
-            child: InkWell(
-              onTap: entry.onTap,
-              borderRadius: BorderRadius.circular(10),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 4,
-                  vertical: 4,
+        for (final group in groups)
+          if (group.entries.length == 1)
+            Material(
+              color: Colors.transparent,
+              child: InkWell(
+                onTap: group.entries.first.onTap,
+                borderRadius: BorderRadius.circular(10),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 4,
+                    vertical: 4,
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      group.entries.first.icon,
+                      const SizedBox(width: 7),
+                      Flexible(
+                        child: Text(
+                          group.displayHandle,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: GoogleFonts.inter(
+                            color: cs.onSurface,
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w500,
+                            letterSpacing: -0.1,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    entry.icon,
-                    const SizedBox(width: 7),
-                    Flexible(
-                      child: Text(
-                        entry.displayHandle,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: GoogleFonts.inter(
-                          color: cs.onSurface,
-                          fontSize: 13.5,
-                          fontWeight: FontWeight.w500,
-                          letterSpacing: -0.1,
+              ),
+            )
+          else
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                for (final entry in group.entries)
+                  Tooltip(
+                    message: entry.platform,
+                    child: Material(
+                      color: Colors.transparent,
+                      child: InkWell(
+                        onTap: entry.onTap,
+                        borderRadius: BorderRadius.circular(999),
+                        child: Padding(
+                          padding: const EdgeInsets.all(4),
+                          child: entry.icon,
                         ),
                       ),
                     ),
-                  ],
+                  ),
+                const SizedBox(width: 5),
+                Flexible(
+                  child: Material(
+                    color: Colors.transparent,
+                    child: InkWell(
+                      onTap: () => _copyHandle(context, group.displayHandle),
+                      borderRadius: BorderRadius.circular(8),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 4,
+                          vertical: 4,
+                        ),
+                        child: Text(
+                          group.displayHandle,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: GoogleFonts.inter(
+                            color: cs.onSurface,
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w500,
+                            letterSpacing: -0.1,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
                 ),
-              ),
+              ],
             ),
-          ),
       ],
     );
   }
@@ -1044,8 +1148,8 @@ class _LinkActionButton extends StatelessWidget {
 
     switch (status) {
       case LinkStatus.notLinked:
-        label = 'Link Up';
-        icon = Icons.link_rounded;
+        label = 'Friend';
+        icon = Icons.person_add_alt_1_rounded;
         isPrimaryFilled = true;
         break;
       case LinkStatus.requested:
@@ -1054,12 +1158,12 @@ class _LinkActionButton extends StatelessWidget {
         isPrimaryFilled = false;
         break;
       case LinkStatus.hasIncomingRequest:
-        label = 'Accept Link';
+        label = 'Accept';
         icon = Icons.check_rounded;
         isPrimaryFilled = true;
         break;
       case LinkStatus.linked:
-        label = 'Linked';
+        label = 'Friends';
         icon = Icons.check_rounded;
         isPrimaryFilled = false;
         break;
@@ -1238,7 +1342,7 @@ class _WaveActionButton extends StatelessWidget {
                     ),
                     const SizedBox(width: 5),
                     Text(
-                      hasWaved ? 'Waved' : 'Wave',
+                      hasWaved ? "Howdy'd" : 'Howdy',
                       style: GoogleFonts.inter(
                         color: fg,
                         fontSize: 13,

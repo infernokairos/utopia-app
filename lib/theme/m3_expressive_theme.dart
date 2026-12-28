@@ -4,6 +4,9 @@ import 'package:google_fonts/google_fonts.dart';
 
 import '../services/appearance_prefs.dart';
 
+/// Theme-invariant red dot color for arrived/unread messages across both dark and light themes.
+const Color kUnreadMessageDotColor = Color(0xFFEF4444);
+
 /// Material 3 Expressive Shape Scale & Dimensions
 /// Provides standard M3 Expressive corner radiuses, squircle scales, and stadium capsules.
 class M3Shapes {

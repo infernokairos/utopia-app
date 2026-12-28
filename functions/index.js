@@ -226,10 +226,10 @@ exports.onWaveCreated = onDocumentCreated(
 
     if (!receiverId || receiverId === senderId) return;
 
-    const title = isReply ? "Wave Back" : "Wave Received";
+    const title = isReply ? "Howdy Back" : "Howdy Received";
     const body = isReply
-      ? `${senderName} waved back at you!`
-      : `${senderName} waved at you! Tap to wave back`;
+      ? `${senderName} howdy'd back at you!`
+      : `${senderName} sent you a Howdy! Tap to howdy back`;
 
     await sendPushToUser(
       receiverId,
@@ -848,6 +848,85 @@ async function sendResendOtpEmail({ apiKey, toEmail, otpCode, rollNo }) {
   }
 }
 
+function escapeHtmlBasic(str) {
+  return String(str || "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+async function sendResendSupportEmail({
+  apiKey,
+  uid,
+  userName,
+  userEmail,
+  title,
+  description,
+  imageUrls,
+}) {
+  const safeName = (userName || "Student").toString().trim() || "Student";
+  const safeEmail = (userEmail || "").toString().trim();
+  const safeTitle = (title || "UTOPIA Support Report").toString().trim().slice(0, 180);
+  const safeDesc = (description || "").toString().trim().slice(0, 12000);
+  const safeImg = (imageUrls || "").toString().trim().slice(0, 1000);
+
+  const canReplyToUser =
+    safeEmail.includes("@") &&
+    !safeEmail.endsWith("@quick.utopia.app") &&
+    safeEmail !== "noreply@utopia.app" &&
+    safeEmail !== "unknown@utopia.app";
+
+  const textBody = [
+    safeDesc,
+    "",
+    "---",
+    `User: ${safeName}`,
+    `Email: ${safeEmail || "N/A"}`,
+    `UID: ${uid || "N/A"}`,
+    safeImg && safeImg !== "No images uploaded." ? `Attachment: ${safeImg}` : null,
+  ]
+    .filter((line) => line !== null)
+    .join("\n");
+
+  const htmlBody = `<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="UTF-8" /></head>
+<body style="margin:0;padding:16px;background:#F9FAFB;font-family:-apple-system,BlinkMacSystemFont,'Inter','Segoe UI',Roboto,sans-serif;color:#111827;">
+  <div style="max-width:620px;margin:0 auto;background:#FFFFFF;border:1px solid #E5E7EB;border-radius:12px;padding:20px;">
+    <div style="font-size:16px;font-weight:700;margin-bottom:8px;">${escapeHtmlBasic(safeTitle)}</div>
+    <div style="font-size:12px;color:#6B7280;margin-bottom:16px;">
+      From: <strong>${escapeHtmlBasic(safeName)}</strong> (${escapeHtmlBasic(safeEmail || "N/A")}) · UID: ${escapeHtmlBasic(uid || "N/A")}
+    </div>
+    <pre style="white-space:pre-wrap;word-break:break-word;background:#F3F4F6;padding:14px;border-radius:8px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12.5px;line-height:1.5;color:#111827;margin:0;">${escapeHtmlBasic(safeDesc)}</pre>
+    ${safeImg && safeImg !== "No images uploaded." ? `<div style="margin-top:12px;font-size:12.5px;">Attachment: ${escapeHtmlBasic(safeImg)}</div>` : ""}
+  </div>
+</body>
+</html>`;
+
+  const response = await fetch("https://api.resend.com/emails", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${apiKey}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      from: "UTOPIA Support <support@infernokairos.in>",
+      reply_to: canReplyToUser ? safeEmail : "support@infernokairos.in",
+      to: ["johnmosesg150@gmail.com"],
+      subject: `[UTOPIA] ${safeTitle}`,
+      text: textBody,
+      html: htmlBody,
+    }),
+  });
+
+  if (!response.ok) {
+    const bodyText = await response.text();
+    logger.error(`Resend support mail error (${response.status}): ${bodyText}`);
+    throw new Error(`Failed to send mail (${response.status})`);
+  }
+}
+
 exports.moderatorApi = onRequest(
   {
     region: "us-central1",
@@ -869,6 +948,27 @@ exports.moderatorApi = onRequest(
 
       const callerSnap = await db.collection("users").doc(uid).get();
       const callerData = callerSnap.exists ? (callerSnap.data() || {}) : {};
+
+      if (action === "send_support_email") {
+        const title = (body.title || "").toString().trim();
+        const description = (body.description || "").toString().trim();
+        if (!description) {
+          res.status(400).json({ ok: false, error: "Description is required." });
+          return;
+        }
+        await sendResendSupportEmail({
+          apiKey: resendApiKey.value(),
+          uid,
+          userName: body.userName || callerData.displayName || callerData.name || decoded.name || "Student",
+          userEmail: body.userEmail || decoded.email || callerData.email || "",
+          title: title || "UTOPIA Support Report",
+          description,
+          imageUrls: body.imageUrls || "",
+        });
+        res.json({ ok: true });
+        return;
+      }
+
       if (isUserBlockedData(callerData)) {
         res.status(403).json({
           ok: false,
@@ -1534,10 +1634,11 @@ async function copySubcollectionDocs(srcColRef, dstColRef) {
   }
 }
 
-async function permanentlyDeleteQuickUser(db, uid, userData = {}, options = {}) {
+async function permanentlyDeleteUserAccount(db, uid, userData = {}, options = {}) {
   if (!uid) return;
   const skipUsername = normalizeQuickUsername(options.skipUsername || "");
 
+  // 1. Release Quick Login username reservations
   const quickUsername = normalizeQuickUsername(userData.quickUsername || "");
   if (quickUsername && quickUsername !== skipUsername) {
     const unameRef = db.collection("usernames").doc(quickUsername);
@@ -1557,19 +1658,155 @@ async function permanentlyDeleteQuickUser(db, uid, userData = {}, options = {}) 
     await batch.commit().catch(() => {});
   }
 
+  // 2. Delete direct chats (and nested messages) involving this user
+  const userChatsSnap = await db
+    .collection("chats")
+    .where("participants", "array-contains", uid)
+    .get()
+    .catch(() => null);
+  if (userChatsSnap && !userChatsSnap.empty) {
+    for (const chatDoc of userChatsSnap.docs) {
+      await db.recursiveDelete(chatDoc.ref).catch(() => {});
+    }
+  }
+
+  // 3. Delete campus / university chat messages authored by this user
+  try {
+    const uniChatRefs = await db.collection("uni_chats").listDocuments();
+    const seenUniIds = new Set();
+    const targets = [];
+    for (const ref of uniChatRefs) {
+      seenUniIds.add(ref.id);
+      targets.push(ref);
+    }
+    if (!seenUniIds.has("support")) {
+      targets.push(db.collection("uni_chats").doc("support"));
+    }
+    await Promise.all(
+      targets.map((ref) =>
+        deleteDocsByQuery(
+          db,
+          ref.collection("messages").where("senderId", "==", uid)
+        ).catch(() => {})
+      )
+    );
+  } catch (err) {
+    logger.warn(`Failed cleaning uni_chats messages for ${uid}:`, err);
+  }
+
+  // 4. Delete owned classes and remove membership/writer references from other classes
+  try {
+    const ownedClassesSnap = await db
+      .collection("classes")
+      .where("creatorUid", "==", uid)
+      .get();
+    for (const doc of ownedClassesSnap.docs) {
+      await db.recursiveDelete(doc.ref).catch(() => {});
+    }
+
+    const [memberClassesSnap, writerClassesSnap] = await Promise.all([
+      db.collection("classes").where("memberUids", "array-contains", uid).get(),
+      db.collection("classes").where("writerUids", "array-contains", uid).get(),
+    ]);
+    const classUpdates = new Map();
+    for (const doc of [...memberClassesSnap.docs, ...writerClassesSnap.docs]) {
+      const data = doc.data() || {};
+      if (data.creatorUid === uid) continue;
+      classUpdates.set(doc.id, doc);
+    }
+    for (const doc of classUpdates.values()) {
+      const data = doc.data() || {};
+      const wasMember = Array.isArray(data.memberUids) && data.memberUids.includes(uid);
+      const currentCount = Number(data.memberCount || 0);
+      const nextCount = wasMember && currentCount > 0 ? currentCount - 1 : currentCount;
+      await doc.ref
+        .update({
+          memberUids: admin.firestore.FieldValue.arrayRemove(uid),
+          writerUids: admin.firestore.FieldValue.arrayRemove(uid),
+          memberCount: nextCount,
+        })
+        .catch(() => {});
+    }
+  } catch (err) {
+    logger.warn(`Failed cleaning classes for ${uid}:`, err);
+  }
+
+  // 5. Remove uid from likes / helpful / report arrays on community content
+  const removeFromArrayField = async (collectionName, arrayField, countField = null) => {
+    try {
+      const snap = await db
+        .collection(collectionName)
+        .where(arrayField, "array-contains", uid)
+        .get();
+      if (snap.empty) return;
+      let batch = db.batch();
+      let ops = 0;
+      for (const doc of snap.docs) {
+        const data = doc.data() || {};
+        const update = {
+          [arrayField]: admin.firestore.FieldValue.arrayRemove(uid),
+        };
+        if (countField) {
+          const cur = Number(data[countField] || 0);
+          update[countField] = cur > 0 ? cur - 1 : 0;
+        }
+        batch.update(doc.ref, update);
+        ops++;
+        if (ops >= 400) {
+          await batch.commit();
+          batch = db.batch();
+          ops = 0;
+        }
+      }
+      if (ops > 0) await batch.commit();
+    } catch (err) {
+      logger.warn(`Failed removing ${uid} from ${collectionName}.${arrayField}:`, err);
+    }
+  };
+
+  await Promise.all([
+    removeFromArrayField("projects", "likedByUserIds", "likesCount"),
+    removeFromArrayField("projects", "contributorUids"),
+    removeFromArrayField("honest_reviews", "helpfulUserIds", "helpfulCount"),
+    removeFromArrayField("academic_resources", "reportedByUids"),
+  ]);
+
+  // 6. Delete all user-owned documents across top-level collections
   await Promise.all([
     db.recursiveDelete(db.collection("attendance_cache").doc(uid)).catch(() => {}),
     db.collection("sciwordle_scores").doc(uid).delete().catch(() => {}),
     db.collection("sciwordle_progress").doc(uid).delete().catch(() => {}),
+    db.collection("otp_challenges").doc(uid).delete().catch(() => {}),
     deleteDocsByQuery(db, db.collection("follows").where("followerId", "==", uid)).catch(() => {}),
     deleteDocsByQuery(db, db.collection("follows").where("followingId", "==", uid)).catch(() => {}),
+    deleteDocsByQuery(db, db.collection("waves").where("senderId", "==", uid)).catch(() => {}),
+    deleteDocsByQuery(db, db.collection("waves").where("receiverId", "==", uid)).catch(() => {}),
     deleteDocsByQuery(db, db.collection("notifications").where("uid", "==", uid)).catch(() => {}),
     deleteDocsByQuery(db, db.collection("notifications").where("recipientId", "==", uid)).catch(() => {}),
+    deleteDocsByQuery(db, db.collection("notifications").where("senderId", "==", uid)).catch(() => {}),
     deleteDocsByQuery(db, db.collection("roll_claims").where("uid", "==", uid)).catch(() => {}),
+    deleteDocsByQuery(db, db.collection("moderator_requests").where("uid", "==", uid)).catch(() => {}),
+    deleteDocsByQuery(db, db.collection("assignments").where("teacherId", "==", uid)).catch(() => {}),
+    deleteDocsByQuery(db, db.collection("projects").where("ownerId", "==", uid)).catch(() => {}),
+    deleteDocsByQuery(db, db.collection("honest_reviews").where("authorAccountId", "==", uid)).catch(() => {}),
+    deleteDocsByQuery(db, db.collection("review_reports").where("reporterAccountId", "==", uid)).catch(() => {}),
+    deleteDocsByQuery(db, db.collection("academic_resources").where("uploaderUid", "==", uid)).catch(() => {}),
+    deleteDocsByQuery(db, db.collection("academic_reports").where("reporterUid", "==", uid)).catch(() => {}),
+    deleteDocsByQuery(db, db.collection("campus_chat_reports").where("reporterUid", "==", uid)).catch(() => {}),
+    deleteDocsByQuery(db, db.collection("campus_chat_reports").where("senderId", "==", uid)).catch(() => {}),
+    deleteDocsByQuery(db, db.collection("user_reports").where("reporterUid", "==", uid)).catch(() => {}),
+    deleteDocsByQuery(db, db.collection("user_reports").where("reportedUid", "==", uid)).catch(() => {}),
+    deleteDocsByQuery(db, db.collection("public_timetables").where("authorUid", "==", uid)).catch(() => {}),
+    deleteDocsByQuery(db, db.collection("university_docs").where("createdBy", "==", uid)).catch(() => {}),
+    deleteDocsByQuery(db, db.collection("campus_spark_votes").where("uid", "==", uid)).catch(() => {}),
+    deleteDocsByQuery(db, db.collection("quick_transfers").where("sourceUid", "==", uid)).catch(() => {}),
+    deleteDocsByQuery(db, db.collection("quick_transfers").where("targetUid", "==", uid)).catch(() => {}),
   ]);
 
+  // 7. Recursively delete users/{uid} and all subcollections (saved_files, workspace, settings, memberships, private, etc.)
   await db.recursiveDelete(db.collection("users").doc(uid)).catch(() => {});
 
+  // 8. Delete Firebase Auth user record
   try {
     await admin.auth().deleteUser(uid);
   } catch (err) {
@@ -1577,6 +1814,10 @@ async function permanentlyDeleteQuickUser(db, uid, userData = {}, options = {}) 
       logger.warn(`Failed deleting auth user ${uid}:`, err);
     }
   }
+}
+
+async function permanentlyDeleteQuickUser(db, uid, userData = {}, options = {}) {
+  return permanentlyDeleteUserAccount(db, uid, userData, options);
 }
 
 function normalizeQuickUsername(raw) {
@@ -2404,6 +2645,14 @@ exports.quickAuthApi = onRequest(
           return;
         }
         res.json({ ok: true, deleted: false });
+        return;
+      }
+
+      if (action === "delete_account") {
+        const userSnap = await userRef.get();
+        const userData = userSnap.exists ? (userSnap.data() || {}) : {};
+        await permanentlyDeleteUserAccount(db, uid, userData);
+        res.json({ ok: true, deletedUid: uid });
         return;
       }
 

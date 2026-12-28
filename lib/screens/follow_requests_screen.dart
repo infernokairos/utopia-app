@@ -54,7 +54,7 @@ class _FollowRequestsScreenState extends State<FollowRequestsScreen> {
           onPressed: () => Navigator.pop(context),
         ),
         title: Text(
-          'Link requests',
+          'Friend requests',
           style: GoogleFonts.inter(
             color: cs.onSurface,
             fontSize: 20,
@@ -119,14 +119,14 @@ class _FollowRequestsScreenState extends State<FollowRequestsScreen> {
                         shape: BoxShape.circle,
                       ),
                       child: Icon(
-                        Icons.link_off_rounded,
+                        Icons.people_outline_rounded,
                         size: 28,
                         color: cs.onSurfaceVariant,
                       ),
                     ),
                     const SizedBox(height: 16),
                     Text(
-                      'No link requests',
+                      'No friend requests',
                       style: GoogleFonts.inter(
                         color: cs.onSurface,
                         fontSize: 16.5,
@@ -135,7 +135,7 @@ class _FollowRequestsScreenState extends State<FollowRequestsScreen> {
                     ),
                     const SizedBox(height: 6),
                     Text(
-                      'When someone sends you a link request, it will appear here.',
+                      'When someone sends you a friend request, it will appear here.',
                       textAlign: TextAlign.center,
                       style: GoogleFonts.inter(
                         color: cs.onSurfaceVariant,
@@ -299,7 +299,7 @@ class _RequestRowState extends State<_RequestRow> {
                   if (context.mounted) {
                     showUtopiaSnackBar(
                       context,
-                      message: 'Linked up with $displayName',
+                      message: 'You and $displayName are now friends',
                       tone: UtopiaSnackBarTone.success,
                     );
                   }

@@ -107,6 +107,13 @@ class _DoYouKnowBoxState extends State<DoYouKnowBox>
       );
       _service.addListener(_onServiceChanged);
     }
+    if (oldWidget.sectionId != widget.sectionId) {
+      _currentIndex =
+          _service.tipIndexFor(widget.sectionId, widget.tips.length);
+      _hasBeenVisible =
+          _service.isVisibleFor(widget.sectionId) && widget.tips.isNotEmpty;
+      _isCollapsing = false;
+    }
     if (widget.tips.isNotEmpty && _currentIndex >= widget.tips.length) {
       _currentIndex = 0;
     }
@@ -165,7 +172,7 @@ class _DoYouKnowBoxState extends State<DoYouKnowBox>
 
   void _dontShowAgain() {
     HapticFeedback.lightImpact();
-    unawaited(_service.disableForever());
+    unawaited(_service.disableForeverFor(widget.sectionId));
   }
 
   @override

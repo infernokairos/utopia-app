@@ -10,12 +10,14 @@ import 'package:share_plus/share_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../main.dart';
+import '../providers/delve_controller.dart';
 import '../services/app_update_service.dart';
-import '../services/appearance_prefs.dart';
+import '../services/attendance_card_tip_service.dart';
 import '../services/chat_service.dart';
 import '../services/follow_service.dart';
 import '../services/notification_service.dart';
 import '../services/quick_auth_service.dart';
+import '../services/rate_app_service.dart';
 import '../services/uni_chat_service.dart';
 import '../theme/m3_expressive_theme.dart';
 import '../widgets/app_motion.dart';
@@ -40,6 +42,7 @@ class AppShell extends StatefulWidget {
 
   static void resetSession() {
     _sessionCounted = false;
+    AttendanceCardTipService.instance.resetSession();
   }
 
   @override
@@ -66,6 +69,7 @@ class _AppShellState extends State<AppShell> {
     null,
     null,
     null,
+    null,
   ];
 
   Widget _getScreen(int index) {
@@ -85,6 +89,12 @@ class _AppShellState extends State<AppShell> {
           _screens[index] = const PeopleScreen();
           break;
         case 3:
+          _screens[index] = FriendsScreen(
+            showBackButton: false,
+            onBrowsePeople: () => _setIndex(2),
+          );
+          break;
+        case 4:
           _screens[index] = const ProfileScreen();
           break;
       }
@@ -106,7 +116,10 @@ class _AppShellState extends State<AppShell> {
       if (mounted) {
         final shownLinkPopup = await _checkQuickLinkPopup();
         if (mounted && !shownDialog && !shownLinkPopup) {
-          _checkPopupEvent();
+          final shownSharePopup = await _checkPopupEvent();
+          if (mounted && !shownSharePopup) {
+            await RateAppService.instance.maybeShowRateDialog(context);
+          }
         }
       }
     });
@@ -157,7 +170,7 @@ class _AppShellState extends State<AppShell> {
     } catch (_) {}
   }
 
-  Future<void> _checkPopupEvent() async {
+  Future<bool> _checkPopupEvent() async {
     try {
       final prefs = await SharedPreferences.getInstance();
 
@@ -169,7 +182,7 @@ class _AppShellState extends State<AppShell> {
 
       final openCount = prefs.getInt('app_open_count') ?? 0;
       if (openCount < 2) {
-        return;
+        return false;
       }
 
       final doc = await FirebaseFirestore.instance
@@ -188,12 +201,14 @@ class _AppShellState extends State<AppShell> {
               builder: (_) => const _ShareUtopiaDialog(),
             );
             await prefs.setString('last_seen_popup_event_id', eventId);
+            return true;
           }
         }
       }
     } catch (e) {
       // Ignore errors silently
     }
+    return false;
   }
 
   @override
@@ -246,7 +261,7 @@ class _AppShellState extends State<AppShell> {
           _academicsBackHandler = handler;
         },
       ),
-      DesktopTab.friends => const FriendsScreen(),
+      DesktopTab.friends => const FriendsScreen(showBackButton: false),
       DesktopTab.delve => const DelveShell(),
       DesktopTab.people => const PeopleScreen(),
       DesktopTab.notifications => const EventNotificationsScreen(),
@@ -328,6 +343,7 @@ class _AppShellState extends State<AppShell> {
                           wrapPage(_getScreen(1)),
                           wrapPage(_getScreen(2)),
                           wrapPage(_getScreen(3)),
+                          wrapPage(_getScreen(4)),
                         ],
                       ),
                     ),
@@ -681,6 +697,7 @@ class _DesktopSidebar extends StatelessWidget {
                         selected: activeTab == DesktopTab.campusChat,
                         compact: compact,
                         showDot: hasUnread,
+                        dotColor: kUnreadMessageDotColor,
                         onTap: () => onSelectTab(DesktopTab.campusChat),
                       );
                     },
@@ -695,8 +712,8 @@ class _DesktopSidebar extends StatelessWidget {
                   ),
                   _SidebarItem(
                     label: 'Academics',
-                    icon: Icons.menu_book_outlined,
-                    activeIcon: Icons.menu_book_rounded,
+                    icon: Icons.book_outlined,
+                    activeIcon: Icons.book_rounded,
                     selected: activeTab == DesktopTab.academics,
                     compact: compact,
                     onTap: () => onSelectTab(DesktopTab.academics),
@@ -710,8 +727,8 @@ class _DesktopSidebar extends StatelessWidget {
                       final count = snap.data ?? 0;
                       return _SidebarItem(
                         label: 'Friends',
-                        icon: Icons.chat_bubble_outline_rounded,
-                        activeIcon: Icons.chat_bubble_rounded,
+                        icon: Icons.favorite_border_rounded,
+                        activeIcon: Icons.favorite_rounded,
                         selected: activeTab == DesktopTab.friends,
                         compact: compact,
                         badgeCount: count,
@@ -719,18 +736,24 @@ class _DesktopSidebar extends StatelessWidget {
                       );
                     },
                   ),
-                  _SidebarItem(
-                    label: 'Delve',
-                    icon: Icons.style_outlined,
-                    activeIcon: Icons.style_rounded,
-                    selected: activeTab == DesktopTab.delve,
-                    compact: compact,
-                    onTap: () => onSelectTab(DesktopTab.delve),
+                  ListenableBuilder(
+                    listenable: DelveController.instance,
+                    builder: (context, _) => _SidebarItem(
+                      label: 'Delve',
+                      icon: Icons.style_outlined,
+                      activeIcon: Icons.style_rounded,
+                      selected: activeTab == DesktopTab.delve,
+                      compact: compact,
+                      badgeText: DelveController.instance.isNewBadgeVisible
+                          ? 'NEW'
+                          : null,
+                      onTap: () => onSelectTab(DesktopTab.delve),
+                    ),
                   ),
                   _SidebarItem(
                     label: 'People',
-                    icon: Icons.groups_outlined,
-                    activeIcon: Icons.groups_rounded,
+                    icon: Icons.people_outline_rounded,
+                    activeIcon: Icons.people_rounded,
                     selected: activeTab == DesktopTab.people,
                     compact: compact,
                     onTap: () => onSelectTab(DesktopTab.people),
@@ -792,7 +815,9 @@ class _SidebarItem extends StatelessWidget {
     required this.compact,
     required this.onTap,
     this.showDot = false,
+    this.dotColor,
     this.badgeCount = 0,
+    this.badgeText,
   });
 
   final String label;
@@ -802,17 +827,20 @@ class _SidebarItem extends StatelessWidget {
   final bool compact;
   final VoidCallback onTap;
   final bool showDot;
+  final Color? dotColor;
   final int badgeCount;
+  final String? badgeText;
 
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     final fg = selected ? cs.onPrimaryContainer : cs.onSurfaceVariant;
+    final hasBadgeText = badgeText != null && badgeText!.isNotEmpty;
     final iconWidget = Stack(
       clipBehavior: Clip.none,
       children: [
         Icon(selected ? activeIcon : icon, size: 20, color: fg),
-        if (compact && (showDot || badgeCount > 0))
+        if (compact && (showDot || badgeCount > 0 || hasBadgeText))
           Positioned(
             right: -3,
             top: -3,
@@ -820,7 +848,7 @@ class _SidebarItem extends StatelessWidget {
               width: 8,
               height: 8,
               decoration: BoxDecoration(
-                color: cs.primary,
+                color: showDot ? (dotColor ?? cs.primary) : cs.primary,
                 shape: BoxShape.circle,
               ),
             ),
@@ -867,7 +895,27 @@ class _SidebarItem extends StatelessWidget {
                           ),
                         ),
                       ),
-                      if (badgeCount > 0)
+                      if (hasBadgeText)
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 7,
+                            vertical: 2,
+                          ),
+                          decoration: BoxDecoration(
+                            color: cs.primary,
+                            borderRadius: M3Shapes.fullRadius,
+                          ),
+                          child: Text(
+                            badgeText!,
+                            style: GoogleFonts.inter(
+                              color: cs.onPrimary,
+                              fontSize: 9.5,
+                              fontWeight: FontWeight.w700,
+                              letterSpacing: 0.4,
+                            ),
+                          ),
+                        )
+                      else if (badgeCount > 0)
                         Container(
                           padding: const EdgeInsets.symmetric(
                             horizontal: 7,
@@ -891,7 +939,7 @@ class _SidebarItem extends StatelessWidget {
                           width: 7,
                           height: 7,
                           decoration: BoxDecoration(
-                            color: cs.primary,
+                            color: dotColor ?? cs.primary,
                             shape: BoxShape.circle,
                           ),
                         ),
@@ -1022,14 +1070,19 @@ class _SharpBottomNavBar extends StatelessWidget {
       label: 'Home',
     ),
     (
-      icon: Icons.menu_book_outlined,
-      activeIcon: Icons.menu_book_rounded,
+      icon: Icons.book_outlined,
+      activeIcon: Icons.book_rounded,
       label: 'Academics',
     ),
     (
-      icon: Icons.groups_outlined,
-      activeIcon: Icons.groups_rounded,
+      icon: Icons.people_outline_rounded,
+      activeIcon: Icons.people_rounded,
       label: 'People',
+    ),
+    (
+      icon: Icons.favorite_border_rounded,
+      activeIcon: Icons.favorite_rounded,
+      label: 'Friends',
     ),
     (
       icon: Icons.person_outline_rounded,
@@ -1042,107 +1095,78 @@ class _SharpBottomNavBar extends StatelessWidget {
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
 
-    return ValueListenableBuilder<bool>(
-      valueListenable: AppearancePrefs.compactNavBarNotifier,
-      builder: (context, isCompact, _) {
-        return Container(
-          decoration: BoxDecoration(
-            color: cs.surfaceContainerLow,
-            border: Border(
-              top: BorderSide(
-                color: cs.outlineVariant.withValues(alpha: 0.45),
-                width: 0.8,
-              ),
-            ),
+    return Container(
+      decoration: BoxDecoration(
+        color: cs.surfaceContainerLow,
+        border: Border(
+          top: BorderSide(
+            color: cs.outlineVariant.withValues(alpha: 0.45),
+            width: 0.8,
           ),
-          child: SafeArea(
-            top: false,
-            child: ConstrainedBox(
-              constraints: BoxConstraints(minHeight: isCompact ? 56 : 66),
-              child: Row(
-                children: List.generate(_items.length, (i) {
-                  final item = _items[i];
-                  final isActive = i == currentIndex;
+        ),
+      ),
+      child: SafeArea(
+        top: false,
+        child: SizedBox(
+          height: 56,
+          child: Row(
+            children: List.generate(_items.length, (i) {
+              final item = _items[i];
+              final isActive = i == currentIndex;
 
-                  return Expanded(
-                    child: GestureDetector(
-                      behavior: HitTestBehavior.opaque,
-                      onTap: () => onTap(i),
-                      child: Padding(
-                        padding: EdgeInsets.symmetric(
-                          horizontal: 2,
-                          vertical: isCompact ? 10 : 8,
+              return Expanded(
+                child: Semantics(
+                  label: item.label,
+                  button: true,
+                  selected: isActive,
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () => onTap(i),
+                    child: Center(
+                      child: AnimatedContainer(
+                        duration: const Duration(milliseconds: 220),
+                        curve: Curves.easeOutCubic,
+                        width: isActive ? 54 : 36,
+                        height: 32,
+                        decoration: BoxDecoration(
+                          color: isActive
+                              ? cs.primaryContainer
+                              : Colors.transparent,
+                          borderRadius: BorderRadius.circular(16),
                         ),
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            AnimatedContainer(
-                              duration: const Duration(milliseconds: 220),
-                              curve: Curves.easeOutCubic,
-                              width: isActive ? 54 : 36,
-                              height: 30,
-                              decoration: BoxDecoration(
-                                color: isActive
-                                    ? cs.primaryContainer
-                                    : Colors.transparent,
-                                borderRadius: BorderRadius.circular(15),
-                              ),
-                              child: Center(
-                                child: i == 2
-                                    ? _PeopleNavIcon(
-                                        icon: isActive
-                                            ? item.activeIcon
-                                            : item.icon,
-                                        color: isActive
-                                            ? cs.onPrimaryContainer
-                                            : cs.onSurfaceVariant,
-                                      )
-                                    : Icon(
-                                        isActive ? item.activeIcon : item.icon,
-                                        size: 21,
-                                        color: isActive
-                                            ? cs.onPrimaryContainer
-                                            : cs.onSurfaceVariant,
-                                      ),
-                              ),
-                            ),
-                            if (!isCompact) ...[
-                              const SizedBox(height: 4),
-                              FittedBox(
-                                fit: BoxFit.scaleDown,
-                                child: Text(
-                                  item.label,
-                                  maxLines: 1,
-                                  style: AppearancePrefs.uiStyle(
-                                    fontSize: 11,
-                                    fontWeight: isActive
-                                        ? FontWeight.w600
-                                        : FontWeight.w500,
-                                    color: isActive
-                                        ? cs.onSurface
-                                        : cs.onSurfaceVariant,
-                                  ),
+                        child: Center(
+                          child: i == 3
+                              ? _FriendsNavIcon(
+                                  icon: isActive
+                                      ? item.activeIcon
+                                      : item.icon,
+                                  color: isActive
+                                      ? cs.onPrimaryContainer
+                                      : cs.onSurfaceVariant,
+                                )
+                              : Icon(
+                                  isActive ? item.activeIcon : item.icon,
+                                  size: 22,
+                                  color: isActive
+                                      ? cs.onPrimaryContainer
+                                      : cs.onSurfaceVariant,
                                 ),
-                              ),
-                            ],
-                          ],
                         ),
                       ),
                     ),
-                  );
-                }),
-              ),
-            ),
+                  ),
+                ),
+              );
+            }),
           ),
-        );
-      },
+        ),
+      ),
     );
   }
 }
 
-class _PeopleNavIcon extends StatelessWidget {
-  const _PeopleNavIcon({
+class _FriendsNavIcon extends StatelessWidget {
+  const _FriendsNavIcon({
     required this.icon,
     required this.color,
   });
@@ -1185,7 +1209,9 @@ class _PeopleNavIcon extends StatelessWidget {
                       width: 7.5,
                       height: 7.5,
                       decoration: BoxDecoration(
-                        color: cs.primary,
+                        color: unread > 0
+                            ? kUnreadMessageDotColor
+                            : cs.primary,
                         shape: BoxShape.circle,
                       ),
                     ),

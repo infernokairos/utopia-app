@@ -18,13 +18,16 @@ import 'package:supabase_flutter/supabase_flutter.dart' hide User;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'firebase_options.dart';
 
+import 'providers/delve_controller.dart';
 import 'services/appearance_prefs.dart';
+import 'services/attendance_card_tip_service.dart';
 import 'services/cache_service.dart';
 import 'services/chat_service.dart';
 import 'services/do_you_know_service.dart';
 import 'services/notification_service.dart';
 import 'services/platform_support.dart';
 import 'screens/app_shell.dart';
+import 'screens/delve/delve_shell.dart';
 import 'screens/focus_screen.dart';
 import 'screens/join_class_screen.dart';
 import 'screens/login_screen.dart';
@@ -1459,6 +1462,13 @@ void main() async {
     }(),
     () async {
       try {
+        await AttendanceCardTipService.instance.load();
+      } catch (e) {
+        debugPrint('Failed to preload attendance card tip prefs: $e');
+      }
+    }(),
+    () async {
+      try {
         await AppearancePrefs.load();
       } catch (e) {
         debugPrint('Failed to preload appearance prefs: $e');
@@ -1510,7 +1520,9 @@ class U {
     return checkId.contains('aditya') ||
         checkName.contains('aditya') ||
         checkId == 'acet' ||
-        RegExp(r'\bacet\b').hasMatch(checkName);
+        checkId == 'aus' ||
+        checkId == 'aec' ||
+        RegExp(r'\b(acet|aus|aec)\b').hasMatch(checkName);
   }
 
   static ColorScheme get colorScheme => appThemeNotifier.value.colorScheme;
@@ -1861,6 +1873,24 @@ class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
     _linkSub = appLinks.uriLinkStream.listen(_handleLink);
   }
 
+  void _openDelveFromDeepLink({required bool openAddWord, int attempt = 0}) {
+    if (openAddWord) {
+      DelveController.instance.openNewSlipAndFocus();
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final nav = navigatorKey.currentState;
+      if (nav == null) {
+        if (attempt < 10) {
+          _openDelveFromDeepLink(openAddWord: false, attempt: attempt + 1);
+        }
+        return;
+      }
+      if (!DelveShell.isOpen) {
+        nav.push(MaterialPageRoute(builder: (_) => const DelveShell()));
+      }
+    });
+  }
+
   void _handleLink(Uri uri) {
     String? classCode;
     String? eventId;
@@ -1887,6 +1917,14 @@ class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
       academicId = uri.pathSegments.isNotEmpty ? uri.pathSegments.first : null;
     } else if (uri.path.startsWith('/academic/') && uri.pathSegments.length >= 2) {
       academicId = uri.pathSegments.last;
+    }
+
+    // Handle Delve home screen widget deep link: utopia://delve/add
+    if (uri.scheme == 'utopia' && uri.host == 'delve') {
+      final openAddWord =
+          uri.pathSegments.isEmpty || uri.pathSegments.first == 'add';
+      _openDelveFromDeepLink(openAddWord: openAddWord);
+      return;
     }
 
     if (classCode != null && classCode.isNotEmpty) {

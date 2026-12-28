@@ -49,7 +49,7 @@ class _LinksScreenState extends State<LinksScreen> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
-              isOwnProfile ? 'Your Links' : 'Links',
+              isOwnProfile ? 'Your Friends' : 'Friends',
               style: GoogleFonts.outfit(
                 color: U.text,
                 fontSize: 17,
@@ -119,7 +119,7 @@ class _UserList extends StatelessWidget {
       stream: followService.linkedUidsStream(uid),
       builder: (context, snap) {
         if (snap.hasError) {
-          debugPrint("Links Stream Error: ${snap.error}");
+          debugPrint("Friends Stream Error: ${snap.error}");
           return Center(
             child: Padding(
               padding: const EdgeInsets.all(24),
@@ -129,7 +129,7 @@ class _UserList extends StatelessWidget {
                   Icon(Icons.error_outline_rounded, color: U.red, size: 36),
                   const SizedBox(height: 12),
                   Text(
-                    'Error loading links',
+                    'Error loading friends',
                     style: GoogleFonts.outfit(color: U.text, fontSize: 15, fontWeight: FontWeight.w600),
                   ),
                   const SizedBox(height: 4),
@@ -158,10 +158,10 @@ class _UserList extends StatelessWidget {
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Icon(Icons.link_off_rounded, size: 44, color: U.dim),
+                  Icon(Icons.people_outline_rounded, size: 44, color: U.dim),
                   const SizedBox(height: 16),
                   Text(
-                    'No links yet',
+                    'No friends yet',
                     style: GoogleFonts.outfit(
                       color: U.text,
                       fontSize: 16,
@@ -171,8 +171,8 @@ class _UserList extends StatelessWidget {
                   const SizedBox(height: 6),
                   Text(
                     isOwn
-                        ? 'Head to People to discover classmates and link up!'
-                        : '$displayName hasn\'t linked with anyone yet.',
+                        ? 'Head to People to discover classmates and add friends!'
+                        : '$displayName doesn\'t have any friends yet.',
                     textAlign: TextAlign.center,
                     style: GoogleFonts.outfit(color: U.sub, fontSize: 13),
                   ),
@@ -249,7 +249,7 @@ class _UserRowState extends State<_UserRow> {
                 ),
                 const SizedBox(height: 18),
                 Text(
-                  'Unlink with $name?',
+                  'Unfriend $name?',
                   style: GoogleFonts.outfit(
                     color: U.text,
                     fontSize: 18,
@@ -258,7 +258,7 @@ class _UserRowState extends State<_UserRow> {
                 ),
                 const SizedBox(height: 8),
                 Text(
-                  'Both of you will be unlinked and won\'t be able to direct message each other until linked again.',
+                  'You will no longer be friends and won\'t be able to direct message each other until you become friends again.',
                   textAlign: TextAlign.center,
                   style: GoogleFonts.outfit(color: U.sub, fontSize: 13),
                 ),
@@ -295,7 +295,7 @@ class _UserRowState extends State<_UserRow> {
                         ),
                         onPressed: () => Navigator.pop(ctx, true),
                         child: Text(
-                          'Unlink',
+                          'Unfriend',
                           style: GoogleFonts.outfit(fontWeight: FontWeight.w700),
                         ),
                       ),
@@ -469,8 +469,8 @@ class _InlineLinkButton extends StatelessWidget {
 
     switch (status) {
       case LinkStatus.notLinked:
-        label = 'Link Up';
-        icon = Icons.link_rounded;
+        label = 'Friend';
+        icon = Icons.person_add_alt_1_rounded;
         bg = U.primary;
         fg = U.getContrastColor(U.primary);
         bordered = false;
@@ -490,8 +490,8 @@ class _InlineLinkButton extends StatelessWidget {
         bordered = false;
         break;
       case LinkStatus.linked:
-        label = 'Linked';
-        icon = Icons.link_rounded;
+        label = 'Friends';
+        icon = Icons.check_rounded;
         bg = Colors.transparent;
         fg = U.text;
         bordered = true;

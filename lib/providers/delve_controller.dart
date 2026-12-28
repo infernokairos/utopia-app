@@ -335,6 +335,7 @@ class DelveController extends ChangeNotifier {
   static const _kFontId = 'delve_font_id_v2';
   static const _kNotifEnabled = 'delve_notif_enabled';
   static const _kNotifTimes = 'delve_notif_times';
+  static const _kSeenHowToPlay = 'delve_seen_how_to_play_v1';
   static const int maxReminderSlots = 6;
 
   final CloudWorkspaceStore _cloud;
@@ -342,7 +343,10 @@ class DelveController extends ChangeNotifier {
   bool _autoSuggestions = true;
   String _fontId = 'inter';
   DelveReminderPrefs _reminderPrefs = const DelveReminderPrefs();
+  bool _prefsLoaded = false;
+  bool _hasSeenHowToPlay = false;
   int _currentTab = 0;
+  int _wordFocusRequestId = 0;
 
   late Future<void> _loadFuture;
   StreamSubscription<String?>? _authSub;
@@ -371,12 +375,22 @@ class DelveController extends ChangeNotifier {
   String get fontId => _fontId;
   DelveFontPreset get fontPreset => DelveFonts.getPreset(_fontId);
   DelveReminderPrefs get reminderPrefs => _reminderPrefs;
+  bool get hasSeenHowToPlay => _hasSeenHowToPlay;
+  bool get isNewBadgeVisible => _prefsLoaded && !_hasSeenHowToPlay;
   int get currentTab => _currentTab;
+  int get wordFocusRequestId => _wordFocusRequestId;
   bool get isSignedIn => _cloud.currentUserId != null;
 
   void setTab(int index) {
     if (_currentTab == index) return;
     _currentTab = index;
+    _notify();
+  }
+
+  /// Switches to the New Slip tab and requests focus on the word input.
+  void openNewSlipAndFocus() {
+    _currentTab = 2;
+    _wordFocusRequestId++;
     _notify();
   }
 
@@ -424,7 +438,28 @@ class DelveController extends ChangeNotifier {
       _autoSuggestions = p.getBool(_kSuggestions) ?? true;
       _fontId = p.getString(_kFontId) ?? 'inter';
       _reminderPrefs = _readReminderPrefsSync(p);
+      _hasSeenHowToPlay = p.getBool(_kSeenHowToPlay) ?? false;
+    } catch (_) {
+    } finally {
+      _prefsLoaded = true;
       _notify();
+    }
+  }
+
+  /// Returns true if Delve has not yet shown the initial "How to play" guide.
+  Future<bool> shouldShowInitialHowToPlay() async {
+    await _loadFuture;
+    return !_hasSeenHowToPlay;
+  }
+
+  /// Marks the "How to play" guide as seen and hides the "NEW" badge.
+  Future<void> markHowToPlaySeen() async {
+    if (_hasSeenHowToPlay) return;
+    _hasSeenHowToPlay = true;
+    _notify();
+    try {
+      final p = await SharedPreferences.getInstance();
+      await p.setBool(_kSeenHowToPlay, true);
     } catch (_) {}
   }
 

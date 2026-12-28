@@ -1,6 +1,8 @@
+import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:cached_network_image/cached_network_image.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -433,6 +435,7 @@ class _ChatLinkPreviewCardState extends State<ChatLinkPreviewCard> {
 ///   section below.
 class ChatBorderlessImageBubble extends StatelessWidget {
   final String imageUrl;
+  final File? localFile;
   final String heroTag;
   final bool isMe;
   final BorderRadius bubbleRadius;
@@ -444,6 +447,11 @@ class ChatBorderlessImageBubble extends StatelessWidget {
   final Widget? inlineFooter;
   final Widget? overlayBadge;
   final VoidCallback onTap;
+  final bool isUploading;
+  final double? uploadProgress;
+  final String? uploadError;
+  final VoidCallback? onRetryUpload;
+  final VoidCallback? onRemoveUpload;
 
   const ChatBorderlessImageBubble({
     super.key,
@@ -456,10 +464,155 @@ class ChatBorderlessImageBubble extends StatelessWidget {
     required this.caption,
     required this.isDarkTheme,
     required this.onTap,
+    this.localFile,
     this.replySnippet,
     this.inlineFooter,
     this.overlayBadge,
+    this.isUploading = false,
+    this.uploadProgress,
+    this.uploadError,
+    this.onRetryUpload,
+    this.onRemoveUpload,
   });
+
+  Widget _buildImageSurface(ColorScheme cs) {
+    final hasLocalFile =
+        !kIsWeb && localFile != null && localFile!.existsSync();
+
+    if (hasLocalFile && imageUrl.isEmpty) {
+      return Image.file(
+        localFile!,
+        fit: BoxFit.cover,
+      );
+    }
+
+    if (hasLocalFile && imageUrl.isNotEmpty) {
+      return CachedNetworkImage(
+        imageUrl: imageUrl,
+        fit: BoxFit.cover,
+        fadeInDuration: Duration.zero,
+        fadeOutDuration: Duration.zero,
+        placeholder: (context, _) => Image.file(
+          localFile!,
+          fit: BoxFit.cover,
+        ),
+        errorWidget: (context, _, _) => Image.file(
+          localFile!,
+          fit: BoxFit.cover,
+        ),
+      );
+    }
+
+    return CachedNetworkImage(
+      imageUrl: imageUrl,
+      fit: BoxFit.cover,
+      placeholder: (context, _) => Container(
+        height: 190,
+        width: math.min(maxWidth, 250),
+        color: cs.surfaceContainerHigh,
+        child: Center(
+          child: M3ExpressiveShapeLoader(
+            size: 36,
+            showContainer: false,
+            color: cs.primary,
+          ),
+        ),
+      ),
+      errorWidget: (context, _, _) => Container(
+        height: 140,
+        width: math.min(maxWidth, 220),
+        color: cs.surfaceContainerHigh,
+        child: Icon(
+          Icons.broken_image_outlined,
+          color: cs.onSurfaceVariant,
+        ),
+      ),
+    );
+  }
+
+  Widget _buildUploadStatusOverlay() {
+    if (uploadError != null) {
+      return Positioned.fill(
+        child: Container(
+          color: Colors.black.withValues(alpha: 0.48),
+          child: Center(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (onRetryUpload != null)
+                  GestureDetector(
+                    onTap: onRetryUpload,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 8,
+                      ),
+                      decoration: BoxDecoration(
+                        color: Colors.black.withValues(alpha: 0.72),
+                        borderRadius: BorderRadius.circular(99),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Icon(
+                            Icons.refresh_rounded,
+                            color: Colors.white,
+                            size: 16,
+                          ),
+                          const SizedBox(width: 6),
+                          Text(
+                            'Retry',
+                            style: GoogleFonts.inter(
+                              color: Colors.white,
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                if (onRemoveUpload != null) ...[
+                  const SizedBox(height: 8),
+                  GestureDetector(
+                    onTap: onRemoveUpload,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 4,
+                      ),
+                      decoration: BoxDecoration(
+                        color: Colors.black.withValues(alpha: 0.56),
+                        borderRadius: BorderRadius.circular(99),
+                      ),
+                      child: Text(
+                        'Remove',
+                        style: GoogleFonts.inter(
+                          color: Colors.white.withValues(alpha: 0.9),
+                          fontSize: 11,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+
+    if (isUploading) {
+      return Positioned.fill(
+        child: IgnorePointer(
+          child: _ImageUploadingOverlay(progress: uploadProgress),
+        ),
+      );
+    }
+
+    return const SizedBox.shrink();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -477,31 +630,7 @@ class ChatBorderlessImageBubble extends StatelessWidget {
           minWidth: 150,
           minHeight: 110,
         ),
-        child: CachedNetworkImage(
-          imageUrl: imageUrl,
-          fit: BoxFit.cover,
-          placeholder: (context, _) => Container(
-            height: 190,
-            width: math.min(maxWidth, 250),
-            color: cs.surfaceContainerHigh,
-            child: Center(
-              child: M3ExpressiveShapeLoader(
-                size: 36,
-                showContainer: false,
-                color: cs.primary,
-              ),
-            ),
-          ),
-          errorWidget: (context, _, _) => Container(
-            height: 140,
-            width: math.min(maxWidth, 220),
-            color: cs.surfaceContainerHigh,
-            child: Icon(
-              Icons.broken_image_outlined,
-              color: cs.onSurfaceVariant,
-            ),
-          ),
-        ),
+        child: _buildImageSurface(cs),
       ),
     );
 
@@ -515,6 +644,7 @@ class ChatBorderlessImageBubble extends StatelessWidget {
             child: Stack(
               children: [
                 imageWidget,
+                _buildUploadStatusOverlay(),
                 if (overlayBadge != null)
                   Positioned(
                     left: 0,
@@ -589,6 +719,7 @@ class ChatBorderlessImageBubble extends StatelessWidget {
               child: Stack(
                 children: [
                   SizedBox(width: double.infinity, child: imageWidget),
+                  _buildUploadStatusOverlay(),
                   if (!hasCaption && overlayBadge != null)
                     Positioned(
                       right: 8,
@@ -641,6 +772,93 @@ class ChatBorderlessImageBubble extends StatelessWidget {
             ),
         ],
       ),
+    );
+  }
+}
+
+class _ImageUploadingOverlay extends StatefulWidget {
+  final double? progress;
+
+  const _ImageUploadingOverlay({this.progress});
+
+  @override
+  State<_ImageUploadingOverlay> createState() => _ImageUploadingOverlayState();
+}
+
+class _ImageUploadingOverlayState extends State<_ImageUploadingOverlay>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _shimmerCtrl;
+
+  @override
+  void initState() {
+    super.initState();
+    _shimmerCtrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 1400),
+    )..repeat();
+  }
+
+  @override
+  void dispose() {
+    _shimmerCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final progressValue = widget.progress?.clamp(0.05, 0.98);
+    return Stack(
+      alignment: Alignment.center,
+      children: [
+        AnimatedBuilder(
+          animation: _shimmerCtrl,
+          builder: (context, _) {
+            final shift = (_shimmerCtrl.value * 2.4) - 1.2;
+            return Container(
+              decoration: BoxDecoration(
+                color: Colors.black.withValues(alpha: 0.22),
+                gradient: LinearGradient(
+                  begin: Alignment(shift - 0.6, -0.6),
+                  end: Alignment(shift + 0.6, 0.6),
+                  colors: [
+                    Colors.black.withValues(alpha: 0.16),
+                    Colors.white.withValues(alpha: 0.16),
+                    Colors.black.withValues(alpha: 0.16),
+                  ],
+                ),
+              ),
+            );
+          },
+        ),
+        Container(
+          width: 48,
+          height: 48,
+          decoration: BoxDecoration(
+            color: Colors.black.withValues(alpha: 0.52),
+            shape: BoxShape.circle,
+          ),
+          child: Stack(
+            alignment: Alignment.center,
+            children: [
+              SizedBox(
+                width: 38,
+                height: 38,
+                child: CircularProgressIndicator(
+                  value: progressValue,
+                  strokeWidth: 2.5,
+                  color: Colors.white,
+                  backgroundColor: Colors.white.withValues(alpha: 0.22),
+                ),
+              ),
+              const M3ExpressiveShapeLoader(
+                size: 18,
+                showContainer: false,
+                color: Colors.white,
+              ),
+            ],
+          ),
+        ),
+      ],
     );
   }
 }

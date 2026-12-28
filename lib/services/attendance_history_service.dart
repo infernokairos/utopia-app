@@ -195,7 +195,9 @@ class DailyAttendancePoint {
       deltaAttended: (json['deltaAttended'] as num?)?.toInt() ?? 0,
       deltaHeld: (json['deltaHeld'] as num?)?.toInt() ?? 0,
       subjects: (json['subjects'] as List<dynamic>? ?? const [])
-          .cast<Map<String, dynamic>>(),
+          .whereType<Map>()
+          .map((e) => Map<String, dynamic>.from(e))
+          .toList(),
     );
   }
 
@@ -501,9 +503,10 @@ class AttendanceHistoryService {
   ) {
     final priorClasses = (prior['totalClasses'] as num?)?.toInt() ?? 0;
     if (curTotalClasses >= priorClasses) return true;
-    final priorSubjects =
-        (prior['subjects'] as List<dynamic>? ?? const [])
-            .cast<Map<String, dynamic>>();
+    final priorSubjects = (prior['subjects'] as List<dynamic>? ?? const [])
+        .whereType<Map>()
+        .map((e) => Map<String, dynamic>.from(e))
+        .toList();
     if (priorSubjects.isEmpty || curSubjects.isEmpty) return true;
 
     final priorKeys = priorSubjects
@@ -529,9 +532,10 @@ class AttendanceHistoryService {
     final priorOverall = (prior['overallPercentage'] as num?)?.toDouble() ?? 0.0;
     final priorClasses = (prior['totalClasses'] as num?)?.toInt() ?? 0;
     final priorAttended = (prior['totalAttended'] as num?)?.toInt() ?? 0;
-    final priorSubjects =
-        (prior['subjects'] as List<dynamic>? ?? const [])
-            .cast<Map<String, dynamic>>();
+    final priorSubjects = (prior['subjects'] as List<dynamic>? ?? const [])
+        .whereType<Map>()
+        .map((e) => Map<String, dynamic>.from(e))
+        .toList();
 
     return (curOverall - priorOverall).abs() >= 0.001 ||
         curTotalAttended != priorAttended ||
@@ -1054,9 +1058,10 @@ class AttendanceHistoryService {
         (currentData['totalClasses'] as num?)?.toInt() ?? 0;
     final currentAttended =
         (currentData['totalAttended'] as num?)?.toInt() ?? 0;
-    final currentSubjects =
-        (currentData['subjects'] as List<dynamic>? ?? const [])
-            .cast<Map<String, dynamic>>();
+    final currentSubjects = (currentData['subjects'] as List<dynamic>? ?? const [])
+        .whereType<Map>()
+        .map((e) => Map<String, dynamic>.from(e))
+        .toList();
 
     if (roll.isEmpty) {
       return AttendanceComparison.noPrevious(
@@ -1102,7 +1107,9 @@ class AttendanceHistoryService {
       final prevAttended = (prevMap['totalAttended'] as num?)?.toInt() ?? 0;
       final prevSubjectsList =
           (prevMap['subjects'] as List<dynamic>? ?? const [])
-              .cast<Map<String, dynamic>>();
+              .whereType<Map>()
+              .map((e) => Map<String, dynamic>.from(e))
+              .toList();
 
       final Map<String, Map<String, dynamic>> prevSubMap = {};
       for (final s in prevSubjectsList) {

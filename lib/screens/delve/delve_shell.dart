@@ -1,7 +1,9 @@
 import 'dart:async';
+import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../../providers/delve_controller.dart';
+import '../../widgets/delve/delve_how_to_play_dialog.dart';
 import '../../widgets/delve/delve_logo.dart';
 import '../../widgets/delve/delve_nav_bar.dart';
 import '../../widgets/desktop_shell_scope.dart';
@@ -21,27 +23,44 @@ class DelveShell extends StatefulWidget {
 
   const DelveShell({super.key, this.controller});
 
+  static int _activeInstances = 0;
+  static bool get isOpen => _activeInstances > 0;
+
   @override
   State<DelveShell> createState() => _DelveShellState();
 }
 
 class _DelveShellState extends State<DelveShell> with WidgetsBindingObserver {
   DelveController get _ctrl => widget.controller ?? DelveController.instance;
+  bool _checkedInitialHowToPlay = false;
 
   @override
   void initState() {
     super.initState();
+    DelveShell._activeInstances++;
     WidgetsBinding.instance.addObserver(this);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       unawaited(_ctrl.applyMissedDayResets());
       if (_ctrl.isSignedIn) {
         unawaited(_ctrl.syncWithCloud());
       }
+      unawaited(_maybeShowHowToPlayOnFirstOpen());
     });
+  }
+
+  Future<void> _maybeShowHowToPlayOnFirstOpen() async {
+    if (_checkedInitialHowToPlay) return;
+    _checkedInitialHowToPlay = true;
+    final shouldShow = await _ctrl.shouldShowInitialHowToPlay();
+    if (!mounted || !shouldShow) return;
+    await _ctrl.markHowToPlaySeen();
+    if (!mounted) return;
+    await showDelveHowToPlayDialog(context);
   }
 
   @override
   void dispose() {
+    DelveShell._activeInstances = math.max(0, DelveShell._activeInstances - 1);
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }

@@ -369,8 +369,8 @@ class FollowService {
         );
         await NotificationService.dispatchPushNotification(
           recipientId: targetUid,
-          title: 'New Link Request 🔗',
-          message: '$senderName wants to link up with you on UTOPIA',
+          title: 'New Friend Request',
+          message: '$senderName wants to be friends with you on UTOPIA',
           type: 'link_request',
         );
       } catch (e) {
@@ -433,8 +433,9 @@ class FollowService {
         );
         await NotificationService.dispatchPushNotification(
           recipientId: requesterId,
-          title: 'Linked Up! 🔗',
-          message: '$accepterName accepted your link request. You are now linked!',
+          title: 'New Friend!',
+          message:
+              '$accepterName accepted your friend request. You are now friends!',
           type: 'link_accept',
         );
       } catch (e) {

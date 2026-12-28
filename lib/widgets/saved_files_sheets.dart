@@ -6,14 +6,17 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
+import 'package:intl/intl.dart';
 
 import '../main.dart';
 import '../models/saved_file_model.dart';
 import '../services/chat_service.dart';
+import '../services/device_download_service.dart';
 import '../services/follow_service.dart';
 import '../services/saved_files_service.dart';
 import '../theme/m3_expressive_theme.dart';
-import 'academics_widgets.dart' show iconForFileExtension;
+import 'academics_widgets.dart'
+    show formatRelativeTimeShort, iconForFileExtension;
 import 'm3_expressive_shape_loader.dart';
 
 /// Prompts the user to create or rename a saved file/folder/note.
@@ -293,8 +296,6 @@ class _MoveSavedItemSheetState extends State<_MoveSavedItemSheet> {
                         children: [
                           Text(
                             'Move "${widget.item.name}"',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
                             style: GoogleFonts.inter(
                               fontSize: 16,
                               fontWeight: FontWeight.w700,
@@ -910,8 +911,8 @@ class _SavedFileShareSheetState extends State<SavedFileShareSheet> {
             if (friendUids.isEmpty) {
               return const _SheetEmptyState(
                 icon: Icons.people_outline_rounded,
-                title: 'No friends linked yet',
-                subtitle: 'Link up with classmates in People to share directly.',
+                title: 'No friends yet',
+                subtitle: 'Add friends in People to share directly.',
               );
             }
 
@@ -964,8 +965,8 @@ class _SavedFileShareSheetState extends State<SavedFileShareSheet> {
       }
       return const _SheetEmptyState(
         icon: Icons.people_outline_rounded,
-        title: 'No friends linked yet',
-        subtitle: 'Link up with classmates in People to share directly.',
+        title: 'No friends yet',
+        subtitle: 'Add friends in People to share directly.',
       );
     }
 
@@ -1195,8 +1196,6 @@ class _SavedFileShareSheetState extends State<SavedFileShareSheet> {
                                 ),
                                 Text(
                                   '${widget.item.name} · $subtitle',
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
                                   style: GoogleFonts.inter(
                                     fontSize: 12,
                                     color: cs.onSurfaceVariant,
@@ -1609,10 +1608,6 @@ class _PickSavedFileSheetState extends State<_PickSavedFileSheet> {
                                                         children: [
                                                           Text(
                                                             entry.name,
-                                                            maxLines: 1,
-                                                            overflow:
-                                                                TextOverflow
-                                                                    .ellipsis,
                                                             style: GoogleFonts
                                                                 .inter(
                                                               fontSize: 14,
@@ -1739,4 +1734,528 @@ class _SheetEmptyState extends StatelessWidget {
       ),
     );
   }
+}
+
+/// Displays detailed metadata for a saved file, note, or folder.
+Future<void> showSavedItemMetadataSheet({
+  required BuildContext context,
+  required SavedFileItem item,
+  required List<SavedFileItem> allItems,
+}) {
+  return showModalBottomSheet<void>(
+    context: context,
+    isScrollControlled: true,
+    backgroundColor: Colors.transparent,
+    builder: (_) => _SavedItemMetadataSheet(
+      item: item,
+      allItems: allItems,
+    ),
+  );
+}
+
+class _SavedItemMetadataSheet extends StatefulWidget {
+  const _SavedItemMetadataSheet({
+    required this.item,
+    required this.allItems,
+  });
+
+  final SavedFileItem item;
+  final List<SavedFileItem> allItems;
+
+  @override
+  State<_SavedItemMetadataSheet> createState() =>
+      _SavedItemMetadataSheetState();
+}
+
+class _SavedItemMetadataSheetState extends State<_SavedItemMetadataSheet> {
+  String? _copiedKey;
+  Timer? _copyResetTimer;
+
+  @override
+  void dispose() {
+    _copyResetTimer?.cancel();
+    super.dispose();
+  }
+
+  void _copyValue(String key, String value) {
+    HapticFeedback.selectionClick();
+    Clipboard.setData(ClipboardData(text: value));
+    _copyResetTimer?.cancel();
+    setState(() => _copiedKey = key);
+    _copyResetTimer = Timer(const Duration(milliseconds: 1600), () {
+      if (mounted) {
+        setState(() => _copiedKey = null);
+      }
+    });
+  }
+
+  static String _formatBytes(int bytes) {
+    if (bytes < 1024) return '$bytes B';
+    if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(1)} KB';
+    return '${(bytes / (1024 * 1024)).toStringAsFixed(2)} MB';
+  }
+
+  static String _formatWithCommas(int number) {
+    final s = number.toString();
+    final buf = StringBuffer();
+    for (var i = 0; i < s.length; i++) {
+      if (i > 0 && (s.length - i) % 3 == 0) {
+        buf.write(',');
+      }
+      buf.write(s[i]);
+    }
+    return buf.toString();
+  }
+
+  List<_MetadataField> _buildFields() {
+    final item = widget.item;
+    final allItems = widget.allItems;
+    final breadcrumbs = SavedFilesService.breadcrumbsFor(
+      item.parentId,
+      allItems,
+    );
+    final locationPath = breadcrumbs.isEmpty
+        ? 'My Files'
+        : 'My Files / ${breadcrumbs.map((b) => b.name).join(' / ')}';
+
+    final createdFormatted = DateFormat(
+      'EEE, MMM d, yyyy · h:mm a',
+    ).format(item.createdAt.toLocal());
+    final createdRelative = formatRelativeTimeShort(item.createdAt);
+
+    final fields = <_MetadataField>[
+      _MetadataField(
+        key: 'name',
+        icon: Icons.badge_outlined,
+        label: 'Full name',
+        value: item.name,
+        copyable: true,
+      ),
+    ];
+
+    if (item.isFolder) {
+      final directCount =
+          allItems.where((e) => e.parentId == item.id).length;
+      final descendantIds = SavedFilesService.collectDescendantIds(
+        allItems,
+        item.id,
+      );
+      final descendants =
+          allItems.where((e) => descendantIds.contains(e.id)).toList();
+      final fileCount = descendants.where((e) => !e.isFolder).length;
+      final subfolderCount = descendants.where((e) => e.isFolder).length;
+      final totalBytes = descendants.fold<int>(
+        0,
+        (acc, e) => acc + (e.sizeBytes ?? 0),
+      );
+
+      fields.add(
+        const _MetadataField(
+          key: 'type',
+          icon: Icons.category_outlined,
+          label: 'Type',
+          value: 'Folder',
+        ),
+      );
+      fields.add(
+        _MetadataField(
+          key: 'contents',
+          icon: Icons.folder_copy_outlined,
+          label: 'Contents',
+          value: descendants.isEmpty
+              ? 'Empty folder'
+              : '$directCount direct · ${descendants.length} total ($fileCount ${fileCount == 1 ? 'file' : 'files'}, $subfolderCount ${subfolderCount == 1 ? 'folder' : 'folders'})',
+        ),
+      );
+      if (totalBytes > 0) {
+        fields.add(
+          _MetadataField(
+            key: 'size',
+            icon: Icons.data_usage_rounded,
+            label: 'Total size',
+            value:
+                '${_formatBytes(totalBytes)} (${_formatWithCommas(totalBytes)} bytes)',
+          ),
+        );
+      }
+    } else if (item.isNote) {
+      final chars = item.textContent.length;
+      final trimmed = item.textContent.trim();
+      final words =
+          trimmed.isEmpty ? 0 : trimmed.split(RegExp(r'\s+')).length;
+      final lines =
+          item.textContent.isEmpty ? 0 : '\n'.allMatches(item.textContent).length + 1;
+
+      fields.add(
+        const _MetadataField(
+          key: 'type',
+          icon: Icons.category_outlined,
+          label: 'Type',
+          value: 'Saved Note / Link',
+        ),
+      );
+      fields.add(
+        _MetadataField(
+          key: 'length',
+          icon: Icons.subject_rounded,
+          label: 'Length',
+          value:
+              '$chars ${chars == 1 ? 'char' : 'chars'} · $words ${words == 1 ? 'word' : 'words'} · $lines ${lines == 1 ? 'line' : 'lines'}',
+        ),
+      );
+    } else {
+      final ext = item.resolvedExtension;
+      final mimeLookupName = item.name.contains('.')
+          ? item.name
+          : (item.fileExtension != null && item.fileExtension!.trim().isNotEmpty
+              ? 'file.${item.fileExtension!.trim()}'
+              : item.name);
+      final mimeType = DeviceDownloadService.inferMimeType(mimeLookupName);
+
+      fields.add(
+        _MetadataField(
+          key: 'type',
+          icon: Icons.category_outlined,
+          label: 'Format',
+          value: '$ext File',
+        ),
+      );
+      fields.add(
+        _MetadataField(
+          key: 'mime',
+          icon: Icons.code_rounded,
+          label: 'MIME type',
+          value: mimeType,
+        ),
+      );
+      final sizeLabel = (item.sizeBytes != null && item.sizeBytes! > 0)
+          ? '${item.formattedSize} (${_formatWithCommas(item.sizeBytes!)} bytes)'
+          : 'Unknown';
+      fields.add(
+        _MetadataField(
+          key: 'size',
+          icon: Icons.data_usage_rounded,
+          label: 'Size',
+          value: sizeLabel,
+        ),
+      );
+    }
+
+    fields.add(
+      _MetadataField(
+        key: 'location',
+        icon: Icons.folder_outlined,
+        label: 'Location',
+        value: locationPath,
+        copyable: true,
+      ),
+    );
+
+    if (item.sourceDevice.trim().isNotEmpty) {
+      fields.add(
+        _MetadataField(
+          key: 'device',
+          icon: Icons.devices_rounded,
+          label: item.isFolder || item.isNote ? 'Created on' : 'Uploaded from',
+          value: item.sourceDevice.trim(),
+        ),
+      );
+    }
+
+    fields.add(
+      _MetadataField(
+        key: 'created',
+        icon: Icons.schedule_rounded,
+        label: 'Created',
+        value: '$createdFormatted ($createdRelative)',
+      ),
+    );
+
+    if (item.hasFile && item.fileUrl != null && item.fileUrl!.trim().isNotEmpty) {
+      fields.add(
+        _MetadataField(
+          key: 'url',
+          icon: Icons.link_rounded,
+          label: 'File URL',
+          value: item.fileUrl!.trim(),
+          copyable: true,
+        ),
+      );
+    }
+
+    fields.add(
+      _MetadataField(
+        key: 'id',
+        icon: Icons.fingerprint_rounded,
+        label: 'Item ID',
+        value: item.id,
+        copyable: true,
+      ),
+    );
+
+    return fields;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final item = widget.item;
+    final fields = _buildFields();
+    final headerTitle = item.isFolder
+        ? 'Folder metadata'
+        : (item.isNote ? 'Note metadata' : 'File metadata');
+    final allSummary = fields.map((f) => '${f.label}: ${f.value}').join('\n');
+
+    return Center(
+      heightFactor: 1.0,
+      child: ConstrainedBox(
+        constraints: BoxConstraints(
+          maxWidth: 560,
+          maxHeight: MediaQuery.sizeOf(context).height * 0.88,
+        ),
+        child: Material(
+          color: cs.surfaceContainerLow,
+          borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
+          clipBehavior: Clip.antiAlias,
+          child: Padding(
+            padding: EdgeInsets.only(
+              bottom: MediaQuery.viewPaddingOf(context).bottom + 16,
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                const SizedBox(height: 10),
+                Center(
+                  child: Container(
+                    width: 36,
+                    height: 4,
+                    decoration: BoxDecoration(
+                      color: cs.outlineVariant.withValues(alpha: 0.7),
+                      borderRadius: M3Shapes.fullRadius,
+                    ),
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 14, 12, 12),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      if (item.isImage && item.hasFile)
+                        ClipRRect(
+                          borderRadius: BorderRadius.circular(12),
+                          child: SizedBox(
+                            width: 44,
+                            height: 44,
+                            child: CachedNetworkImage(
+                              imageUrl: item.fileUrl!,
+                              fit: BoxFit.cover,
+                              placeholder: (_, _) =>
+                                  Container(color: cs.surfaceContainerHigh),
+                              errorWidget: (_, _, _) => Container(
+                                color: cs.tertiaryContainer,
+                                child: Icon(
+                                  Icons.image_rounded,
+                                  color: cs.onTertiaryContainer,
+                                  size: 20,
+                                ),
+                              ),
+                            ),
+                          ),
+                        )
+                      else
+                        Container(
+                          width: 44,
+                          height: 44,
+                          decoration: BoxDecoration(
+                            color: item.isFolder || item.isNote
+                                ? cs.primaryContainer
+                                : cs.secondaryContainer,
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: Icon(
+                            item.isFolder
+                                ? Icons.folder_rounded
+                                : (item.isNote
+                                    ? Icons.notes_rounded
+                                    : iconForFileExtension(item.fileExtension)),
+                            size: 21,
+                            color: item.isFolder || item.isNote
+                                ? cs.onPrimaryContainer
+                                : cs.onSecondaryContainer,
+                          ),
+                        ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              headerTitle,
+                              style: GoogleFonts.inter(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                                color: cs.primary,
+                              ),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              item.name,
+                              style: GoogleFonts.inter(
+                                fontSize: 15.5,
+                                fontWeight: FontWeight.w700,
+                                color: cs.onSurface,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      IconButton(
+                        onPressed: () => Navigator.pop(context),
+                        tooltip: 'Close',
+                        icon: const Icon(Icons.close_rounded),
+                      ),
+                    ],
+                  ),
+                ),
+                Flexible(
+                  child: SingleChildScrollView(
+                    padding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
+                    child: Container(
+                      decoration: BoxDecoration(
+                        color: cs.surfaceContainer,
+                        borderRadius: BorderRadius.circular(20),
+                      ),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          for (var i = 0; i < fields.length; i++) ...[
+                            if (i > 0)
+                              Divider(
+                                height: 1,
+                                indent: 48,
+                                endIndent: 16,
+                                color: cs.outlineVariant.withValues(alpha: 0.35),
+                              ),
+                            Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 14,
+                                vertical: 12,
+                              ),
+                              child: Row(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Padding(
+                                    padding: const EdgeInsets.only(top: 2),
+                                    child: Icon(
+                                      fields[i].icon,
+                                      size: 18,
+                                      color: cs.onSurfaceVariant,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 14),
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          fields[i].label,
+                                          style: GoogleFonts.inter(
+                                            fontSize: 11.5,
+                                            fontWeight: FontWeight.w600,
+                                            color: cs.onSurfaceVariant,
+                                          ),
+                                        ),
+                                        const SizedBox(height: 2),
+                                        SelectableText(
+                                          fields[i].value,
+                                          style: GoogleFonts.inter(
+                                            fontSize: 13.5,
+                                            fontWeight: FontWeight.w500,
+                                            color: cs.onSurface,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                  if (fields[i].copyable)
+                                    IconButton(
+                                      onPressed: () => _copyValue(
+                                        fields[i].key,
+                                        fields[i].value,
+                                      ),
+                                      visualDensity: VisualDensity.compact,
+                                      constraints: const BoxConstraints(
+                                        minWidth: 32,
+                                        minHeight: 32,
+                                      ),
+                                      padding: EdgeInsets.zero,
+                                      tooltip: 'Copy ${fields[i].label}',
+                                      icon: Icon(
+                                        _copiedKey == fields[i].key
+                                            ? Icons.check_rounded
+                                            : Icons.copy_rounded,
+                                        size: 16,
+                                        color: _copiedKey == fields[i].key
+                                            ? cs.primary
+                                            : cs.onSurfaceVariant,
+                                      ),
+                                    ),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 4, 20, 0),
+                  child: FilledButton.tonalIcon(
+                    onPressed: () => _copyValue('all', allSummary),
+                    icon: Icon(
+                      _copiedKey == 'all'
+                          ? Icons.check_rounded
+                          : Icons.copy_all_rounded,
+                      size: 18,
+                    ),
+                    label: Text(
+                      _copiedKey == 'all'
+                          ? 'Copied all metadata'
+                          : 'Copy all metadata',
+                      style: GoogleFonts.inter(fontWeight: FontWeight.w600),
+                    ),
+                    style: FilledButton.styleFrom(
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(14),
+                      ),
+                      padding: const EdgeInsets.symmetric(vertical: 12),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _MetadataField {
+  const _MetadataField({
+    required this.key,
+    required this.icon,
+    required this.label,
+    required this.value,
+    this.copyable = false,
+  });
+
+  final String key;
+  final IconData icon;
+  final String label;
+  final String value;
+  final bool copyable;
 }

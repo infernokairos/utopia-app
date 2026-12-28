@@ -5,8 +5,10 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:utopia_app/models/user_timetable.dart';
 import 'package:utopia_app/screens/attendance_screen.dart';
 import 'package:utopia_app/services/attendance_service.dart';
+import 'package:utopia_app/utils/attendance_subject_utils.dart';
 import 'package:utopia_app/widgets/attendance_3d_chart.dart';
 
 void main() {
@@ -66,7 +68,84 @@ void main() {
       Attendance3DSubject.formatShortLabel('Basic Electrical Engineering'),
       'BEE',
     );
-    expect(Attendance3DSubject.formatShortLabel('Mathematics'), 'MATHE');
+    expect(Attendance3DSubject.formatShortLabel('Mathematics'), 'MATH');
+    expect(
+      Attendance3DSubject.formatShortLabel(
+        '2501ME14-Computer Aided Engineering Drawing',
+      ),
+      'CAED',
+    );
+    expect(
+      Attendance3DSubject.formatShortLabel('2501BS01 - Physics'),
+      'PHYS',
+    );
+    expect(
+      Attendance3DSubject.formatShortLabel('2501BS02-Mathematics'),
+      'MATH',
+    );
+    expect(
+      Attendance3DSubject.formatShortLabel(
+        '2501BS03-Engineering Mathematics - II',
+      ),
+      'EM2',
+    );
+    expect(
+      Attendance3DSubject.formatShortLabel('2501CS01-Data Structures Lab'),
+      'DSL',
+    );
+    expect(
+      Attendance3DSubject.formatShortLabel(
+        '2501ME14-Computer Aided Engineering Drawing',
+        customNickname: 'Drawing',
+      ),
+      'DRAW',
+    );
+  });
+
+  test('parseAttendanceSubjectName separates portal codes and normalizes ALL CAPS', () {
+    final p1 = parseAttendanceSubjectName(
+      '2501ME14-Computer Aided Engineering Drawing',
+    );
+    expect(p1.courseCode, '2501ME14');
+    expect(p1.displayName, 'Computer Aided Engineering Drawing');
+
+    final p2 = parseAttendanceSubjectName(
+      '2501ME14-COMPUTER AIDED MANUFACTURING AND DESIGN',
+    );
+    expect(p2.courseCode, '2501ME14');
+    expect(p2.displayName, 'Computer Aided Manufacturing and Design');
+
+    final p3 = parseAttendanceSubjectName('Non-Linear Systems');
+    expect(p3.courseCode, isNull);
+    expect(p3.displayName, 'Non-Linear Systems');
+  });
+
+  test('Attendance3DSubject.fromRawList applies timetable nicknames', () {
+    const timetable = UserTimetable(
+      periods: [],
+      week: [],
+      subjectMeta: {
+        '2501ME14-Computer Aided Engineering Drawing': TimetableSubjectMeta(
+          nickname: 'CAD',
+        ),
+      },
+    );
+
+    final parsed = Attendance3DSubject.fromRawList(
+      [
+        {
+          'subject': '2501ME14-Computer Aided Engineering Drawing',
+          'totalClasses': 18,
+          'attendedClasses': 9,
+          'percentage': 50.0,
+        },
+      ],
+      timetable: timetable,
+    );
+
+    expect(parsed.single.shortLabel, 'CAD');
+    expect(parsed.single.displayName, 'CAD');
+    expect(parsed.single.courseCode, '2501ME14');
   });
 
   test('Attendance3DSubject.fromRawList deduplicates colliding short labels', () {
@@ -217,6 +296,45 @@ void main() {
     await tester.tap(find.byIcon(Icons.close_rounded));
     await tester.pumpAndSettle();
     expect(find.text('Drag to spin • Tap a pillar'), findsOneWidget);
+  });
+
+  testWidgets('Attendance3DChartCard inspector strips course code into subtitle', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Center(
+            child: SizedBox(
+              width: 380,
+              child: Attendance3DChartCard(
+                subjects: [
+                  {
+                    'subject': '2501ME14-Computer Aided Engineering Drawing',
+                    'totalClasses': 18,
+                    'attendedClasses': 9,
+                    'percentage': 50.0,
+                  },
+                ],
+                overallPercentage: 50.0,
+                totalAttended: 9,
+                totalClasses: 18,
+                targetPercentage: 75,
+                isColoredMode: true,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const ValueKey('attendance_3d_canvas')));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Computer Aided Engineering Drawing'), findsOneWidget);
+    expect(find.text('2501ME14 • 9/18 attended • 9 missed'), findsOneWidget);
+    expect(find.text('Attend 18 for 75%'), findsOneWidget);
   });
 
   testWidgets(

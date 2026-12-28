@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
@@ -8,6 +9,16 @@ import 'package:shared_preferences/shared_preferences.dart';
 /// and to Firestore (for cloud backup across devices).
 class AttendanceCacheService {
   static final _firestore = FirebaseFirestore.instance;
+  static const Duration _cloudTimeout = Duration(seconds: 4);
+  static String lastLoadNote = 'not_checked';
+
+  static List<Map<String, dynamic>> _normalizeMapList(dynamic raw) {
+    if (raw is! List) return const [];
+    return raw
+        .whereType<Map>()
+        .map((item) => Map<String, dynamic>.from(item))
+        .toList();
+  }
 
   static String? get _uid {
     try {
@@ -42,9 +53,7 @@ class AttendanceCacheService {
     final now = DateTime.now();
 
     // Subjects list must be JSON-safe
-    final subjects = (data['subjects'] as List<dynamic>? ?? [])
-        .map((s) => Map<String, dynamic>.from(s as Map))
-        .toList();
+    final subjects = _normalizeMapList(data['subjects']);
 
     // If incoming subjects is empty, NEVER overwrite existing cache with 0!
     if (subjects.isEmpty) {
@@ -65,6 +74,10 @@ class AttendanceCacheService {
       'totalClasses': (data['totalClasses'] as num?)?.toInt() ?? 0,
       'totalAttended': (data['totalAttended'] as num?)?.toInt() ?? 0,
       'studentName': (data['studentName'] as String? ?? '').trim(),
+      if ((data['branch'] as String? ?? '').trim().isNotEmpty)
+        'branch': (data['branch'] as String).trim(),
+      if ((data['semester'] as String? ?? '').trim().isNotEmpty)
+        'semester': (data['semester'] as String).trim(),
       'hasReport': data['hasReport'] ?? false,
       'subjects': subjects,
       'academicInsights': data['academicInsights'],
@@ -98,6 +111,8 @@ class AttendanceCacheService {
         'totalClasses': cleanData['totalClasses'],
         'totalAttended': cleanData['totalAttended'],
         'studentName': cleanData['studentName'],
+        if (cleanData['branch'] != null) 'branch': cleanData['branch'],
+        if (cleanData['semester'] != null) 'semester': cleanData['semester'],
         'hasReport': cleanData['hasReport'],
         'subjectsJson': jsonEncode(subjects),
       };
@@ -159,40 +174,65 @@ class AttendanceCacheService {
       final prefs = await SharedPreferences.getInstance();
       final localStr = prefs.getString(_localKey(roll));
       if (localStr != null) {
-        final map = jsonDecode(localStr) as Map<String, dynamic>;
-        final tsStr = map['cachedAt'] as String?;
-        final ts = tsStr != null ? DateTime.tryParse(tsStr) : null;
-        final rawData = map['data'];
-        if (ts != null && rawData is Map) {
-          final data = Map<String, dynamic>.from(rawData);
-          return CachedAttendance(cachedAt: ts, data: data);
+        final decoded = jsonDecode(localStr);
+        if (decoded is Map) {
+          final map = Map<String, dynamic>.from(decoded);
+          final tsStr = map['cachedAt'] as String?;
+          final ts = tsStr != null ? DateTime.tryParse(tsStr) : null;
+          final rawData = map['data'];
+          if (ts != null && rawData is Map) {
+            final data = Map<String, dynamic>.from(rawData);
+            data['subjects'] = _normalizeMapList(data['subjects']);
+            lastLoadNote = 'local_hit';
+            return CachedAttendance(cachedAt: ts, data: data);
+          }
         }
+        // Clean up corrupt/unusable local cache so it cannot fail repeatedly.
+        await prefs.remove(_localKey(roll));
+        lastLoadNote = 'local_corrupt_cleared';
+      } else {
+        lastLoadNote = 'local_miss';
       }
     } catch (e) {
+      lastLoadNote = 'local_error:${e.runtimeType}';
       debugPrint('AttendanceCacheService: local load failed: $e');
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.remove(_localKey(roll));
+      } catch (_) {}
     }
 
-    // 2. Fallback to Firestore
+    // 2. Fallback to Firestore (bounded by timeout so slow networks don't stall)
     final ref = _ref(roll);
-    if (ref == null) return null;
+    if (ref == null) {
+      lastLoadNote = '${lastLoadNote}_no_uid';
+      return null;
+    }
     try {
-      final doc = await ref.get();
-      if (!doc.exists || doc.data() == null) return null;
+      final doc = await ref.get().timeout(_cloudTimeout);
+      if (!doc.exists || doc.data() == null) {
+        lastLoadNote = '${lastLoadNote}_cloud_miss';
+        return null;
+      }
 
       final d = doc.data()!;
       final cachedAt = (d['cachedAt'] as Timestamp?)?.toDate();
-      if (cachedAt == null) return null;
+      if (cachedAt == null) {
+        lastLoadNote = '${lastLoadNote}_cloud_no_ts';
+        return null;
+      }
 
       final subjectsJson = d['subjectsJson'] as String? ?? '[]';
-      final subjects = (jsonDecode(subjectsJson) as List<dynamic>)
-          .cast<Map<String, dynamic>>();
+      final subjects = _normalizeMapList(jsonDecode(subjectsJson));
 
       Map<String, dynamic>? academicInsights;
       final academicJson = d['academicInsightsJson'] as String?;
       if (academicJson != null && academicJson.isNotEmpty) {
         try {
-          academicInsights =
-              jsonDecode(academicJson) as Map<String, dynamic>?;
+          final parsedInsights = jsonDecode(academicJson);
+          if (parsedInsights is Map) {
+            academicInsights = Map<String, dynamic>.from(parsedInsights);
+          }
         } catch (_) {}
       }
 
@@ -201,9 +241,13 @@ class AttendanceCacheService {
         'totalClasses': d['totalClasses'] ?? 0,
         'totalAttended': d['totalAttended'] ?? 0,
         'studentName': d['studentName'] ?? '',
+        if ((d['branch'] as String? ?? '').trim().isNotEmpty)
+          'branch': (d['branch'] as String).trim(),
+        if ((d['semester'] as String? ?? '').trim().isNotEmpty)
+          'semester': (d['semester'] as String).trim(),
         'hasReport': d['hasReport'] ?? false,
         'subjects': subjects,
-        if (academicInsights != null) 'academicInsights': academicInsights,
+        'academicInsights': ?academicInsights,
       };
 
       // Populate local cache for next time
@@ -220,11 +264,13 @@ class AttendanceCacheService {
         );
       } catch (_) {}
 
+      lastLoadNote = 'cloud_hit';
       return CachedAttendance(
         cachedAt: cachedAt,
         data: attendanceData,
       );
     } catch (e) {
+      lastLoadNote = '${lastLoadNote}_cloud_${e is TimeoutException ? 'timeout' : e.runtimeType}';
       debugPrint('AttendanceCacheService: firestore load failed: $e');
       return null;
     }

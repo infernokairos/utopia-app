@@ -1,3 +1,4 @@
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:google_fonts/google_fonts.dart';
@@ -111,6 +112,19 @@ void main() {
       expect(payload['senderEmail'], 'jane@campus.edu');
       expect(payload['senderPhotoUrl'], 'https://example.com/jane.png');
       expect(payload.containsKey('isAnonymous'), isFalse);
+    });
+
+    test('uses provided local timestamp for instant optimistic ordering', () {
+      final ts = Timestamp.fromMillisecondsSinceEpoch(1700000000000);
+      final payload = UniChatService.buildMessageBasePayload(
+        senderId: 'uid_1',
+        senderName: 'Jane Doe',
+        senderEmail: 'jane@campus.edu',
+        isAnonymous: false,
+        timestamp: ts,
+      );
+
+      expect(payload['timestamp'], ts);
     });
 
     test('redacts target sender name and id when replying to an anonymous message', () {

@@ -11,6 +11,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../main.dart';
 import '../services/attendance_cache_service.dart';
 import '../services/attendance_history_service.dart';
+import '../services/attendance_ranking_service.dart';
 import '../services/attendance_service.dart';
 import '../services/secure_storage_service.dart';
 import '../widgets/utopia_snackbar.dart';
@@ -21,10 +22,12 @@ import '../services/user_timetable_service.dart';
 import '../theme/attendance_colors.dart';
 import '../theme/m3_expressive_theme.dart';
 import '../utils/attendance_subject_utils.dart';
+import '../utils/wave_haptics.dart';
 import '../widgets/app_motion.dart';
 import '../widgets/animated_attendance_percentage.dart';
 import '../widgets/attendance_3d_chart.dart';
 import '../widgets/attendance_failure_dialog.dart';
+import '../widgets/attendance_ranking_card.dart';
 import '../widgets/connect_attendance_view.dart';
 import '../widgets/desktop_shell_scope.dart';
 import '../widgets/do_you_know_box.dart';
@@ -223,6 +226,14 @@ class _AttendanceScreenState extends State<AttendanceScreen>
   static const String _showTodayBtnPrefKey = 'attendance_show_today_button';
   bool _showTodayButton = false;
 
+  // ── Class Ranking (enabled by default; toggled in Attendance Settings) ──
+  bool _isRankingEnabled = true;
+  bool _rankingPrefLoaded = false;
+  String? _profileBranch;
+  bool _profileBranchLoaded = false;
+  Future<ClassRankingResult>? _rankingFuture;
+  String? _rankingRequestKey;
+
   // ── Attendance UI style (Classic vs Minimal) ──
   static const String _uiStylePrefKey = 'attendance_ui_style';
   AttendanceUiStyle _uiStyle = AttendanceUiStyle.classic;
@@ -372,6 +383,106 @@ class _AttendanceScreenState extends State<AttendanceScreen>
     } catch (_) {}
   }
 
+  Future<void> _loadRankingPreference() async {
+    final enabled = await AttendanceRankingService.isRankingEnabled();
+    final branch = await AttendanceRankingService.fetchProfileBranch();
+    if (!mounted) return;
+    setState(() {
+      _isRankingEnabled = enabled;
+      _rankingPrefLoaded = true;
+      _profileBranch = branch;
+      _profileBranchLoaded = true;
+      _rankingFuture = null;
+      _rankingRequestKey = null;
+      if (enabled && _attendanceData != null) {
+        _ensureRankingLoaded(force: true);
+      }
+    });
+  }
+
+  Future<void> _toggleRankingEnabled(bool value) async {
+    setState(() {
+      _isRankingEnabled = value;
+      _rankingPrefLoaded = true;
+      _rankingFuture = null;
+      _rankingRequestKey = null;
+    });
+    await AttendanceRankingService.setRankingEnabled(value);
+    if (!mounted) return;
+    if (value && _attendanceData != null) {
+      setState(() {
+        _ensureRankingLoaded(force: true);
+      });
+    }
+    showUtopiaSnackBar(
+      context,
+      message: value ? 'Class ranking enabled' : 'Class ranking turned off',
+      tone: UtopiaSnackBarTone.info,
+    );
+  }
+
+  AttendanceCohort? _resolveCurrentCohort() {
+    final data = _attendanceData;
+    final creds = _savedCredentials;
+    if (data == null && creds == null) return null;
+    final college = creds?['college'] ?? _selectedCollege;
+    final roll = creds?['rollNumber'] ?? _rollController.text.trim();
+    final portalBranch = (data?['branch'] as String?)?.trim();
+    return AttendanceRankingService.resolveCohort(
+      college: college,
+      rollNumber: roll,
+      profileBranch: _profileBranch,
+      portalBranch: portalBranch,
+    );
+  }
+
+  void _ensureRankingLoaded({bool force = false}) {
+    if (!_rankingPrefLoaded || !_isRankingEnabled) return;
+    final data = _attendanceData;
+    if (data == null || AttendanceRankingService.isInvalidOver100(data)) return;
+    if (data['attendanceUnavailable'] == true) return;
+    final cohort = _resolveCurrentCohort();
+    if (cohort == null) return;
+
+    final roll =
+        (_savedCredentials?['rollNumber'] ?? _rollController.text).trim();
+    final cleanRoll = AttendanceRankingService.normalizeRollNumber(roll);
+    if (!AttendanceRankingService.isValidRollNumber(cleanRoll)) return;
+
+    final overall = (data['overallPercentage'] as num?)?.toDouble() ?? 0.0;
+    final totalAttended = (data['totalAttended'] as num?)?.toInt() ?? 0;
+    final totalClasses = (data['totalClasses'] as num?)?.toInt() ?? 0;
+    if (totalClasses <= 0) return;
+
+    final isFromCache = _isFromCache || data['fromCache'] == true;
+    final key =
+        '${cohort.cohortKey}|$cleanRoll|${overall.toStringAsFixed(1)}|$totalAttended|$totalClasses|$isFromCache';
+    if (!force && _rankingFuture != null && _rankingRequestKey == key) {
+      return;
+    }
+
+    _rankingRequestKey = key;
+    final studentName = (data['studentName'] as String?)?.trim();
+    _rankingFuture = () async {
+      await AttendanceRankingService.syncCurrentUserAttendance(
+        cohort: cohort,
+        rollNumber: cleanRoll,
+        percentage: overall,
+        attended: totalAttended,
+        held: totalClasses,
+        isFromCache: isFromCache,
+      );
+      return AttendanceRankingService.fetchClassRanking(
+        cohort: cohort,
+        myPercentage: overall,
+        myAttended: totalAttended,
+        myHeld: totalClasses,
+        myRollNumber: cleanRoll,
+        myDisplayName: studentName,
+      );
+    }();
+  }
+
   Future<void> _setTarget(double newTarget) async {
     setState(() {
       _attendanceTarget = newTarget;
@@ -443,6 +554,7 @@ class _AttendanceScreenState extends State<AttendanceScreen>
     unawaited(_loadColoredPreference());
     unawaited(AttendanceIncreasePrefs.load());
     unawaited(_loadShowTodayPreference());
+    unawaited(_loadRankingPreference());
     unawaited(_loadSavedCredentials());
     unawaited(GoogleIconService.instance.ensureInitialized());
     UserTimetableService.timetableRevision.addListener(_onTimetableUpdated);
@@ -484,7 +596,9 @@ class _AttendanceScreenState extends State<AttendanceScreen>
       _savedCredentials = credentials;
       _rollController.text = credentials['rollNumber'] ?? '';
       _passwordController.text = credentials['password'] ?? '';
-      final timetable = await UserTimetableService.getTimetable();
+      // Read local timetable (0ms) so Attendance never blocks on Firestore before opening.
+      final timetable = await UserTimetableService.getCachedTimetable();
+      unawaited(_reloadTimetableOnly());
       final storedCollege = credentials['college'] ?? 'aus';
       final activeCollege = storedCollege == 'aec' ? 'acet' : storedCollege;
       final roll = _rollController.text.trim();
@@ -506,6 +620,7 @@ class _AttendanceScreenState extends State<AttendanceScreen>
           _cacheAgeLabel = cached.ageLabel;
           _state = _AttendanceViewState.loaded;
         });
+        _ensureRankingLoaded();
 
         // Directly fetch fresh data from college portal in background
         unawaited(_fetchAttendanceLive(
@@ -528,22 +643,29 @@ class _AttendanceScreenState extends State<AttendanceScreen>
         );
       }
     } catch (e) {
+      final baseFailure = AttendanceFailure(
+        category: AttendanceErrorCategory.unknown,
+        title: 'Saved login not readable',
+        summary: 'Could not read your saved college login from this device.',
+        suggestion:
+            'Tap Edit login and sign in with your roll number and password again.',
+        failedStage: AttendanceFetchStage.idle,
+        college: _selectedCollege,
+        portalHost: AttendanceService.portalHost,
+        timestamp: DateTime.now(),
+        stepDetail: 'Load saved credentials',
+        rawError: e.toString(),
+      );
+      final enriched = await AttendanceFailureClassifier.enrichWithNetwork(
+        baseFailure,
+        cacheNote: AttendanceCacheService.lastLoadNote,
+      );
       if (!mounted) {
         return;
       }
       setState(() {
-        _lastFailure = AttendanceFailure(
-          category: AttendanceErrorCategory.unknown,
-          title: 'Saved login not readable',
-          summary: 'Could not read your saved college login from this device.',
-          suggestion: 'Tap Edit login and sign in with your roll number and password again.',
-          failedStage: AttendanceFetchStage.idle,
-          college: _selectedCollege,
-          portalHost: AttendanceService.portalHost,
-          timestamp: DateTime.now(),
-          rawError: e.toString(),
-        );
-        _errorMessage = _lastFailure!.summary;
+        _lastFailure = enriched;
+        _errorMessage = enriched.summary;
         _state = _AttendanceViewState.error;
       });
     }
@@ -643,7 +765,10 @@ class _AttendanceScreenState extends State<AttendanceScreen>
         'college': college,
       };
 
-      if (result['fromCache'] != true &&
+      final isOver100 = AttendanceRankingService.isInvalidOver100(result);
+      if (isOver100) {
+        unawaited(AttendanceRankingService.clearUserRankingData());
+      } else if (result['fromCache'] != true &&
           result['attendanceUnavailable'] != true) {
         unawaited(
           AttendanceHistoryService.recordSnapshot(trimmedRoll, result).then((_) {
@@ -664,6 +789,11 @@ class _AttendanceScreenState extends State<AttendanceScreen>
         _lastFailure = null;
         _state = _AttendanceViewState.loaded;
       });
+      if (result['fromCache'] != true &&
+          result['attendanceUnavailable'] != true) {
+        unawaited(WaveHaptics.smoothSuccess());
+      }
+      _ensureRankingLoaded(force: true);
     } catch (e) {
       debugPrint('[AttendanceScreen] live fetch failed: $e');
       if (!mounted || reqId != _fetchUiRequestId) {
@@ -681,9 +811,11 @@ class _AttendanceScreenState extends State<AttendanceScreen>
           _isSyncingLive = false;
           _portalDown = true;
           _lastFailure = failure;
-          if (cached?.data['academicInsights'] != null) {
-            _attendanceData!['academicInsights'] =
-                cached!.data['academicInsights'];
+          if (cached?.data['academicInsights'] != null && _attendanceData != null) {
+            _attendanceData = <String, dynamic>{
+              ..._attendanceData!,
+              'academicInsights': cached!.data['academicInsights'],
+            };
           }
         });
         if (showPopupOnFailure && mounted) {
@@ -800,7 +932,10 @@ class _AttendanceScreenState extends State<AttendanceScreen>
         'password': password,
         'college': college,
       };
-      if (result['fromCache'] != true &&
+      final isOver100 = AttendanceRankingService.isInvalidOver100(result);
+      if (isOver100) {
+        unawaited(AttendanceRankingService.clearUserRankingData());
+      } else if (result['fromCache'] != true &&
           result['attendanceUnavailable'] != true) {
         unawaited(
           AttendanceHistoryService.recordSnapshot(trimmedRoll, result).then((_) {
@@ -849,6 +984,11 @@ class _AttendanceScreenState extends State<AttendanceScreen>
         _portalDown = false;
         _state = _AttendanceViewState.loaded;
       });
+      if (!isPreservedFromCache &&
+          finalData['attendanceUnavailable'] != true) {
+        unawaited(WaveHaptics.smoothSuccess());
+      }
+      _ensureRankingLoaded(force: true);
     } catch (e) {
       if (!mounted || reqId != _fetchUiRequestId) {
         return;
@@ -1198,6 +1338,7 @@ class _AttendanceScreenState extends State<AttendanceScreen>
       unawaited(AttendanceCacheService.clear(roll));
       unawaited(AttendanceHistoryService.clearHistory(roll));
     }
+    unawaited(AttendanceRankingService.clearUserRankingData());
     if (!mounted) {
       return;
     }
@@ -1219,6 +1360,8 @@ class _AttendanceScreenState extends State<AttendanceScreen>
       _todayPointsRoll = null;
       _comparisonFuture = null;
       _comparisonKey = null;
+      _rankingFuture = null;
+      _rankingRequestKey = null;
       _showAllTrendSubjects = false;
       _calendarFutures.clear();
     });
@@ -1388,6 +1531,26 @@ class _AttendanceScreenState extends State<AttendanceScreen>
                           final next = !_isColoredMode;
                           setSheetState(() {});
                           unawaited(_toggleColoredMode(next));
+                        },
+                      ),
+                      _SheetOptionRow(
+                        icon: Icons.leaderboard_outlined,
+                        title: 'Class Ranking',
+                        trailing: Switch.adaptive(
+                          materialTapTargetSize:
+                              MaterialTapTargetSize.shrinkWrap,
+                          value: _isRankingEnabled,
+                          onChanged: (val) {
+                            HapticFeedback.selectionClick();
+                            setSheetState(() {});
+                            unawaited(_toggleRankingEnabled(val));
+                          },
+                        ),
+                        onTap: () {
+                          HapticFeedback.selectionClick();
+                          final next = !_isRankingEnabled;
+                          setSheetState(() {});
+                          unawaited(_toggleRankingEnabled(next));
                         },
                       ),
                       _SheetOptionRow(
@@ -1965,7 +2128,9 @@ class _AttendanceScreenState extends State<AttendanceScreen>
     final pct = (academic['percentage'] ?? '').toString().trim();
 
     final semesters = (academic['semesters'] as List<dynamic>? ?? [])
-        .cast<Map<String, dynamic>>();
+        .whereType<Map>()
+        .map((e) => Map<String, dynamic>.from(e))
+        .toList();
     final sgpas = semesters
         .map((s) => (s['sgpa'] as num?)?.toDouble() ?? 0.0)
         .toList();
@@ -2127,7 +2292,9 @@ class _AttendanceScreenState extends State<AttendanceScreen>
 
   Widget _buildSemestersBreakdown(Map<String, dynamic> academic) {
     final semesters = (academic['semesters'] as List<dynamic>? ?? [])
-        .cast<Map<String, dynamic>>();
+        .whereType<Map>()
+        .map((e) => Map<String, dynamic>.from(e))
+        .toList();
 
     if (semesters.isEmpty) return const SizedBox.shrink();
 
@@ -2150,7 +2317,9 @@ class _AttendanceScreenState extends State<AttendanceScreen>
                 final sgpa = (sem['sgpa'] as num?)?.toDouble() ?? 0.0;
                 final credits = (sem['credits'] as String? ?? '').trim();
                 final courses = (sem['courses'] as List<dynamic>? ?? [])
-                    .cast<Map<String, dynamic>>();
+                    .whereType<Map>()
+                    .map((e) => Map<String, dynamic>.from(e))
+                    .toList();
                 final isExpanded = _expandedSemesters.contains(idx);
 
                 String displayTitle = title;
@@ -2791,9 +2960,109 @@ class _AttendanceScreenState extends State<AttendanceScreen>
     );
   }
 
+  Widget _buildAttendanceNotListedView() {
+    final cs = Theme.of(context).colorScheme;
+    final textPrimary = _isClassicUi ? U.text : cs.onSurface;
+    final textSub = _isClassicUi ? U.sub : cs.onSurfaceVariant;
+    final accent = _isClassicUi ? U.primary : cs.primary;
+
+    return Center(
+      key: const ValueKey('attendance_not_listed'),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 28),
+        child: Container(
+          constraints: const BoxConstraints(maxWidth: 420),
+          padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 24),
+          decoration: _insightCardDecoration(context, radius: 24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: 48,
+                height: 48,
+                decoration: BoxDecoration(
+                  color: accent.withValues(alpha: 0.12),
+                  shape: BoxShape.circle,
+                ),
+                child: Icon(
+                  Icons.event_busy_outlined,
+                  color: accent,
+                  size: 24,
+                ),
+              ),
+              const SizedBox(height: 14),
+              Text(
+                'Attendance is not listed currently',
+                textAlign: TextAlign.center,
+                style: _insightFont(
+                  color: textPrimary,
+                  fontSize: 16.5,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                'The portal returned invalid totals over 100%, which usually happens after a semester ends or during a portal update.',
+                textAlign: TextAlign.center,
+                style: _insightFont(
+                  color: textSub,
+                  fontSize: 13,
+                  fontWeight: FontWeight.w500,
+                  height: 1.4,
+                ),
+              ),
+              const SizedBox(height: 16),
+              FilledButton.tonalIcon(
+                onPressed: _isSyncingLive ? null : _refresh,
+                icon: const Icon(Icons.refresh_rounded, size: 18),
+                label: Text(
+                  _isSyncingLive ? 'Checking…' : 'Refresh',
+                  style: _insightFont(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _buildLoadedState() {
     final cs = Theme.of(context).colorScheme;
     final isDesktop = isDesktopLayout(context);
+    final isNotListed = AttendanceRankingService.isInvalidOver100(_attendanceData);
+
+    if (isNotListed) {
+      return Scaffold(
+        backgroundColor:
+            _isClassicUi ? Colors.transparent : cs.surfaceContainerLowest,
+        body: Column(
+          children: [
+            if (isDesktop)
+              Center(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 1080),
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(28, 4, 28, 8),
+                    child: Row(
+                      children: [
+                        const Spacer(),
+                        _buildTopSyncBar(),
+                      ],
+                    ),
+                  ),
+                ),
+              )
+            else
+              _buildTopSyncBar(),
+            Expanded(child: _buildAttendanceNotListedView()),
+          ],
+        ),
+      );
+    }
 
     final tabContent = AnimatedSwitcher(
       duration: Duration(milliseconds: _isClassicUi ? 240 : 220),
@@ -3181,6 +3450,7 @@ class _AttendanceScreenState extends State<AttendanceScreen>
             .where(
               (s) =>
                   !s.isErrorData &&
+                  !s.hasNoClassesHeld &&
                   s.percentage < _targetPercentage.toDouble(),
             )
             .toList();
@@ -3416,7 +3686,9 @@ class _AttendanceScreenState extends State<AttendanceScreen>
   Widget _buildOverviewContent({TodayOverviewSummary? todaySummary}) {
     final data = _attendanceData ?? const <String, dynamic>{};
     final subjects = (data['subjects'] as List<dynamic>? ?? const [])
-        .cast<Map<String, dynamic>>();
+        .whereType<Map>()
+        .map((e) => Map<String, dynamic>.from(e))
+        .toList();
     final groupedSubjects = groupAttendanceSubjects(subjects);
     final processedSubjects = _getProcessedSubjects(
       groupedSubjects,
@@ -3430,7 +3702,12 @@ class _AttendanceScreenState extends State<AttendanceScreen>
     final overall = (data['overallPercentage'] as num?)?.toDouble() ?? 0;
     final overallColor = _percentageColor(overall);
     final belowTarget = groupedSubjects
-        .where((g) => !g.isErrorData && g.percentage < _targetPercentage)
+        .where(
+          (g) =>
+              !g.isErrorData &&
+              !g.hasNoClassesHeld &&
+              g.percentage < _targetPercentage,
+        )
         .length;
 
     double? heroPrevOverall;
@@ -4160,6 +4437,8 @@ class _AttendanceScreenState extends State<AttendanceScreen>
 
       subjectPredictions.add({
         'name': name,
+        'totalClasses': totalClasses,
+        'attendedClasses': attendedClasses,
         'tomorrowCount': tomorrowCount,
         'maxMissableTomorrow': maxMissableTomorrow,
         'isDangerTomorrow': isDangerTomorrow,
@@ -4168,6 +4447,29 @@ class _AttendanceScreenState extends State<AttendanceScreen>
         'currentPercentage': percentage,
       });
     }
+
+    int overallTotalClasses = (data['totalClasses'] as num?)?.toInt() ?? 0;
+    int overallAttendedClasses = (data['totalAttended'] as num?)?.toInt() ?? 0;
+    if (overallTotalClasses <= 0) {
+      overallTotalClasses = 0;
+      overallAttendedClasses = 0;
+      for (final subject in groupedSubjects) {
+        if (subject.isErrorData) continue;
+        overallTotalClasses += subject.totalClasses;
+        overallAttendedClasses += subject.attendedClasses;
+      }
+    }
+    final double currentOverallPct = overallTotalClasses > 0
+        ? (overallAttendedClasses / overallTotalClasses) * 100.0
+        : 0.0;
+    final int newOverallTotal = overallTotalClasses + totalTomorrowCount;
+    final int newOverallAttendedIfPresent =
+        overallAttendedClasses + totalTomorrowCount;
+    final double overallIfPresentPct = newOverallTotal > 0
+        ? (newOverallAttendedIfPresent / newOverallTotal) * 100.0
+        : 0.0;
+    final double overallDeltaIfPresent =
+        overallIfPresentPct - currentOverallPct;
 
     if (tomorrowSlots.isEmpty || subjectPredictions.isEmpty) {
       return Container(
@@ -4268,12 +4570,76 @@ class _AttendanceScreenState extends State<AttendanceScreen>
             ],
           ),
           const SizedBox(height: 8),
-          Divider(height: 1, thickness: 0.5, color: divColor),
+          if (overallTotalClasses > 0) ...[
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+              decoration: BoxDecoration(
+                color: (overallDeltaIfPresent >= 0 ? U.green : U.red)
+                    .withValues(alpha: 0.08),
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Overall',
+                          style: _insightFont(
+                            color: textPrimary,
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        const SizedBox(height: 1),
+                        Text(
+                          'Now ${currentOverallPct.toStringAsFixed(1)}% • $overallAttendedClasses/$overallTotalClasses',
+                          style: _insightFont(
+                            color: textSub,
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    children: [
+                      Text(
+                        '${overallDeltaIfPresent >= 0 ? '+' : ''}${overallDeltaIfPresent.toStringAsFixed(1)}% if present',
+                        style: _insightFont(
+                          color: overallDeltaIfPresent >= 0 ? U.green : U.red,
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      const SizedBox(height: 1),
+                      Text(
+                        '→ ${overallIfPresentPct.toStringAsFixed(1)}% ($newOverallAttendedIfPresent/$newOverallTotal)',
+                        style: _insightFont(
+                          color: textSub,
+                          fontSize: 11,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 8),
+          ] else
+            Divider(height: 1, thickness: 0.5, color: divColor),
           for (int i = 0; i < subjectPredictions.length; i++) ...[
             Builder(
               builder: (context) {
                 final pred = subjectPredictions[i];
                 final name = pred['name'] as String;
+                final totalCls = pred['totalClasses'] as int;
+                final attendedCls = pred['attendedClasses'] as int;
                 final tCount = pred['tomorrowCount'] as int;
                 final maxMissable = pred['maxMissableTomorrow'] as int;
                 final isDanger = pred['isDangerTomorrow'] as bool;
@@ -4323,7 +4689,9 @@ class _AttendanceScreenState extends State<AttendanceScreen>
                             ),
                             const SizedBox(height: 1),
                             Text(
-                              'Now ${currentPct.toStringAsFixed(1)}%',
+                              totalCls > 0
+                                  ? 'Now ${currentPct.toStringAsFixed(1)}% • $attendedCls/$totalCls'
+                                  : 'Now ${currentPct.toStringAsFixed(1)}%',
                               style: _insightFont(
                                 color: textSub,
                                 fontSize: 11.5,
@@ -4664,6 +5032,81 @@ class _AttendanceScreenState extends State<AttendanceScreen>
             totalClasses: totalClasses,
           ),
         ],
+
+        // ── Tier 5: Classmates — Ranking ──
+        if (_isRankingEnabled &&
+            showAcademics &&
+            totalClasses > 0) ...[
+          const SizedBox(height: 22),
+          _buildRankingSection(),
+        ],
+      ],
+    );
+  }
+
+  Widget _buildRankingSection() {
+    if (AttendanceRankingService.isInvalidOver100(_attendanceData)) {
+      return const SizedBox.shrink();
+    }
+    final cs = Theme.of(context).colorScheme;
+    final textSub = _isClassicUi ? U.sub : cs.onSurfaceVariant;
+    final cohort = _resolveCurrentCohort();
+
+    if (cohort != null) {
+      _ensureRankingLoaded();
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: const EdgeInsets.only(left: 2, bottom: 10),
+          child: Text(
+            _isClassicUi ? 'RANKING' : 'Ranking',
+            style: _insightFont(
+              color: _isClassicUi ? U.dim : textSub,
+              fontSize: _isClassicUi ? 10.5 : 12.5,
+              fontWeight: FontWeight.w700,
+              letterSpacing: _isClassicUi ? 1.1 : 0.2,
+            ),
+          ),
+        ),
+        if (cohort == null)
+          AttendanceRankingCard(
+            result: null,
+            isLoading: !_profileBranchLoaded,
+            needsBranchSelection: _profileBranchLoaded,
+            isClassicUi: _isClassicUi,
+            onBranchSelected: (branch) async {
+              await AttendanceRankingService.saveProfileBranch(branch);
+              if (!mounted) return;
+              setState(() {
+                _profileBranch = branch;
+                _rankingFuture = null;
+                _rankingRequestKey = null;
+                _ensureRankingLoaded(force: true);
+              });
+            },
+          )
+        else
+          FutureBuilder<ClassRankingResult>(
+            future: _rankingFuture,
+            builder: (context, snapshot) {
+              return AttendanceRankingCard(
+                result: snapshot.data,
+                isLoading:
+                    snapshot.connectionState == ConnectionState.waiting &&
+                        !snapshot.hasData,
+                hasError: snapshot.hasError && !snapshot.hasData,
+                isClassicUi: _isClassicUi,
+                onRetry: () {
+                  setState(() {
+                    _ensureRankingLoaded(force: true);
+                  });
+                },
+              );
+            },
+          ),
       ],
     );
   }
@@ -4700,6 +5143,7 @@ class _AttendanceScreenState extends State<AttendanceScreen>
           targetPercentage: _targetPercentage,
           isColoredMode: _isColoredMode,
           isClassicUi: _isClassicUi,
+          timetable: _userTimetable,
         ),
       ],
     );
@@ -6299,12 +6743,15 @@ class _AttendanceScreenState extends State<AttendanceScreen>
     final attendedClasses = item.attendedClasses;
     final percentage = item.percentage;
     final color = _percentageColor(percentage);
+    final hasNoHeldClasses = item.hasNoClassesHeld;
     final classesNeeded = _classesNeededToRecover(
       attendedClasses,
       totalClasses,
     );
     final missableClasses = _missableClasses(attendedClasses, totalClasses);
-    final bufferLine = percentage >= _targetPercentage
+    final bufferLine = hasNoHeldClasses
+        ? 'No classes held'
+        : percentage >= _targetPercentage
         ? missableClasses == 0
               ? 'At the $_targetPercentage% line'
               : 'Can miss $missableClasses more class${missableClasses == 1 ? '' : 'es'}'
@@ -6473,20 +6920,30 @@ class _AttendanceScreenState extends State<AttendanceScreen>
               Row(
                 children: [
                   Icon(
-                    percentage >= _targetPercentage
+                    hasNoHeldClasses
+                        ? Icons.schedule_rounded
+                        : percentage >= _targetPercentage
                         ? Icons.check_circle_outline_rounded
                         : Icons.info_outline_rounded,
                     size: 14,
-                    color: percentage >= _targetPercentage ? U.sub : color,
+                    color: (hasNoHeldClasses || percentage >= _targetPercentage)
+                        ? U.sub
+                        : color,
                   ),
                   const SizedBox(width: 6),
                   Expanded(
                     child: Text(
                       bufferLine,
                       style: GoogleFonts.robotoFlex(
-                        color: percentage >= _targetPercentage ? U.sub : color,
+                        color:
+                            (hasNoHeldClasses ||
+                                percentage >= _targetPercentage)
+                            ? U.sub
+                            : color,
                         fontSize: 12,
-                        fontWeight: percentage >= _targetPercentage
+                        fontWeight:
+                            (hasNoHeldClasses ||
+                                percentage >= _targetPercentage)
                             ? FontWeight.w500
                             : FontWeight.w700,
                       ),
@@ -6618,11 +7075,12 @@ class _AttendanceScreenState extends State<AttendanceScreen>
             Text(
               bufferLine,
               style: GoogleFonts.inter(
-                color: percentage >= _targetPercentage
+                color: (hasNoHeldClasses || percentage >= _targetPercentage)
                     ? cs.onSurfaceVariant
                     : color,
                 fontSize: 12,
-                fontWeight: percentage >= _targetPercentage
+                fontWeight:
+                    (hasNoHeldClasses || percentage >= _targetPercentage)
                     ? FontWeight.w400
                     : FontWeight.w600,
               ),
@@ -7539,7 +7997,14 @@ class _AttendanceDateSheetState extends State<_AttendanceDateSheet> {
         mode: serviceMode,
       );
     }
-    _future = fetchFuture.whenComplete(() {
+    _future = fetchFuture.then((data) {
+      if (mounted &&
+          data['fromCache'] != true &&
+          data['attendanceUnavailable'] != true) {
+        unawaited(WaveHaptics.smoothSuccess());
+      }
+      return data;
+    }).whenComplete(() {
       _isLoading = false;
     });
   }

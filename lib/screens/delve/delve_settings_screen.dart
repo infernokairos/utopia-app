@@ -5,6 +5,7 @@ import 'package:google_fonts/google_fonts.dart';
 import '../../models/delve_models.dart';
 import '../../providers/delve_controller.dart';
 import '../../utils/delve_transfer.dart';
+import '../../widgets/delve/delve_how_to_play_dialog.dart';
 import '../../widgets/utopia_snackbar.dart';
 import 'delve_reminders_sheet.dart';
 
@@ -360,6 +361,23 @@ class DelveSettingsScreen extends StatelessWidget {
         final studyAndData = Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            const _SectionLabel('GUIDE'),
+            const SizedBox(height: 10),
+            _SettingsGroup(
+              children: [
+                ListTile(
+                  leading: Icon(
+                    Icons.help_outline_rounded,
+                    color: colorScheme.primary,
+                  ),
+                  title: const Text('How to play'),
+                  subtitle: const Text('Quick guide to slips & decks'),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: () => showDelveHowToPlayDialog(context),
+                ),
+              ],
+            ),
+            const SizedBox(height: 24),
             const _SectionLabel('STUDY & TYPOGRAPHY'),
             const SizedBox(height: 10),
             _SettingsGroup(

@@ -43,6 +43,7 @@ class _DelveAddWordScreenState extends State<DelveAddWordScreen> {
   WordLookupResult? _lookupResult;
   Timer? _lookupDebounce;
   int _lookupSeq = 0;
+  int _handledFocusRequestId = 0;
 
   static const List<String> _partsOfSpeech = [
     'noun',
@@ -63,6 +64,26 @@ class _DelveAddWordScreenState extends State<DelveAddWordScreen> {
     _wordCtrl.addListener(_onWordChanged);
     _meaningCtrl.addListener(_onTextEdited);
     _exampleCtrl.addListener(_onTextEdited);
+    widget.controller.addListener(_onControllerChanged);
+    _syncFocusRequest();
+  }
+
+  void _onControllerChanged() {
+    _syncFocusRequest();
+  }
+
+  void _syncFocusRequest() {
+    final reqId = widget.controller.wordFocusRequestId;
+    if (reqId == _handledFocusRequestId) return;
+    _handledFocusRequestId = reqId;
+    if (_mode != _CaptureMode.singleSlip && mounted) {
+      setState(() => _mode = _CaptureMode.singleSlip);
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        _wordFocus.requestFocus();
+      }
+    });
   }
 
   void _onTextEdited() {
@@ -164,6 +185,7 @@ class _DelveAddWordScreenState extends State<DelveAddWordScreen> {
   @override
   void dispose() {
     _lookupDebounce?.cancel();
+    widget.controller.removeListener(_onControllerChanged);
     _wordCtrl.removeListener(_onWordChanged);
     _meaningCtrl.removeListener(_onTextEdited);
     _exampleCtrl.removeListener(_onTextEdited);

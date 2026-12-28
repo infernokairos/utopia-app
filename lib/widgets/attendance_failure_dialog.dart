@@ -1,8 +1,9 @@
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
 
 import '../services/attendance_service.dart';
+import '../services/email_service.dart';
 import 'utopia_snackbar.dart';
 
 Future<void> showAttendanceFailureReportDialog(
@@ -21,7 +22,7 @@ Future<void> showAttendanceFailureReportDialog(
   );
 }
 
-class _AttendanceFailureReportDialog extends StatelessWidget {
+class _AttendanceFailureReportDialog extends StatefulWidget {
   const _AttendanceFailureReportDialog({
     required this.failure,
     this.onRetry,
@@ -31,6 +32,16 @@ class _AttendanceFailureReportDialog extends StatelessWidget {
   final AttendanceFailure failure;
   final VoidCallback? onRetry;
   final VoidCallback? onEditCredentials;
+
+  @override
+  State<_AttendanceFailureReportDialog> createState() =>
+      _AttendanceFailureReportDialogState();
+}
+
+class _AttendanceFailureReportDialogState
+    extends State<_AttendanceFailureReportDialog> {
+  bool _sendingMail = false;
+  bool _mailSent = false;
 
   IconData _iconForCategory(AttendanceErrorCategory category) {
     return switch (category) {
@@ -46,10 +57,70 @@ class _AttendanceFailureReportDialog extends StatelessWidget {
     };
   }
 
+  Future<void> _sendReportMail() async {
+    if (_sendingMail || _mailSent) return;
+    setState(() => _sendingMail = true);
+
+    String userName = 'Student';
+    String userEmail = 'noreply@utopia.app';
+    try {
+      final user = FirebaseAuth.instance.currentUser;
+      if ((user?.displayName ?? '').trim().isNotEmpty) {
+        userName = user!.displayName!.trim();
+      }
+      if ((user?.email ?? '').trim().isNotEmpty) {
+        userEmail = user!.email!.trim();
+      }
+    } catch (_) {}
+
+    final failure = widget.failure;
+    final subject =
+        'Attendance Failure: ${failure.title} (${failure.college.toUpperCase()})';
+    final reportText = failure.toCopyableReport();
+
+    try {
+      final emailService = EmailService();
+      final result = await emailService.sendIssueReportDetailed(
+        userName: userName,
+        userEmail: userEmail,
+        title: subject,
+        description: reportText,
+        imageUrls: 'Attendance Failure Report',
+      );
+
+      if (!mounted) return;
+      if (result.success) {
+        setState(() => _mailSent = true);
+        showUtopiaSnackBar(
+          context,
+          message: 'Report sent to developer mail',
+          tone: UtopiaSnackBarTone.success,
+        );
+        return;
+      }
+
+      showUtopiaSnackBar(
+        context,
+        message: result.errorMessage ?? 'Could not send report mail',
+        tone: UtopiaSnackBarTone.error,
+      );
+    } catch (e) {
+      if (mounted) {
+        showUtopiaSnackBar(
+          context,
+          message: 'Failed to send mail: $e',
+          tone: UtopiaSnackBarTone.error,
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _sendingMail = false);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
-    final net = failure.networkDetails;
+    final failure = widget.failure;
     final isWarningTone =
         failure.category == AttendanceErrorCategory.portalTimeout ||
         failure.category == AttendanceErrorCategory.authFlowError;
@@ -141,20 +212,6 @@ class _AttendanceFailureReportDialog extends StatelessWidget {
                 ),
               ),
               const SizedBox(height: 14),
-              _ReportSection(
-                title: 'WHAT WE CHECKED',
-                rows: [
-                  if (net != null)
-                    _ReportRowData('Your internet', net.humanConnectionStatus),
-                  _ReportRowData(
-                    'College portal',
-                    failure.humanPortalStatus,
-                  ),
-                  _ReportRowData('Stopped at', failure.stageLabel),
-                  _ReportRowData('College', failure.college.toUpperCase()),
-                ],
-              ),
-              const SizedBox(height: 12),
               Container(
                 width: double.infinity,
                 padding: const EdgeInsets.all(12),
@@ -200,23 +257,38 @@ class _AttendanceFailureReportDialog extends StatelessWidget {
               ),
               const SizedBox(height: 16),
               Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
                 children: [
                   TextButton.icon(
-                    onPressed: () async {
-                      await Clipboard.setData(
-                        ClipboardData(text: failure.toCopyableReport()),
-                      );
-                      if (context.mounted) {
-                        showUtopiaSnackBar(
-                          context,
-                          message: 'Details copied',
-                          tone: UtopiaSnackBarTone.info,
-                        );
-                      }
-                    },
-                    icon: const Icon(Icons.copy_rounded, size: 15),
+                    style: TextButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 8,
+                      ),
+                      visualDensity: VisualDensity.compact,
+                    ),
+                    onPressed: (_sendingMail || _mailSent)
+                        ? null
+                        : _sendReportMail,
+                    icon: _sendingMail
+                        ? SizedBox(
+                            width: 14,
+                            height: 14,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: cs.primary,
+                            ),
+                          )
+                        : Icon(
+                            _mailSent
+                                ? Icons.check_circle_outline_rounded
+                                : Icons.mail_outline_rounded,
+                            size: 15,
+                          ),
                     label: Text(
-                      'Copy',
+                      _mailSent
+                          ? 'Sent'
+                          : (_sendingMail ? 'Sending...' : 'Send Report'),
                       style: GoogleFonts.inter(
                         fontSize: 12.5,
                         fontWeight: FontWeight.w600,
@@ -224,11 +296,12 @@ class _AttendanceFailureReportDialog extends StatelessWidget {
                     ),
                   ),
                   const Spacer(),
-                  if (failure.isCredentialIssue && onEditCredentials != null)
+                  if (failure.isCredentialIssue &&
+                      widget.onEditCredentials != null)
                     FilledButton.icon(
                       onPressed: () {
                         Navigator.of(context).pop();
-                        onEditCredentials!();
+                        widget.onEditCredentials!();
                       },
                       icon: const Icon(Icons.edit_rounded, size: 16),
                       label: Text(
@@ -236,11 +309,11 @@ class _AttendanceFailureReportDialog extends StatelessWidget {
                         style: GoogleFonts.inter(fontWeight: FontWeight.w600),
                       ),
                     )
-                  else if (onRetry != null)
+                  else if (widget.onRetry != null)
                     FilledButton.icon(
                       onPressed: () {
                         Navigator.of(context).pop();
-                        onRetry!();
+                        widget.onRetry!();
                       },
                       icon: const Icon(Icons.refresh_rounded, size: 16),
                       label: Text(
@@ -261,80 +334,6 @@ class _AttendanceFailureReportDialog extends StatelessWidget {
             ],
           ),
         ),
-      ),
-    );
-  }
-}
-
-class _ReportRowData {
-  const _ReportRowData(this.label, this.value);
-
-  final String label;
-  final String value;
-}
-
-class _ReportSection extends StatelessWidget {
-  const _ReportSection({required this.title, required this.rows});
-
-  final String title;
-  final List<_ReportRowData> rows;
-
-  @override
-  Widget build(BuildContext context) {
-    final cs = Theme.of(context).colorScheme;
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
-      decoration: BoxDecoration(
-        color: cs.surfaceContainer,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(
-          color: cs.outlineVariant.withValues(alpha: 0.45),
-        ),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            title,
-            style: GoogleFonts.inter(
-              color: cs.onSurfaceVariant,
-              fontSize: 10.5,
-              fontWeight: FontWeight.w700,
-              letterSpacing: 0.7,
-            ),
-          ),
-          const SizedBox(height: 6),
-          for (int i = 0; i < rows.length; i++) ...[
-            if (i > 0) const SizedBox(height: 6),
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                SizedBox(
-                  width: 96,
-                  child: Text(
-                    rows[i].label,
-                    style: GoogleFonts.inter(
-                      color: cs.onSurfaceVariant,
-                      fontSize: 12.5,
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    rows[i].value,
-                    style: GoogleFonts.inter(
-                      color: cs.onSurface,
-                      fontSize: 12.5,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ],
-        ],
       ),
     );
   }

@@ -8,6 +8,7 @@ import 'package:google_fonts/google_fonts.dart';
 import '../main.dart';
 import '../services/attendance_service.dart';
 import '../theme/attendance_colors.dart';
+import '../utils/wave_haptics.dart';
 import '../widgets/utopia_snackbar.dart';
 
 /// A dedicated page that shows the student's overall / total attendance summary.
@@ -74,6 +75,10 @@ class _TotalAttendanceScreenState extends State<TotalAttendanceScreen> {
       );
       if (!mounted) return;
       setState(() => _data = result);
+      if (result['fromCache'] != true &&
+          result['attendanceUnavailable'] != true) {
+        unawaited(WaveHaptics.smoothSuccess());
+      }
     } catch (e) {
       debugPrint('[TotalAttendance] refresh error: $e');
       if (!mounted) return;
@@ -97,7 +102,8 @@ class _TotalAttendanceScreenState extends State<TotalAttendanceScreen> {
     );
   }
 
-  String _statusLabel(double value) {
+  String _statusLabel(double value, {required int held, required int attended}) {
+    if (held <= 0 && attended <= 0 && value <= 0) return 'Unavailable';
     if (value >= 85) return 'Locked in';
     if (value >= 75) return 'On track';
     if (value >= 65) return 'Recoverable';
@@ -115,7 +121,11 @@ class _TotalAttendanceScreenState extends State<TotalAttendanceScreen> {
     final college =
         (rawCollege.toLowerCase() == 'aec' ? 'ACET' : rawCollege).toUpperCase();
     final color = _percentageColor(overall);
-    final statusLabel = _statusLabel(overall);
+    final statusLabel = _statusLabel(
+      overall,
+      held: totalClasses,
+      attended: totalAttended,
+    );
 
     debugPrint(
       '[TotalAttendance] build — overall=$overall, held=$totalClasses, '
@@ -472,7 +482,12 @@ class _TipBanner extends StatelessWidget {
     final Color tint;
     final IconData icon;
 
-    if (overall >= 75) {
+    if (held <= 0 && attended <= 0 && overall <= 0) {
+      message =
+          'No classes have been held yet. Attendance guidance will appear once classes begin.';
+      tint = U.primary;
+      icon = Icons.schedule_rounded;
+    } else if (overall >= 75) {
       final m = _missable;
       message = m == 0
           ? 'You are exactly at the 75% threshold. Attend all upcoming classes to stay safe.'

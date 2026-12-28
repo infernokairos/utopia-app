@@ -5,7 +5,11 @@ import 'dart:math';
 
 import 'package:encrypt/encrypt.dart' as encrypt;
 import 'package:flutter/foundation.dart';
+import 'package:flutter_inappwebview/flutter_inappwebview.dart'
+    show InAppWebViewPlatform;
 
+import '../main.dart' show navigatorKey;
+import '../widgets/portal_webview_login_sheet.dart';
 import 'attendance_cache_service.dart';
 import 'attendance_service.dart';
 
@@ -990,15 +994,52 @@ class AecAttendanceService {
     final epochAtStart = _sessionEpoch;
     final Future<Map<String, String>> task = () async {
       final cookies = <String, String>{};
-      await _login(
-        client,
-        rollNumber,
-        password,
-        cookies,
-        traceId,
-        routes: routes,
-        onStatus: onStatus,
-      );
+      try {
+        await _login(
+          client,
+          rollNumber,
+          password,
+          cookies,
+          traceId,
+          routes: routes,
+          onStatus: onStatus,
+        );
+      } on AttendanceFailure catch (failure) {
+        final ctx = navigatorKey.currentContext;
+        final canFallback = failure.category == AttendanceErrorCategory.authFlowError &&
+            epochAtStart == _sessionEpoch &&
+            ctx != null &&
+            ctx.mounted &&
+            InAppWebViewPlatform.instance != null;
+        if (!canFallback) rethrow;
+        _emit(
+          onStatus,
+          AttendanceFetchStage.solvingCaptcha,
+          'Opening portal check',
+          normalizedRoll,
+          routes.collegeCode,
+        );
+        final encryptedPwd = await _encryptPassword(password);
+        if (!ctx.mounted) rethrow;
+        final fallback = await showPortalWebViewLoginSheet(
+          ctx,
+          portalHost: _portalHost,
+          loginPath: routes.loginPath,
+          college: routes.collegeCode,
+          rollNumber: rollNumber,
+          encryptedPassword: encryptedPwd,
+          defaultUserAgent: _userAgent,
+        );
+        if (fallback == null) rethrow;
+        cookies.addAll(fallback.cookies);
+        _emit(
+          onStatus,
+          AttendanceFetchStage.loginSuccess,
+          'Login successful',
+          normalizedRoll,
+          routes.collegeCode,
+        );
+      }
       if (epochAtStart == _sessionEpoch) {
         _sessionCache[sessionKey] = _CachedAecSession(
           key: sessionKey,
@@ -2185,6 +2226,8 @@ class AecAttendanceService {
 
     final plainText = _cleanHtmlText(tableHtml);
     final studentName = _extractLabeledValue(plainText, 'Student Name');
+    final branch = _extractLabeledValue(plainText, 'Branch');
+    final semester = _extractLabeledValue(plainText, 'Semester');
     final rowMatches = RegExp(
       r'<tr[^>]*>(.*?)</tr>',
       caseSensitive: false,
@@ -2350,6 +2393,8 @@ class AecAttendanceService {
       'totalAttended': totalAttendedFromReport ?? totalAttended,
       'subjects': subjects,
       'studentName': studentName,
+      'branch': ?branch,
+      'semester': ?semester,
       'hasReport': hasReport,
       'rawHtml': html,
     };

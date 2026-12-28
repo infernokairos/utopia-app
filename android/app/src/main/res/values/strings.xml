@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="delve_widget_label">Delve • Add word</string>
+    <string name="delve_widget_description">Quickly add a new word into Delve.</string>
+    <string name="delve_widget_hint">Add a word…</string>
+</resources>
